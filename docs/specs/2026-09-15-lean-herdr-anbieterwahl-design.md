@@ -36,7 +36,10 @@ Rangliste zurückfließen.
 
 B nutzt den Server bei jedem Dispatch, bevor C das Nachladen darauf setzt; Fehler der Grundlage
 fallen so früh auf. D setzt auf den Spitzen aus C auf; ohne Messwerte rankt C mit den Werten von
-OpenRouter. Alle vier Teile teilen den Speicher aus §3.
+OpenRouter. Alle vier Teile teilen den Speicher aus §3. Für den Plan-Schnitt: Das Schema mit allen
+Tabellen (§3, §7.1) entsteht mit A, und A öffnet `load_log` schon beim Start (§4.1). Bis D gebaut ist,
+liefert `observe.measures` neutrale Werte (Faktor 1, kein `tps_own`), `refresh` ruft kein `collect`, und
+`llm:`-Verbraucher rechnen mit dem Default-Request.
 
 ### 1.2 Entscheidungen
 
@@ -159,7 +162,8 @@ mit 0600.
 Jeder Zugriff öffnet eine kurze Verbindung; Schreibzugriffe laufen in einer Transaktion. `llm.py`
 öffnet mit `mode=rw` ohne `c` (legt die Datei nie an), `busy_timeout = 200` ms, liest die
 Soll-Rangfolge und schreibt je Request eine Zeile in `request_obs` (§7.2); jeder Fehler wird
-verschluckt (§10).
+verschluckt (§10). Alle `REAL`-Zeitstempel (`started_at`, `fetched_at`, `written_at`, §7.1) sind
+Epoch-Sekunden UTC.
 
 ```sql
 CREATE TABLE server (
@@ -340,13 +344,14 @@ ohne `provider`-Objekt.
    mit passendem `session.agent` und `json_extract(model, '$.id') = <slug>`, nach `time_updated`
    absteigend, dann ihre `step-finish`-Teile. Keine Requests oder Tokensumme 0 → ein
    Default-Request zum Zeitpunkt jetzt mit `P = default_prompt_tokens` Prompt-Tokens: opencode
-   verteilt `P` nach `mix_input`, `mix_cache_read`, `mix_cache_write` und setzt
-   `output = P · mix_output / (mix_input + mix_cache_read + mix_cache_write)`; `llm:` setzt
+   verteilt `P` im Verhältnis `mix_input : mix_cache_read : mix_cache_write`, normiert auf deren Summe,
+   und setzt `output = P · mix_output / (mix_input + mix_cache_read + mix_cache_write)`; `llm:` setzt
    `input = P` und `output = P · llm_mix_output / llm_mix_input`.
 5. **Mischpreis** (`pricing.py`): Je Request gelten die Basispreise, darüber in Reihenfolge jeder
    Eintrag aus `overrides_json`, dessen Bedingungen alle zutreffen — `min_prompt_tokens` <
    `input + cache_read + cache_write`; `at` im Fenster `[utc_start, utc_end)`, bei
-   `utc_start > utc_end` über Mitternacht; UTC-Wochentag von `at` in `utc_days`, falls gesetzt.
+   `utc_start > utc_end` über Mitternacht; UTC-Wochentag von `at` als englischer Name in Kleinbuchstaben
+   (`monday` … `sunday`, wie in der OpenAPI) in `utc_days`, falls gesetzt.
    Spätere Einträge gewinnen je Preisschlüssel, fehlende Schlüssel erben. Ein Eintrag mit
    unbekanntem Bedingungsschlüssel zählt nicht (`unknown_override`). Preise in `overrides` gelten wie
    die Basispreise als rabattiert (§10, Mess-Task 7). Kosten je Request =
@@ -357,8 +362,9 @@ ohne `provider`-Objekt.
    `provider`-Objekt ist `{"order": [tags…], "allow_fallbacks": true, "quantizations": […]}`, dazu
    `"preferred_min_throughput": {"p50": x}` in tok/s und `"preferred_max_latency": {"p50": y}` in
    Sekunden, wenn die jeweilige Schwelle gesetzt ist, und bei `max_price_factor > 0`
-   `"max_price": {"prompt": p, "completion": c}` = höchster Prompt- bzw. Completion-Basispreis der
-   Tags in `order` × Faktor, in $/M. Kein Endpoint übrig → Grund `no_candidate`.
+   `"max_price": {"prompt": p, "completion": c}` = höchster Prompt- bzw. Completion-Preis der Tags in
+   `order`, Preise aus `overrides` eingeschlossen, × Faktor, in $/M. Kein Endpoint übrig → Grund
+   `no_candidate`.
 
 ### 6.4 Wechselregel
 
@@ -429,8 +435,8 @@ neuer Eintrag in `cli.VERBS`.
 | Befehl | Wirkung |
 |---|---|
 | `list` | `observe.collect` mit `/activity`; je Verbraucher die Rangliste mit Mischpreis, effektivem Mischpreis, Messwerten, `status` und Ausschlussgrund, dazu Kennzahlen und Warnungen (§7.3, §7.4); schreibt keine Soll-Rangfolge |
-| `check` | `observe.collect` mit `/activity`; je Verbraucher, ob `should_switch` wechseln würde, ob Soll und Ist eines laufenden Panes abweichen, und die Warnungen aus §7.4; schreibt keine Soll-Rangfolge |
-| `apply` | `observe.collect` mit `/activity`, dann Ranken unabhängig von `auto` und `max_age_min`; schreibt Soll-Rangfolgen und Config-Dateien; laufende Panes laden bei ihrer nächsten Wiederverwendung nach (§6.5 Schritt 4) |
+| `check` | `observe.collect` mit `/activity`; je Verbraucher, ob `should_switch` wechseln würde, ob Soll und Ist eines laufenden Panes abweichen, `consumer_provider.predicted_price` gegen den effektiven Mischpreis der Spitze jetzt, und die Warnungen aus §7.4; schreibt keine Soll-Rangfolge |
+| `apply` | `observe.collect` mit `/activity`, dann je Verbraucher `refresh` mit erzwungenem Abruf, unabhängig von `auto` und `max_age_min` — samt `should_switch` und `load_log`-Wechsel für `llm:`-Verbraucher; schreibt Soll-Rangfolgen und Config-Dateien; laufende Panes laden bei ihrer nächsten Wiederverwendung nach (§6.5 Schritt 4) |
 
 ## 7. Teil D: Verlauf, Ist-Abgleich und Rückkopplung
 
@@ -442,7 +448,8 @@ dazu.
 
 ### 7.1 Tabellen
 
-Gleiche Datenbank, gleiche `user_version = 1`: v1.0 ist nie ausgeliefert worden.
+Gleiche Datenbank, gleiche `user_version = 1`: v1.0 ist nie ausgeliefert worden. Alle `REAL`-Zeitstempel
+sind Epoch-Sekunden UTC; nur `ingested_until` ist wie `part.time_created` in Millisekunden.
 
 ```sql
 CREATE TABLE price_log (            -- Änderungsprotokoll der Preise, keine Zeile je Abruf
@@ -456,7 +463,6 @@ CREATE TABLE load_log (             -- welche Spitze ein Verbraucher wann gelade
   consumer        TEXT NOT NULL,    -- Agentenname oder 'llm:<slug>'
   model           TEXT NOT NULL,
   top_tag         TEXT,
-  predicted_price REAL,             -- effektiver Mischpreis der Spitze beim Laden, $/M
   loaded_at       REAL NOT NULL,
   ended_at        REAL,             -- NULL = aktuell
   PRIMARY KEY (consumer, loaded_at)
@@ -464,7 +470,6 @@ CREATE TABLE load_log (             -- welche Spitze ein Verbraucher wann gelade
 CREATE TABLE session_bind (         -- opencode-Session → Herdr-Agent
   session_id     TEXT PRIMARY KEY,
   agent          TEXT NOT NULL,
-  role           TEXT,
   bound_at       REAL NOT NULL,
   ingested_until INTEGER NOT NULL DEFAULT 0  -- part.time_created (ms) des zuletzt übernommenen Requests
 );
@@ -475,7 +480,7 @@ CREATE TABLE request_obs (          -- ein beobachteter Request
   model          TEXT NOT NULL,
   tag            TEXT,              -- Spitze aus load_log zum Zeitpunkt at
   provider_name  TEXT,              -- nur llm: wer tatsächlich bedient hat
-  at             REAL NOT NULL,
+  at             REAL NOT NULL,     -- Epoch-Sekunden UTC
   input INTEGER, cache_read INTEGER, cache_write INTEGER, output INTEGER,
   tps            REAL,              -- nur opencode: Näherung (§7.2); llm: leer
   predicted_cost REAL,              -- Kosten zum Preis von tag zum Zeitpunkt at (§6.3 Schritt 5)
@@ -484,8 +489,7 @@ CREATE TABLE request_obs (          -- ein beobachteter Request
 );
 CREATE TABLE activity_day (         -- nur mit $OPENROUTER_MANAGEMENT_KEY
   date TEXT NOT NULL, model TEXT NOT NULL, provider_name TEXT NOT NULL,
-  requests INTEGER, prompt_tokens INTEGER, completion_tokens INTEGER, reasoning_tokens INTEGER,
-  usage REAL, fetched_at REAL NOT NULL,
+  requests INTEGER, usage REAL, fetched_at REAL NOT NULL,
   PRIMARY KEY (date, model, provider_name)
 );
 ```
@@ -497,7 +501,7 @@ CREATE TABLE activity_day (         -- nur mit $OPENROUTER_MANAGEMENT_KEY
 | Endpoint-Abruf (§6.3 Schritt 1) | `providers` → `store` | je Tag: Preise, `discount` und `overrides_json` gleich der jüngsten `price_log`-Zeile → deren `last_seen` fortschreiben; sonst neue Zeile |
 | Start (§4.1 Schritt 6), `reloaded` (§6.5), Wechsel eines `llm:`-Verbrauchers in `refresh` | `opencode` bzw. `providers` → `store` | offene `load_log`-Zeile des Verbrauchers schließen (`ended_at`), neue öffnen |
 | `await_task` endet (jeder Ausgang) und wiederverwendeter Pane vor `session_new` (§6.5 Schritt 2), nur `kind = "opencode"` | `dispatch` → `store.bind_session` | `agent_session` aus einem `herdr.agent_list()`-Aufruf (nach abgelaufener Frist derselbe Aufruf wie für `session_error`); Upsert; ohne Session-ID nichts |
-| Antwort in `llm.complete` | `llm` → `store.record_llm_request` | `request_obs` mit `source = 'llm'`, `ref` = Antwort-`id`, `consumer = 'llm:<model>'`, `at` = Zeitpunkt der Antwort, `provider_name` = `provider`, `cache_read` = `usage.prompt_tokens_details.cached_tokens` (fehlt es: 0), `input` = `usage.prompt_tokens` − `cache_read`, `cache_write` = 0, `output` = `usage.completion_tokens`, `actual_cost` = `usage.cost`; `tps`, `tag` und `predicted_cost` bleiben leer. `tps` bleibt leer, weil die messbare Dauer die Wartezeit bis zum ersten Token enthält. Rückgabe von `complete` unverändert |
+| Antwort in `llm.complete` | `llm` → `store.record_llm_request` | `request_obs` mit `source = 'llm'`, `ref` = Antwort-`id`, `consumer = 'llm:<model>'`, `model` = Slug, `at` = Zeitpunkt der Antwort, `provider_name` = `provider`, `cache_read` = `usage.prompt_tokens_details.cached_tokens` (fehlt es: 0), `input` = `usage.prompt_tokens` − `cache_read`, `cache_write` = 0, `output` = `usage.completion_tokens`, `actual_cost` = `usage.cost`; `tps`, `tag` und `predicted_cost` bleiben leer. `tps` bleibt leer, weil die messbare Dauer die Wartezeit bis zum ersten Token enthält. Rückgabe von `complete` unverändert |
 | `refresh`, `workspace up`, `providers list`, `check`, `apply` | `observe.collect` | siehe unten |
 
 `observe.collect(with_activity)`:
@@ -505,12 +509,14 @@ CREATE TABLE activity_day (         -- nur mit $OPENROUTER_MANAGEMENT_KEY
 1. **opencode:** Für jede Session in `session_bind` die `step-finish`-Teile aus `opencode.db`
    (`mode=ro`) mit `time_created > ingested_until`, nur bei `session.model` mit `providerID`
    `openrouter`. Je Teil eine Zeile in `request_obs`: `consumer` = Agent, `model` = Slug,
-   `at` = `time_created`, Tokens aus `tokens` (`output` = Ausgabe plus Reasoning), `tag` aus der
-   `load_log`-Zeile des Agents, die `at` enthält. `tps` = `output` / (Ende − Beginn) des Schritts;
+   `at` = `time_created / 1000`, Tokens aus `tokens` (`output` = Ausgabe plus Reasoning), `tag` aus der
+   `load_log`-Zeile des Agents mit `model` = Slug, die `at` enthält. `tps` = `output` / (Ende − Beginn)
+   des Schritts in Sekunden;
    Beginn = frühestes `time.start` seiner `text`- und `reasoning`-Teile, sonst `time_created` seines
    ersten Teils; Ende = spätestes `time.end`, sonst `time_created` seines letzten Tool-Teils. Unter
    20 Ausgabetokens oder 0,2 s bleibt `tps` leer. Danach `ingested_until` fortschreiben.
-2. **llm:** Zeilen ohne `tag` bekommen die Spitze aus `load_log` von `llm:<model>` zum Zeitpunkt `at`.
+2. **llm:** Zeilen ohne `tag` bekommen die Spitze der `load_log`-Zeile von `llm:<model>` mit gleichem
+   `model`, die `at` enthält.
 3. **Vorhersage:** Zeilen ohne `predicted_cost` bekommen die Kosten nach §6.3 Schritt 5 mit der
    `price_log`-Zeile von `tag`, die zum Zeitpunkt `at` galt (jüngste mit `first_seen ≤ at`). Ohne
    `tag` oder Preis bleibt der Wert leer.
@@ -533,7 +539,7 @@ Wiederverwendung) werden nicht erfasst. Eine Latenz wird nicht gemessen (§2.4).
 |---|---|
 | `tps_own`, `n_tps` | Median und Anzahl von `request_obs.tps` mit diesem `model` und `tag` |
 | `cost_factor`, `n_cost` | Σ Ist / Σ Vorhersage über zwei Quellen. Saubere Tage (§7.4), deren `request_obs` dieses Tag tragen: Ist = Σ `usage` des Modells an diesem Datum, Vorhersage = Σ `predicted_cost` aller `request_obs` des Modells an diesem Datum (beide Quellen), Anzahl = deren Requests. Alle übrigen Tage: `llm`-Zeilen dieses Tags mit `actual_cost` und `predicted_cost`, je Zeile ein Request — an einem sauberen Tag zählen sie nur über den Tag. Σ Vorhersage = 0 → kein Faktor |
-| `fallback_share` | `llm`-Zeilen: Anteil mit `provider_name` ≠ `endpoint.provider_name` des Tags; saubere Tage: Anteil der `requests` bei anderem `provider_name`; beides nach Requests gewichtet. Zeilen ohne `provider_name` zählen nicht |
+| `fallback_share` | Saubere Tage: Anteil der `requests` bei einem anderen `provider_name` als `endpoint.provider_name` des Tags. Alle übrigen Tage: Anteil der `llm`-Zeilen dieses Tags mit anderem `provider_name`; Zeilen ohne `provider_name` zählen nicht. Beides nach Requests gewichtet; an einem sauberen Tag zählen `llm`-Zeilen nur über den Tag |
 | `discount_since` | ist der `discount` der jüngsten `price_log`-Zeile > 0: `first_seen` der ältesten Zeile der ununterbrochenen Folge mit genau diesem `discount`; sonst leer |
 | `discount_ended(seit)` | eine `price_log`-Zeile des Tags mit `first_seen` > `seit` hat einen kleineren `discount` als ihre Vorgängerin |
 
@@ -550,10 +556,13 @@ Wirkung auf die Rangregel:
 
 ### 7.4 Saubere Tage, Warnungen, Ausgabe
 
-Ein UTC-Datum ist für ein Modell **sauber**, wenn jede Session in `opencode.db` mit diesem Modell
-(`providerID` `openrouter`) und einem `step-finish` an diesem Datum in `session_bind` steht und alle
-`request_obs` des Modells an diesem Datum dasselbe `tag` tragen. Nutzung desselben Keys außerhalb
-dieses Rechners bleibt unsichtbar (§15).
+Ein UTC-Datum ist für ein Modell **sauber**, wenn alle Bedingungen gelten: Für (Datum, Modell) gibt es
+Zeilen in `activity_day` — das heutige Datum ist also nie sauber, ohne `$OPENROUTER_MANAGEMENT_KEY`
+kein Datum. `opencode.db` ist lesbar, und jede Session darin mit diesem Modell (`providerID`
+`openrouter`) und einem `step-finish` an diesem Datum steht in `session_bind`. Jede `request_obs`-Zeile
+des Modells an diesem Datum hat `tag` und `predicted_cost`, und alle tragen dasselbe `tag`. Nutzung
+desselben Keys außerhalb dieses Rechners bleibt unsichtbar (§15); Sessions des Orchestrators und
+interaktive opencode-Sessions mit demselben Modell machen ein Datum unsauber (§12).
 
 Warnungen gelten je Verbraucher für die aktuelle Spitze und die Spitzen der letzten `history_days`
 aus `load_log`. Sie stehen nur in `providers list` und `check` und ändern weder Rangfolge noch `ok`:
@@ -566,7 +575,7 @@ aus `load_log`. Sie stehen nur in `providers list` und `check` und ändern weder
 | `discount_ended` | `discount_ended(seit)` der aktuellen Spitze mit `seit` = `loaded_at` ihrer offenen `load_log`-Zeile |
 
 `providers list` nennt je Endpoint zusätzlich `mix_price`, `effective_price`, `cost_factor`, `n_cost`,
-`tps_openrouter`, `tps_own`, `n_tps`, `fallback_share`, `discount`, `discount_since` und
+`tps_openrouter`, `perf_requests`, `tps_own`, `n_tps`, `fallback_share`, `discount`, `discount_since` und
 `unknown_override`; je Verbraucher `warnings` und `activity` (`ok`, `no_management_key` oder
 `activity_failed`).
 
@@ -589,14 +598,14 @@ aus `load_log`. Sie stehen nur in `providers list` und `check` und ändern weder
 | `verify` scheitert (Tastendruck) | `opencode_no_server` | Notification, Agent läuft ohne Server weiter |
 | keine andere `agent_id` bis zur Frist | `no_agent_id` | wie heute |
 | `workspace check` bei `[providers].auto = true` | — | meldet fehlenden Key und `store_version` |
-| `opencode.db` fehlt, gesperrt oder ohne erwartete Tabellen und Spalten | `no_sessions` | Nachrechnung mit Default-Request; `collect` übernimmt nichts aus opencode |
+| `opencode.db` fehlt, gesperrt oder ohne erwartete Tabellen und Spalten | `no_sessions` | Nachrechnung mit Default-Request; `collect` übernimmt nichts aus opencode; kein Datum ist sauber |
 | kein `$OPENROUTER_MANAGEMENT_KEY` | `no_management_key` | kein `/activity`; Kostenfaktor nur aus `llm`-Zeilen; Info, keine Warnung |
 | Netz-, HTTP- oder Parsefehler bei `/activity` | `activity_failed` | Bestand bleibt; neuer Versuch beim nächsten Anlass mit `with_activity` |
 | Aufzeichnung in `llm.py` scheitert | — | Rückgabe unverändert; der Request fehlt in `request_obs` |
 | `provider` fehlt in der Antwort | — | Zeile ohne `provider_name` |
 | `provider_name` gehört zu keinem Endpoint des Modells | — | zählt als ausgewichen |
 | `override` mit unbekannter Bedingung | `unknown_override` | Eintrag zählt nicht; `list` nennt Modell und Tag |
-| keine `load_log`-Zeile zum Zeitpunkt eines Requests | — | `tag` und `predicted_cost` leer; die Zeile zählt für keine Kennzahl |
+| keine `load_log`-Zeile zum Zeitpunkt eines Requests | — | `tag` und `predicted_cost` leer; die Zeile zählt für keine Kennzahl und macht ihr Datum unsauber |
 | keine `agent_session` für den Agent | — | keine Bindung |
 
 ## 9. Tests
@@ -622,7 +631,9 @@ aus `load_log`. Sie stehen nur in `providers list` und `check` und ändern weder
   `tag` aus `load_log`, `predicted_cost` aus der `price_log`-Zeile zum Zeitpunkt, tok/s-Näherung mit
   den Grenzen 20 Tokens und 0,2 s; `llm`-Zeilen bekommen `tag`; `/activity`-Fixture (datiert) mit zwei
   Endpoints desselben `provider_name`, höchstens ein Abruf je UTC-Tag, keiner ohne Key oder ohne
-  `with_activity`; saubere und unsaubere Tage; `cost_factor` mit `min_samples`, Kappung und
+  `with_activity`; saubere und unsaubere Tage (ohne `activity_day`-Zeilen, heute, mit leerem `tag`, bei unlesbarer
+  `opencode.db`); `time_created` in ms gegen Zeitstempel in Sekunden; `tag` nur aus `load_log`-Zeilen
+  desselben Modells; `cost_factor` mit `min_samples`, Kappung und
   Σ Vorhersage 0; `fallback_share`; `discount_since`, `discount_ended`; alle Warnungen aus §7.4;
   Aufräumen nach `history_days`.
 - `opencode`: Client gegen einen `http.server` im Thread (Basic-Auth, Health, Execute, Prompt mit
@@ -660,7 +671,8 @@ aus `load_log`. Sie stehen nur in `providers list` und `check` und ändern weder
    `step-finish`, `text` und `reasoning` (`tokens`, `time`) erneut messen.
 6. Registry-Einträge von lean-ctx vor und nach zehn `dispose` zählen (nur beobachten).
 7. Gilt `discount` auch für die Preise in `overrides`? Einen Endpoint mit beidem suchen; bis dahin
-   gelten sie wie die Basispreise als bereits rabattiert.
+   gelten sie wie die Basispreise als bereits rabattiert. Prüft OpenRouter `max_price` gegen den
+   Override-Preis?
 8. Enthält die Chat-Antwort `usage.cost` ohne `"usage": {"include": true}`? Falls nicht, sendet
    `llm.py` den Parameter mit.
 9. Ändert sich `agent_session` in `herdr agent list` nach `session_new` über den Server (Teil B) wie
@@ -668,6 +680,10 @@ aus `load_log`. Sie stehen nur in `providers list` und `check` und ändern weder
 10. Liegt die tok/s-Näherung aus `opencode.db` für eine Spitze in der Größenordnung ihres
     OpenRouter-p50? Weicht sie systematisch ab, legt der Plan fest, dass `tps_own` nur für `tps_drift`
     zählt und nicht in §6.3/§6.4.
+11. Schreiben `provider` in der Chat-Antwort, `provider_name` der Endpoints und `provider_name` in
+    `/activity` denselben Anbieter gleich, und ist `model` in `/activity` der Slug oder ein Permaslug?
+    Weichen sie ab, legt der Plan die Zuordnung fest — sonst zählt jeder `llm`-Request als
+    ausgewichen und `activity_day` passt zu keinem Modell.
 
 ## 11. Doku
 
@@ -694,6 +710,8 @@ aus `load_log`. Sie stehen nur in `providers list` und `check` und ändern weder
 - lokaler Proxy zwischen opencode und OpenRouter; Ausprobieren von Kandidaten ohne Messwerte
 - eigener Ausweich-Aufschlag neben dem Kostenfaktor
 - Warnungen in der Rückmeldung von `dispatch` oder `workspace up`
+- Bindung von Orchestrator- und interaktiven opencode-Sessions (sie machen ein Datum mit demselben
+  Modell unsauber)
 - openrouter-rs als Abhängigkeit oder übernommener Code
 - `input_cache_write_1h` (opencode unterscheidet 1-h- und 5-min-Cache-Schreiben nicht)
 
