@@ -1,6 +1,7 @@
 """`workspace up` and the core the keystroke shares with it."""
 
 import json
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -9,12 +10,22 @@ from typing import Any
 
 import pytest
 
-from lean_herdr import workspace
+from lean_herdr import opencode, workspace
 from lean_herdr.bus import BusError
 from lean_herdr.herdr import FIRST_START_TIMEOUT_MS, Herdr
 from lean_herdr.llm import GENERATE_EFFORT, PREREVIEW_EFFORT
+from lean_herdr.opencode import (
+    CONFIG_ENV,
+    KILL_JOB_LINE,
+    PASSWORD_ENV,
+    config_path,
+    secret_path,
+    serve_line,
+)
 from lean_herdr.settings import OVERLAY_PATH, SETTINGS_PATH, SettingsError, WorkspaceSettings
 from tests.doubles import (
+    STUB_SESSION,
+    Completed,
     FakeProc,
     agent_started,
     which_stub,
@@ -35,6 +46,12 @@ def _project():
     write_opencode_config(ROOT)
     yield
     shutil.rmtree(ROOT, ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def _server(opencode_server):
+    """Every opencode orchestrator here starts against a StubServer, never a real one."""
+    return opencode_server
 
 
 #: A workspace found by rule 1 -- worktree.checkout_path == root.
@@ -227,7 +244,7 @@ def test_a_hung_start_is_reported_as_opencode_stuck_with_pane_and_workspace(
     }
     herdr, _ = herdr_with(monkeypatch, replies)
     monkeypatch.setattr(
-        workspace,
+        opencode,
         "start_agent",
         lambda *a, **kw: {"ok": False, "error": "opencode_stuck"},
     )
@@ -281,13 +298,13 @@ def test_the_orchestrator_start_goes_through_the_shared_helper(monkeypatch):
     }
     herdr, _ = herdr_with(monkeypatch, replies)
     seen: dict[str, object] = {}
-    real = workspace.start_agent
+    real = opencode.start_agent
 
     def spy(*a, **kw):
         seen.update(kw)
         return real(*a, **kw)
 
-    monkeypatch.setattr(workspace, "start_agent", spy)
+    monkeypatch.setattr(opencode, "start_agent", spy)
     core(herdr, ready_timeout_s=45.0)
     assert seen["first_timeout_ms"] == FIRST_START_TIMEOUT_MS
     assert seen["retry_timeout_ms"] == 45_000
@@ -309,13 +326,13 @@ def test_a_small_budget_shrinks_the_first_attempt_with_it(monkeypatch):
     }
     herdr, _ = herdr_with(monkeypatch, replies)
     seen: dict[str, object] = {}
-    real = workspace.start_agent
+    real = opencode.start_agent
 
     def spy(*a, **kw):
         seen.update(kw)
         return real(*a, **kw)
 
-    monkeypatch.setattr(workspace, "start_agent", spy)
+    monkeypatch.setattr(opencode, "start_agent", spy)
     core(herdr, ready_timeout_s=6.0, retry_on_hang=False)
     assert seen["first_timeout_ms"] == 6_000
     assert seen["retry_timeout_ms"] == 0, "no second attempt for the keystroke"
@@ -334,7 +351,7 @@ def test_a_timeout_without_an_agent_id_is_not_ok(monkeypatch):
     assert answer["pane"] == "w3:p9", "the pane exists and the operator needs it"
 
 
-def test_the_success_path_carries_all_four_names(monkeypatch):
+def test_the_success_path_carries_all_four_names(monkeypatch, opencode_server):
     replies = {
         ("workspace", "list"): BY_WORKTREE,
         ("agent", "list"): NO_AGENTS,
@@ -350,10 +367,12 @@ def test_the_success_path_carries_all_four_names(monkeypatch):
         "agent_id": "mcp-42",
     }
     assert proc.called_with("agent", "start", "orch", "--kind", "opencode")
-    assert proc.called_with("--", "--agent", "orchestrator")
+    url = f"http://127.0.0.1:{opencode_server.port}"
+    assert proc.called_with("--", "--server", url, "--session", STUB_SESSION)
 
 
-def test_an_empty_model_means_no_model_flag_at_all(monkeypatch):
+def test_the_first_session_carries_the_orchestrator_and_its_model(monkeypatch, opencode_server):
+    """opencode 2.0's TUI refuses `--agent` and `--model`: the first session names both."""
     replies = {
         ("workspace", "list"): BY_WORKTREE,
         ("agent", "list"): NO_AGENTS,
@@ -362,9 +381,148 @@ def test_an_empty_model_means_no_model_flag_at_all(monkeypatch):
     }
     herdr, proc = herdr_with(monkeypatch, replies)
     core(herdr)
-    assert not proc.called_with("agent", "start", "--model"), proc.flat()
-    core(herdr, model="sonnet")
-    assert proc.called_with("--", "--model", "sonnet", "--agent", "orchestrator")
+    core(herdr, model="openrouter/z-ai/glm-5.3")
+    bodies = [b for m, p, _pw, b in opencode_server.seen if (m, p) == ("POST", "/api/session")]
+    location = {"directory": str(ROOT)}
+    assert bodies == [
+        {"agent": "orchestrator", "location": location},
+        {
+            "agent": "orchestrator",
+            "model": {"providerID": "openrouter", "id": "z-ai/glm-5.3"},
+            "location": location,
+        },
+    ], "an empty model leaves the server's default"
+    assert not proc.called_with("--agent") and not proc.called_with("--model"), proc.flat()
+
+
+# -- opencode's server ----------------------------------------------------------------
+
+CREATED = {
+    ("workspace", "list"): {"result": {"workspaces": []}},
+    ("workspace", "create"): {"result": {"workspace": {"workspace_id": "w3"}}},
+    ("agent", "list"): NO_AGENTS,
+    # No `cwd`: a pane in ROOT would let `find_workspace` find w3 and create nothing.
+    ("pane", "list"): {"result": {"panes": [{"pane_id": "w3:p1", "workspace_id": "w3"}]}},
+    ("pane", "split"): SPLIT,
+}
+FOUND = {
+    ("workspace", "list"): BY_WORKTREE,
+    ("agent", "list"): NO_AGENTS,
+    ("pane", "list"): PANES,
+    ("pane", "split"): SPLIT,
+}
+
+
+def _no_waiter(*_a, **_kw):
+    raise AssertionError("the waiter must not run without a server")
+
+
+def pane_lines(proc: FakeProc) -> list[str]:
+    """Every line typed into a pane's shell, in order."""
+    return [c[4] for c in proc.calls if c[1:3] == ["pane", "run"]]
+
+
+def test_an_opencode_orchestrator_gets_its_config_on_the_split_only(monkeypatch):
+    herdr, proc = herdr_with(monkeypatch, CREATED)
+    assert core(herdr)["ok"] is True
+    create = next(c for c in proc.calls if c[1:3] == ["workspace", "create"])
+    split = next(c for c in proc.calls if c[1:3] == ["pane", "split"])
+    assert not any(CONFIG_ENV in arg or PASSWORD_ENV in arg for arg in create), (
+        "the workspace-wide env carries neither"
+    )
+    assert f"{CONFIG_ENV}={config_path('orchestrator')}" in split
+    secret = secret_path("orch").read_text(encoding="utf-8")
+    assert secret not in " ".join(" ".join(c) for c in proc.calls), "never in argv"
+
+
+def test_the_password_line_and_the_server_come_between_split_and_start(
+    monkeypatch, opencode_server
+):
+    herdr, proc = herdr_with(monkeypatch, FOUND)
+    core(herdr)
+    quoted = shlex.quote(str(secret_path("orch")))
+    assert pane_lines(proc) == [
+        f'export {PASSWORD_ENV}="$(cat {quoted})"',
+        serve_line(opencode_server.port),
+    ]
+    verbs = [c[1:3] for c in proc.calls]
+    runs = [i for i, verb in enumerate(verbs) if verb == ["pane", "run"]]
+    assert verbs.index(["pane", "split"]) < runs[0] and runs[-1] < verbs.index(["agent", "start"])
+
+
+def test_a_failed_password_line_is_pane_run_failed_with_pane_and_workspace(monkeypatch):
+    replies = {**FOUND, ("pane", "run"): Completed(returncode=1, stderr="pane not found")}
+    herdr, proc = herdr_with(monkeypatch, replies)
+    assert core(herdr, waiter=_no_waiter) == {
+        "ok": False,
+        "error": "pane_run_failed",
+        "workspace": "w3",
+        "pane": "w3:p9",
+    }
+    assert not any(c[1:3] == ["agent", "start"] for c in proc.calls)
+
+
+@pytest.mark.parametrize(("retry", "servers"), [(True, 2), (False, 1)], ids=["up", "keystroke"])
+def test_a_silent_server_is_opencode_no_server(monkeypatch, retry, servers):
+    herdr, proc = herdr_with(monkeypatch, FOUND)
+    monkeypatch.setattr(opencode, "verify", lambda *a, **k: False)
+    assert core(herdr, retry_on_hang=retry, waiter=_no_waiter) == {
+        "ok": False,
+        "error": "opencode_no_server",
+        "workspace": "w3",
+        "pane": "w3:p9",
+    }
+    serves = [line for line in pane_lines(proc) if line.startswith("opencode serve")]
+    assert len(serves) == servers
+    assert (KILL_JOB_LINE in pane_lines(proc)) is retry
+    assert not any(c[1:3] == ["agent", "start"] for c in proc.calls)
+
+
+def test_a_first_session_the_server_would_not_create_is_opencode_no_session(
+    monkeypatch, opencode_server
+):
+    herdr, _ = herdr_with(monkeypatch, FOUND)
+    opencode_server.routes[("POST", "/api/session")] = (500, None)
+    assert core(herdr, waiter=_no_waiter)["error"] == "opencode_no_session"
+
+
+def test_the_server_check_gets_the_callers_budget(monkeypatch):
+    herdr, _ = herdr_with(monkeypatch, FOUND)
+    asked: list[float] = []
+    real = opencode.verify
+
+    def spy(port: int, secret: str, timeout_s: float, **kw: Any) -> bool:
+        asked.append(timeout_s)
+        return real(port, secret, timeout_s, **kw)
+
+    monkeypatch.setattr(opencode, "verify", spy)
+    core(herdr, ready_timeout_s=6.0)
+    assert asked == [6.0]
+
+
+def test_a_claude_orchestrator_gets_no_server(monkeypatch, opencode_server):
+    replies = {
+        ("workspace", "list"): {"result": {"workspaces": []}},
+        ("agent", "list"): NO_AGENTS,
+        ("pane", "list"): {"result": {"panes": [{"pane_id": "w7:p1", "workspace_id": "w7"}]}},
+        ("pane", "split"): SPLIT,
+    }
+    herdr, proc = herdr_with(monkeypatch, replies)
+    assert core(herdr, workspace_id="w7", kind="claude", model="opus")["ok"] is True
+    assert not any(CONFIG_ENV in " ".join(c) for c in proc.calls)
+    assert pane_lines(proc) == [] and opencode_server.seen == []
+    assert proc.called_with("--", "--model", "opus", "--agent", "orchestrator")
+    assert not secret_path("orch").exists()
+
+
+def test_a_running_orchestrator_draws_no_password(monkeypatch):
+    replies = {
+        ("workspace", "list"): BY_WORKTREE,
+        ("agent", "list"): {"result": {"agents": [{"name": "orch", "pane_id": "w3:p9"}]}},
+    }
+    herdr, _ = herdr_with(monkeypatch, replies)
+    assert core(herdr)["already_running"] is True
+    assert not secret_path("orch").exists()
 
 
 # -- the agent name opencode has to be able to resolve ------------------

@@ -21,13 +21,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NoReturn
 
+from lean_herdr import opencode
 from lean_herdr.bus import BusError, canonical_root
 from lean_herdr.dialogs import blocked_dialog
 from lean_herdr.dispatch import UsageError, wait_for_agent_id
 from lean_herdr.herdr import (
     FIRST_START_TIMEOUT_MS,
     Herdr,
-    start_agent,
     timeout_ms_for,
 )
 from lean_herdr.settings import (
@@ -219,41 +219,58 @@ def start_orchestrator(
         # A workspace without a pane -- possible after a server restart.
         # Same error name dispatch() uses for the same situation.
         return {"ok": False, "error": "no_anchor_pane", "workspace": target}
-    pane = herdr.pane_split(root, pane=anchor, env=env)
+    # opencode only: a password and a port for the pane's server. The config path
+    # rides on the split's env; `create_workspace` above got neither -- its env is
+    # workspace-wide -- and the password reaches no env at all.
+    launch = opencode.NO_SERVER
+    if kind == "opencode":
+        launch = opencode.prepare(ORCHESTRATOR_AGENT, opencode.config_path("orchestrator"))
+    pane = herdr.pane_split(root, pane=anchor, env={**env, **launch.env})
     if not pane:
         return {"ok": False, "error": "pane_split_failed", "workspace": target}
+    if launch.setup and not herdr.pane_run(pane, launch.setup):
+        return {"ok": False, "error": "pane_run_failed", "workspace": target, "pane": pane}
 
     # NOT agent_args(): that helper always sets --model and hands a claude
-    # worker its role's settings file. Here the agent is named directly
-    # and --model is omitted entirely when the config leaves it empty --
-    # exactly what handle_bootstrap does today.
-    agent_args = ["--agent", OPENCODE_ORCHESTRATOR]
-    if model:
+    # worker its role's settings file. A claude orchestrator is named directly,
+    # and --model is omitted entirely when the config leaves it empty.
+    # opencode 2.0's TUI takes neither flag: its first session carries agent
+    # and model, and an empty model leaves the server's default.
+    agent_args = ["--agent", OPENCODE_ORCHESTRATOR] if kind == "claude" else []
+    if model and kind == "claude":
         agent_args = ["--model", model, *agent_args]
     # Both budgets come out of the ONE the caller granted. `up` grants 45 s
     # and gets the full FIRST_START_TIMEOUT_MS; the keystroke grants 6
     # (handlers.KEYSTROKE_READY_TIMEOUT_S) and its first attempt shrinks with
     # it -- a flat 12 s would have made a keystroke sit in Herdr's handler
-    # process for twice what that cap allows.
-    started = start_agent(
+    # process for twice what that cap allows. The server gets the same budget.
+    started = opencode.start(
         herdr,
         ORCHESTRATOR_AGENT,
-        kind=kind,
+        launch,
         pane=pane,
         agent_args=agent_args,
+        role=OPENCODE_ORCHESTRATOR,
+        model=model,
+        cwd=root,
+        retry=retry_on_hang,
+        verify_timeout_s=ready_timeout_s,
+        kind=kind,
         first_timeout_ms=min(FIRST_START_TIMEOUT_MS, timeout_ms_for(ready_timeout_s)),
         retry_timeout_ms=timeout_ms_for(ready_timeout_s) if retry_on_hang else 0,
         blocked=lambda started_pane: blocked_dialog(herdr, pane=started_pane),
     )
     if not started["ok"]:
-        # Three failures, three names, and the helper is the one that can tell
+        # Five failures, five names, and the helper is the one that can tell
         # them apart: `agent_start_failed` is Herdr saying no after 0.0 s,
         # `opencode_stuck` is a start that did not reach readiness even on
         # the second attempt, `agent_blocked` is a dialog -- claude's folder
         # trust, say -- waiting for a human, and carries its `dialog`; nothing
-        # here answers it. All carry the pane, because the tile is still there
-        # and the operator needs to find it -- the helper aborts the PROCESS,
-        # never the pane.
+        # here answers it. `opencode_no_server` and `opencode_no_session` are
+        # the pane's server staying silent or making no first session -- twice
+        # for `up`, once for the keystroke. All carry the pane, because the
+        # tile is still there and the operator needs to find it -- the helper
+        # aborts the PROCESS, never the pane.
         dialog = {"dialog": started["dialog"]} if "dialog" in started else {}
         return {
             "ok": False,

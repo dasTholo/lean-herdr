@@ -271,7 +271,9 @@ def test_inject_without_a_digest_reports_visibly(world):
     )
 
 
-def test_bootstrap_starts_the_orchestrator_in_its_own_workspace(world, monkeypatch):
+def test_bootstrap_starts_the_orchestrator_in_its_own_workspace(
+    world, monkeypatch, opencode_server
+):
     h_proc, _, tmp_path = world
     h_proc.replies = {
         **STARTED,
@@ -310,7 +312,41 @@ def test_bootstrap_starts_the_orchestrator_in_its_own_workspace(world, monkeypat
     assert "LEAN_CTX_TOOL_PROFILE=minimal" in split
     start = next(c for c in h_proc.calls if c[1:3] == ["agent", "start"])
     assert "orch" in start and "opencode" in start
+    assert f"http://127.0.0.1:{opencode_server.port}" in start, "on the pane's own server"
     assert not h_proc.called_with("workspace", "create"), h_proc.flat()
+
+
+def test_a_keystroke_whose_server_stays_silent_says_so(world, monkeypatch):
+    h_proc, _, tmp_path = world
+    h_proc.replies = {
+        **STARTED,
+        ("workspace", "list"): {"result": {"workspaces": []}},
+        ("pane", "list"): {"result": {"panes": [{"pane_id": "w2:p1"}]}},
+        ("pane", "split"): {"result": {"pane": {"pane_id": "w2:p9"}}},
+    }
+    monkeypatch.setattr("lean_herdr.opencode.verify", lambda *a, **k: False)
+    monkeypatch.setattr(
+        "lean_herdr.workspace.start_orchestrator",
+        functools.partial(
+            workspace.start_orchestrator,
+            waiter=lambda *a, **k: pytest.fail("no waiter without a server"),
+        ),
+    )
+    handlers.handle_bootstrap(
+        cfg(
+            tmp_path,
+            HERDR_PLUGIN_EVENT_JSON=json.dumps(
+                {"workspace_id": "w2", "workspace": {"cwd": "/repo"}}
+            ),
+        )
+    )
+    note = next(c for c in h_proc.calls if c[1:3] == ["notification", "show"])
+    assert "lean-herdr: opencode_no_server" in note
+    typed = [c[4] for c in h_proc.calls if c[1:3] == ["pane", "run"]]
+    assert len([line for line in typed if line.startswith("opencode serve")]) == 1, (
+        "no second server from Herdr's handler process"
+    )
+    assert not h_proc.called_with("agent", "start")
 
 
 def test_bootstrap_does_not_start_a_second_orchestrator(world):
