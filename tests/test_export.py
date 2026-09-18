@@ -89,7 +89,8 @@ def _opencode_db(tmp_path, session_id, messages):
     return path
 
 
-def test_opencode_messages_reads_only_its_own_session_in_order(tmp_path):
+def test_opencode_messages_reads_only_its_own_session_newest_first(tmp_path):
+    """Newest first, the order of the server's `GET /api/session/{S}/message` (M14)."""
     entries = [{"type": "user", "text": "go"}, {"type": "assistant", "finish": "stop"}]
     path = _opencode_db(tmp_path, "s1", entries)
     con = sqlite3.connect(path)
@@ -98,11 +99,20 @@ def test_opencode_messages_reads_only_its_own_session_in_order(tmp_path):
     con.execute(insert, ("s1", "synthetic", -1, json.dumps({"text": "first"})))
     con.commit()
     con.close()
-    assert opencode_messages("s1", path) == [{"type": "synthetic", "text": "first"}, *entries]
+    expected = [*reversed(entries), {"type": "synthetic", "text": "first"}]
+    assert opencode_messages("s1", path) == expected
 
 
 def test_opencode_messages_is_empty_without_a_database(tmp_path):
     assert opencode_messages("s1", tmp_path / "gone.db") == []
+
+
+def test_opencode_messages_opens_a_store_whose_path_is_no_plain_uri(tmp_path):
+    """`#` and `?` in a directory name end a bare `file:` URI early; `as_uri` escapes them."""
+    odd = tmp_path / "we#ird?dir"
+    odd.mkdir()
+    path = _opencode_db(odd, "s1", [{"type": "user", "text": "go"}])
+    assert opencode_messages("s1", path) == [{"type": "user", "text": "go"}]
 
 
 def test_session_error_finds_the_error_in_the_opencode_store(tmp_path):
@@ -114,6 +124,14 @@ def test_session_error_finds_the_error_in_the_opencode_store(tmp_path):
     path = _opencode_db(tmp_path, "s1", [{"type": "user", "text": "go"}, failed])
     error = session_error("opencode", "s1", tmp_path, db_path=path)
     assert error == "provider.invalid-request: No allowed providers."
+
+
+def test_of_two_errors_in_the_opencode_store_the_newest_wins(tmp_path):
+    """The same error the server's list names first, whichever path `last_error` takes."""
+    older = {"type": "assistant", "finish": "error", "error": {"type": "a", "message": "old"}}
+    newer = {"type": "assistant", "finish": "error", "error": {"type": "b", "message": "new"}}
+    path = _opencode_db(tmp_path, "s1", [older, {"type": "user", "text": "again"}, newer])
+    assert session_error("opencode", "s1", tmp_path, db_path=path) == "b: new"
 
 
 def test_session_error_is_none_without_a_session_id(tmp_path):

@@ -105,12 +105,15 @@ def read_jsonl(path: str | Path) -> list[dict[str, Any]]:
 
 
 def opencode_messages(session_id: str, db_path: str | Path | None = None) -> list[dict[str, Any]]:
-    """The entries of this session from opencode's SQLite store, oldest first.
+    """The entries of this session from opencode's SQLite store, newest first.
 
     opencode 2.0 keeps them in `session_message`: `type` in a column of its
     own, the rest of the entry in `data`. Put back together they have the
-    shape of the server's `GET /api/session/{S}/message` entries. 1.x's
-    `message` table is no longer written.
+    shape of the server's `GET /api/session/{S}/message` entries, and in its
+    order too (Plan AB, Task 1, M14): `find_error` takes the first error it
+    meets, so `opencode.last_error` names the same -- the newest -- error
+    whether the server answers or this store stands in. 1.x's `message` table
+    is no longer written.
 
     Read-only, without `immutable`: opencode keeps its newest writes in the
     WAL, and `immutable=1` would hide exactly the session that just failed
@@ -120,12 +123,12 @@ def opencode_messages(session_id: str, db_path: str | Path | None = None) -> lis
     if not path.is_file():
         return []
     try:
-        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+        con = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True, timeout=2.0)
     except sqlite3.Error:
         return []
     try:
         rows = con.execute(
-            "SELECT type, data FROM session_message WHERE session_id = ? ORDER BY seq",
+            "SELECT type, data FROM session_message WHERE session_id = ? ORDER BY seq DESC",
             (session_id,),
         ).fetchall()
     except sqlite3.Error:
