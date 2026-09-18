@@ -334,6 +334,11 @@ def reuse(herdr: Herdr, entry: Mapping[str, Any], role: str, model: str,
     # dispatch ruft danach opencode.clear (Nachladen vor /clear). Keine Bindung hier (D bindet in await_task).
 def refresh_llm(root: Path, providers_cfg: ProvidersSettings) -> dict[str, str]   # {"llm:<slug>": <Grund>}
     # D haengt observe.collect(..., with_activity=True) an
+# D fuegt hinzu:
+def bind(agent: str) -> None
+    # liest opencode.session_path(agent); vorhanden und nicht leer -> store.bind_session(..., at=time.time()), Upsert,
+    # ueber eine Verbindung mit mode=rw ohne c und LLM_BUSY_MS (wie llm.py): ohne Datenbank bindet es nichts und legt
+    # sie nicht an; wirft nie. dispatch.await_task ruft es im finally (nur kind "opencode").
 def check(root: Path, data: Mapping[str, Any]) -> list[str]
 ```
 

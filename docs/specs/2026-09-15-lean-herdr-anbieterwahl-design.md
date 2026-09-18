@@ -769,7 +769,7 @@ CREATE TABLE activity_day (         -- nur mit $OPENROUTER_MANAGEMENT_KEY
 |---|---|---|
 | Endpoint-Abruf (§6.3 Schritt 1) | `rank` → `store` | je Tag: Preise, `discount` und `overrides_json` gleich der jüngsten `price_log`-Zeile → deren `last_seen` fortschreiben; sonst neue Zeile |
 | Start (`hooks.launch`, §6.5), `reloaded` (§6.5), Wechsel eines `llm:`-Verbrauchers in `refresh` | `hooks` bzw. `rank` → `store` | offene `load_log`-Zeile des Laders schließen (`ended_at`), neue öffnen |
-| `await_task` endet (jeder Ausgang, `hooks.bind` in einem `finally`), nur `kind = "opencode"` | `dispatch` → `hooks.bind` → `store.bind_session` | die Session aus `<agent>.session` (beim Start aus der API, sonst von `capture_session` in einer Runde dieses Wartens, §4.4); Upsert; ohne Datei nichts. Kein `agent list`, keine Herdr-`agent_session` (§2.6), nie `find_session` |
+| `await_task` endet (jeder Ausgang, `hooks.bind` in einem `finally`), nur `kind = "opencode"` | `dispatch` → `hooks.bind` → `store.bind_session` | die Session aus `<agent>.session` (beim Start aus der API, sonst von `capture_session` in einer Runde dieses Wartens, §4.4); Upsert; ohne Datei nichts. Die Datenbank öffnet `bind` wie `llm.py` mit `mode=rw` ohne `c` und `LLM_BUSY_MS`: gibt es sie nicht (kein `[providers]`, kein `openrouter/`-Modell), bindet es nichts und legt sie nicht an. Kein `agent list`, keine Herdr-`agent_session` (§2.6), nie `find_session` |
 | Antwort in `llm.complete` | `llm` → `store.record_llm_request` | `request_obs` mit `source = 'llm'`, `ref` = Antwort-`id`, `loader = 'llm:<model>'`, `model` = Slug, `at` = Zeitpunkt der Antwort, `provider_name` = `provider`, `cache_read` = `usage.prompt_tokens_details.cached_tokens` (fehlt es: 0), `input` = `usage.prompt_tokens` − `cache_read`, `cache_write` = 0, `output` = `usage.completion_tokens`, `actual_cost` = `usage.cost`; `tps`, `tag` und `predicted_cost` bleiben leer. `tps` bleibt leer, weil die messbare Dauer die Wartezeit bis zum ersten Token enthält. Rückgabe von `complete` unverändert |
 | `refresh`, `workspace up`, `providers list`, `check`, `apply` | `observe.collect` | siehe unten |
 
@@ -812,7 +812,7 @@ Start noch über `capture_session` bekannt wurde) werden nicht erfasst. Eine Lat
 |---|---|
 | `tps_own`, `n_tps` | Median und Anzahl von `request_obs.tps` mit diesem `model` und `tag` |
 | `cost_factor`, `n_cost` | Σ Ist / Σ Vorhersage über zwei Quellen. Saubere Tage (§7.4), deren `request_obs` dieses Tag tragen: Ist = Σ `usage` des Modells an diesem Datum, Vorhersage = Σ `predicted_cost` aller `request_obs` des Modells an diesem Datum (beide Quellen), Anzahl = deren Requests. Alle übrigen Tage: `llm`-Zeilen dieses Tags mit `actual_cost` und `predicted_cost`, je Zeile ein Request — an einem sauberen Tag zählen sie nur über den Tag. Σ Vorhersage = 0 → kein Faktor |
-| `fallback_share` | Saubere Tage: Anteil der `requests` bei einem anderen `provider_name` als `endpoint.provider_name` des Tags. Alle übrigen Tage: Anteil der `llm`-Zeilen dieses Tags mit anderem `provider_name`; Zeilen ohne `provider_name` zählen nicht. Beides nach Requests gewichtet; an einem sauberen Tag zählen `llm`-Zeilen nur über den Tag |
+| `fallback_share` | Saubere Tage: Anteil der `requests` bei einem anderen `provider_name` als `endpoint.provider_name` des Tags. Alle übrigen Tage: Anteil der `llm`-Zeilen dieses Tags mit anderem `provider_name`; Zeilen ohne `provider_name` zählen nicht. Beides nach Requests gewichtet; an einem sauberen Tag zählen `llm`-Zeilen nur über den Tag. Anbieter-Namen aus Chat-Antwort, Endpoint und `/activity` werden normalisiert verglichen (Kleinbuchstaben, nur `a–z` und `0–9`: `GMICloud` = `GMI Cloud`; §10, Mess-Task 11) |
 | `discount_since` | ist der `discount` der jüngsten `price_log`-Zeile > 0: `first_seen` der ältesten Zeile der ununterbrochenen Folge mit genau diesem `discount`; sonst leer |
 | `discount_ended(seit)` | eine `price_log`-Zeile des Tags mit `first_seen` > `seit` hat einen kleineren `discount` als ihre Vorgängerin |
 
@@ -833,9 +833,11 @@ Ein UTC-Datum ist für ein Modell **sauber**, wenn alle Bedingungen gelten: Für
 Zeilen in `activity_day` — das heutige Datum ist also nie sauber, ohne `$OPENROUTER_MANAGEMENT_KEY`
 kein Datum. `opencode.db` ist lesbar, und jede Session darin mit diesem Modell (`providerID`
 `openrouter`) und einem `step-finish` an diesem Datum steht in `session_bind`. Jede `request_obs`-Zeile
-des Modells an diesem Datum hat `tag` und `predicted_cost`, und alle tragen dasselbe `tag`. Nutzung
-desselben Keys außerhalb dieses Rechners bleibt unsichtbar (§15); Sessions des Orchestrators und
-interaktive opencode-Sessions mit demselben Modell machen ein Datum unsauber (§12).
+des Modells an diesem Datum hat `tag` und `predicted_cost`, und alle tragen dasselbe `tag`. Der erste
+Tag des Fensters (`history_days` zurück) ist nie sauber: er ist nur angeschnitten, und seine frühen
+Requests fehlen in `request_obs`. Nutzung desselben Keys außerhalb dieses Rechners bleibt unsichtbar
+(§15); Sessions des Orchestrators und interaktive opencode-Sessions mit demselben Modell machen ein
+Datum unsauber (§12).
 
 Warnungen gelten je Verbraucher (`consumer`, Modell) für die aktuelle Soll-Spitze und die Spitzen der
 letzten `history_days` aus den `load_log`-Zeilen seiner Lader (bei einer Rolle: gleiche `role`, bei
