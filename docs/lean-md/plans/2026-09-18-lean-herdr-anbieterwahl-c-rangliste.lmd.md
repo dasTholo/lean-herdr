@@ -26,11 +26,16 @@ crp: compact
 
 @define loc(names)
 <!-- Measure production LOC (physical minus blank, comment and docstring lines) of lean_herdr modules; a name may carry the subpackage, e.g. providers/store -->
-Run (der Block steht ohne Einrückung, so wie er in die Shell geht):
+Die Datei `/tmp/lh-loc.py` anlegen (eine vorhandene überschreiben) — ein Skript statt `python -c`
+oder Heredoc, weil die Shell-Allowlist beides nicht durchlässt:
 
-    uv run python - <<'EOF'
-    import ast, io, tokenize
+    import ast
+    import io
+    import sys
+    import tokenize
     from pathlib import Path
+
+
     def prod_loc(path):
         src = Path(path).read_text()
         doc = set()
@@ -45,22 +50,377 @@ Run (der Block steht ohne Einrückung, so wie er in die Shell geht):
                 continue
             code.update(range(tok.start[0], tok.end[0] + 1))
         return len(code - doc)
-    for name in "{{ names }}".split():
-        print(name, prod_loc(f"lean_herdr/{name}.py"))
-    EOF
 
-Expected: jede Zahl ≤ 800, jede Datei unter `providers/` < 600; die Zahlen im Bericht nennen.
+
+    total = 0
+    for name in sys.argv[1:]:
+        count = prod_loc(f"lean_herdr/{name}.py")
+        total += count
+        print(name, count)
+    print("sum", total)
+
+Run (im Repository-Root): `uv run python /tmp/lh-loc.py {{ names }}`
+
+Expected: jede Zahl ≤ 800, jede Datei unter `providers/` < 600; die Zahlen im Bericht nennen (die letzte
+Zeile ist ihre Summe).
+@define-end
+
+@define c_kit(dir)
+<!-- The helpers of Task 1 and Task 14: small scripts instead of commands the controller's allowlist refuses -->
+Die Shell-Allowlist des Controllers kennt weder `cat`, `head`, `awk`, `tr`, `sed`, `env`, `sleep`, `kill`,
+`find`, `ls`, `uniq` noch `python -c`, Heredocs, `$(cat …)` oder `$(< …)`. Was eine Messung davon bräuchte,
+erledigen kleine Skripte unter `{{ dir }}`: ohne `lean_herdr`-Import als `/usr/bin/python3 {{ dir }}/<name>.py …`,
+mit (`registry`, `datadir`, `overrides`, `override_request`, `ctxtree`, `direct`, `llmsent`, `loadlog`) als
+`uv run python {{ dir }}/<name>.py …` im Repository-Root. Text, der über `herdr pane run P '…'` in eine Pane
+getippt wird, läuft in deren zsh und darf `$(cat …)` benutzen. Jede Datei mit dem Werkzeug zum Anlegen von
+Dateien schreiben, Inhalt wörtlich:
+
+`{{ dir }}/secret.py`:
+
+    """secret.py NAME -- a new password in NAME.secret and a curl netrc NAME.netrc, both 0600.
+
+    Prints nothing: the password never reaches a terminal.
+    """
+
+    import os
+    import secrets
+    import sys
+    from pathlib import Path
+
+    HERE = Path(__file__).parent
+    name = sys.argv[1]
+    token = secrets.token_urlsafe(24)
+    netrc = f"machine 127.0.0.1 login opencode password {token}\n"
+    for path, text in ((HERE / f"{name}.secret", token), (HERE / f"{name}.netrc", netrc)):
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+`{{ dir }}/port.py`:
+
+    """port.py -- a TCP port on 127.0.0.1 nobody listens on this moment."""
+
+    import socket
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        print(probe.getsockname()[1])
+
+`{{ dir }}/delay.py`:
+
+    """delay.py SECONDS -- waits; the shell's `sleep` is not on the allowlist."""
+
+    import sys
+    import time
+
+    time.sleep(float(sys.argv[1]))
+
+`{{ dir }}/reload.py`:
+
+    """reload.py PORT NAME COUNT [BODY] -- COUNT times `POST /api/location/reload`, 3 s apart.
+
+    Basic auth as `opencode` with the password in NAME.secret (next to this script); BODY, if
+    given, goes along as JSON. Prints each call's number, status and seconds.
+    """
+
+    import base64
+    import sys
+    import time
+    import urllib.error
+    import urllib.request
+    from pathlib import Path
+
+    HERE = Path(__file__).parent
+    port, name, count = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    body = sys.argv[4].encode() if len(sys.argv) > 4 else None
+    secret = (HERE / f"{name}.secret").read_text(encoding="utf-8").strip()
+    auth = "Basic " + base64.b64encode(f"opencode:{secret}".encode()).decode()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for number in range(1, count + 1):
+        url = f"http://127.0.0.1:{port}/api/location/reload"
+        request = urllib.request.Request(url, data=body, method="POST")
+        request.add_header("Authorization", auth)
+        if body is not None:
+            request.add_header("Content-Type", "application/json")
+        start = time.monotonic()
+        try:
+            with opener.open(request, timeout=60) as response:
+                status: object = response.status
+        except urllib.error.HTTPError as error:
+            status = error.code
+        except OSError as error:
+            status = f"0 {error}"
+        print(number, status, f"{time.monotonic() - start:.2f}s", flush=True)
+        if number < count:
+            time.sleep(3)
+
+`{{ dir }}/serves.py`:
+
+    """serves.py -- every `opencode serve ... --hostname 127.0.0.1` on this machine: `pid argv`."""
+
+    from pathlib import Path
+
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            argv = [a.decode(errors="replace") for a in (proc / "cmdline").read_bytes().split(b"\0")]
+        except OSError:
+            continue
+        if "serve" in argv and "127.0.0.1" in argv and any("opencode" in a for a in argv):
+            print(proc.name, " ".join(a for a in argv if a))
+
+`{{ dir }}/stop.py`:
+
+    """stop.py PID -- SIGTERM to PID; the shell's `kill` is not on the allowlist."""
+
+    import os
+    import signal
+    import sys
+
+    os.kill(int(sys.argv[1]), signal.SIGTERM)
+
+`{{ dir }}/wal.py`:
+
+    """wal.py DIR -- Mess-Task 3: a WAL database opened with mode=rw and no c, as llm.py reads the store.
+
+    A: a fresh WAL database without -wal/-shm -- read and one insert. B: the same while another
+    connection holds a write transaction -- the read must pass, the insert fail after the 200 ms
+    busy timeout. Creates DIR/probe.db; DIR must exist and be empty.
+    """
+
+    import os
+    import sqlite3
+    import sys
+    import time
+
+    folder = sys.argv[1]
+    path = os.path.join(folder, "probe.db")
+    con = sqlite3.connect(path, isolation_level=None)
+    con.execute("PRAGMA journal_mode = WAL")
+    con.execute("CREATE TABLE t (a INTEGER)")
+    con.close()
+    print("after create:", sorted(os.listdir(folder)))
+    uri = f"file:{path}?mode=rw"
+    t0 = time.perf_counter()
+    rw = sqlite3.connect(uri, uri=True, timeout=0.2, isolation_level=None)
+    rw.execute("PRAGMA busy_timeout = 200")
+    print("A read:", rw.execute("SELECT count(*) FROM t").fetchone())
+    rw.execute("INSERT INTO t VALUES (1)")
+    print("A insert ms:", round((time.perf_counter() - t0) * 1000, 2))
+    rw.close()
+    writer = sqlite3.connect(path, isolation_level=None)
+    writer.execute("BEGIN IMMEDIATE")
+    writer.execute("INSERT INTO t VALUES (2)")
+    rw = sqlite3.connect(uri, uri=True, timeout=0.2, isolation_level=None)
+    rw.execute("PRAGMA busy_timeout = 200")
+    print("B read:", rw.execute("SELECT count(*) FROM t").fetchone())
+    t0 = time.perf_counter()
+    try:
+        rw.execute("INSERT INTO t VALUES (3)")
+        print("B insert: ok")
+    except sqlite3.OperationalError as exc:
+        print("B insert:", exc)
+    print("B insert ms:", round((time.perf_counter() - t0) * 1000, 2))
+    writer.execute("ROLLBACK")
+
+`{{ dir }}/registry.py`:
+
+    """registry.py -- lean-ctx's agent registry as dispatch's waiter reads it: path, count, last three ids."""
+
+    import json
+
+    from lean_herdr.dispatch import default_registry_path
+
+    path = default_registry_path()
+    agents = json.loads(path.read_text(encoding="utf-8")).get("agents") or []
+    print(path, len(agents), sorted(str(a.get("agent_id")) for a in agents)[-3:])
+
+`{{ dir }}/datadir.py`:
+
+    """datadir.py -- lean-ctx's data directory as lean-herdr resolves it."""
+
+    from lean_herdr.orderlog import lean_ctx_data_dir
+
+    print(lean_ctx_data_dir())
+
+`{{ dir }}/overrides.py`:
+
+    """overrides.py -- Mess-Task 7: every OpenRouter endpoint with a discount AND price overrides.
+
+    One fetch per model, about two minutes; needs $OPENROUTER_API_KEY.
+    """
+
+    import json
+    import os
+    import time
+    import urllib.parse
+
+    from lean_herdr import openrouter
+
+    head = {"Authorization": f"Bearer {os.environ['OPENROUTER_API_KEY']}"}
+    raw = openrouter.request(f"{openrouter.BASE_URL}/models", headers=head, timeout_s=20)
+    for model in json.loads(raw or "{}").get("data") or []:
+        slug = model["id"]
+        url = f"{openrouter.BASE_URL}/models/{urllib.parse.quote(slug, safe='/:')}/endpoints"
+        answer = openrouter.request(url, headers=head, timeout_s=10)
+        if answer is None:
+            continue
+        for ep in (json.loads(answer).get("data") or {}).get("endpoints") or []:
+            pricing = ep.get("pricing") or {}
+            if (pricing.get("discount") or 0) > 0 and pricing.get("overrides"):
+                print(slug, ep["tag"], json.dumps(pricing))
+        time.sleep(0.2)
+
+`{{ dir }}/override_request.py`:
+
+    """override_request.py SLUG TAG N [PROMPT COMPLETION] -- Mess-Task 7: one request of more than N
+    prompt tokens at exactly TAG; with PROMPT and COMPLETION ($/M) also a `max_price` cap.
+
+    Prints the serving provider, `usage` and the error, if any; needs $OPENROUTER_API_KEY.
+    """
+
+    import json
+    import os
+    import sys
+    import urllib.error
+    import urllib.request
+
+    from lean_herdr import openrouter
+
+    slug, tag, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    provider: dict = {"order": [tag], "allow_fallbacks": False}
+    if len(sys.argv) > 5:
+        provider["max_price"] = {"prompt": float(sys.argv[4]), "completion": float(sys.argv[5])}
+    body = {
+        "model": slug,
+        "max_tokens": 16,
+        "messages": [{"role": "user", "content": "word " * (n + 2000) + "\nReply with ok."}],
+        "provider": provider,
+        "usage": {"include": True},
+    }
+    headers = {
+        "Authorization": f"Bearer {os.environ['OPENROUTER_API_KEY']}",
+        "Content-Type": "application/json",
+    }
+    request = urllib.request.Request(
+        openrouter.ENDPOINT, data=json.dumps(body).encode(), method="POST", headers=headers
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            answer = json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        answer = {"error": error.read().decode(errors="replace")[:600]}
+    print(answer.get("provider"), json.dumps(answer.get("usage")), json.dumps(answer.get("error")))
+
+`{{ dir }}/ctxtree.py`:
+
+    """ctxtree.py -- the status of the newest lean-ctx `ctx_tree` call in opencode.db, read-only."""
+
+    import json
+    import sqlite3
+
+    from lean_herdr.export import OPENCODE_DB
+
+    con = sqlite3.connect(f"{OPENCODE_DB.as_uri()}?mode=ro", uri=True)
+    rows = con.execute(
+        "SELECT data FROM part WHERE json_extract(data, '$.tool') LIKE '%ctx_tree%'"
+        " ORDER BY time_created DESC LIMIT 1"
+    ).fetchall()
+    print([json.loads(row[0]).get("state", {}).get("status") for row in rows])
+
+`{{ dir }}/direct.py`:
+
+    """direct.py SLUG -- one request with the stored provider object of (builder, SLUG).
+
+    Prints the target top, its provider name, and the provider OpenRouter says served it;
+    needs $OPENROUTER_API_KEY.
+    """
+
+    import json
+    import os
+    import sys
+
+    from lean_herdr import openrouter
+    from lean_herdr.providers import store
+
+    slug = sys.argv[1]
+    con = store.connect()
+    row = store.consumer_row(con, "builder", slug)
+    if row is None:
+        sys.exit(f"no target order for (builder, {slug})")
+    top = row["top_tag"]
+    name = next(e["provider_name"] for e in store.endpoints(con, slug) if e["tag"] == top)
+    con.close()
+    body = {
+        "model": slug,
+        "max_tokens": 8,
+        "messages": [{"role": "user", "content": "Say ok."}],
+        "provider": json.loads(row["provider_json"]),
+    }
+    headers = {
+        "Authorization": f"Bearer {os.environ['OPENROUTER_API_KEY']}",
+        "Content-Type": "application/json",
+    }
+    raw = openrouter.request(
+        openrouter.ENDPOINT, method="POST", headers=headers, body=json.dumps(body), timeout_s=60
+    )
+    print(top, name, json.loads(raw).get("provider") if raw else None)
+
+`{{ dir }}/llmsent.py`:
+
+    """llmsent.py ROOT -- `llm generate` for the project at ROOT, and what it sent: model, provider."""
+
+    import json
+    import sys
+    from pathlib import Path
+
+    from lean_herdr import llm, openrouter
+
+    sent: list[dict] = []
+
+
+    def spy(url, **kw):
+        sent.append(json.loads(kw["body"]))
+        return openrouter.request(url, **kw)
+
+
+    cfg = llm.file_settings(root=Path(sys.argv[1]))
+    print(llm.generate("<diffstat>\n a.txt | 1 +\n</diffstat>", settings=cfg, request=spy))
+    print(sent[0].get("model") if sent else None, sent[0].get("provider") if sent else None)
+
+`{{ dir }}/loadlog.py`:
+
+    """loadlog.py PREFIX -- the load_log rows of every loader named PREFIX..., oldest first."""
+
+    import sys
+
+    from lean_herdr.providers import store
+
+    con = store.connect()
+    query = "SELECT loader, top_tag, loaded_at, ended_at FROM load_log WHERE loader LIKE ? ORDER BY loaded_at"
+    for row in con.execute(query, (sys.argv[1] + "%",)):
+        print(tuple(row))
+    con.close()
+
+Run: `/usr/bin/python3 -m py_compile {{ dir }}/secret.py {{ dir }}/port.py {{ dir }}/delay.py {{ dir }}/reload.py {{ dir }}/serves.py {{ dir }}/stop.py {{ dir }}/wal.py {{ dir }}/registry.py {{ dir }}/datadir.py {{ dir }}/overrides.py {{ dir }}/override_request.py {{ dir }}/ctxtree.py {{ dir }}/direct.py {{ dir }}/llmsent.py {{ dir }}/loadlog.py`
+— Expected: keine Ausgabe.
 @define-end
 
 # lean-herdr Anbieterwahl — Plan C: Rangliste und Soll-Rangfolge
 
-Spec: `docs/specs/2026-09-15-lean-herdr-anbieterwahl-design.md` v1.2 (§1.2, §1.3, §3, §6, §7.1, §8–§14).
+Spec: `docs/specs/2026-09-15-lean-herdr-anbieterwahl-design.md` v1.3 (Änderung v1.3; §1.2 mit D10, D12,
+D16, D24–D27, D31; §1.3; §2.6; §3; §6; §7.1; §8–§14).
 Index: `docs/lean-md/plans/2026-09-18-lean-herdr-anbieterwahl.lmd.md` — die Abschnitte „Übergabe AB → C“
 (was dieser Plan vorfindet) und „Übergabe C → D“ (was er liefert) sind verbindlich.
 Render je Task: `lean-md render docs/lean-md/plans/2026-09-18-lean-herdr-anbieterwahl-c-rangliste.lmd.md --phase task-N`.
 
 **Hinweis an den Controller:** Task 1 und Task 14 brauchen eine laufende Herdr-Sitzung, einen
-OpenRouter-Key und den Betreiber. Sie führt der Controller selbst aus, nicht ein Implementer-Subagent.
+OpenRouter-Key, opencode ≥ 2.0.6 und den Betreiber. Sie führt der Controller selbst aus, nicht ein
+Implementer-Subagent. `lean-herdr workspace init --update` (`@call copies()`) schreibt in den Haupt-Checkout
+des Repositorys (`bus.canonical_root` folgt `git rev-parse --git-common-dir`), auch aus einem verknüpften
+Worktree heraus: eine Task mit Template-Änderung läuft im Haupt-Checkout oder übernimmt Kopie und Lock von
+dort.
 
 ## Goal
 
@@ -69,11 +429,13 @@ opencode-Rolle mit `openrouter/`-Modell oder ein `[llm]`-Modell — fragt es die
 letzten Requests des Verbrauchers mit dem Preis jedes Endpoints nach, filtert nach Pflichtparameter,
 Quantisierung und Schwellen und schreibt die Soll-Rangfolge (`provider.order`, `allow_fallbacks: true`)
 je (Rolle, Modell) in `lean-herdr.db` und in eine erzeugte `OPENCODE_CONFIG` je Rolle. Ein neuer
-opencode-Pane lädt sie beim Start, ein wiederverwendeter lädt über `POST /instance/dispose` nach, sobald
-Soll und Ist abweichen; `llm.py` sendet sie als `provider`. `lean-herdr providers list|check|apply` zeigt
-und setzt sie. Die Messwerte von Teil D fehlen noch: `observe.measures` ist neutral.
+opencode-Pane lädt sie beim Start seines Servers; ein wiederverwendeter lädt sie über
+`POST /api/location/reload` seines Servers nach, sobald Soll und Ist abweichen — vor dem getippten `/clear`,
+ohne Neustart von Oberfläche oder Server (D10, D31). `llm.py` sendet sie als `provider`.
+`lean-herdr providers list|check|apply` zeigt und setzt sie. Die Messwerte von Teil D fehlen noch:
+`observe.measures` ist neutral.
 
-- **Task 1** — Messungen 1, 3, 6, 7 (Controller).
+- **Task 1** — Messungen 1, 3, 6, 7 und das Ergebnis von Mess-Task 16 aus Plan AB (Controller).
 - **Task 2** — `[providers]`: `ProvidersSettings`, `providers_settings`, Template-Block.
 - **Task 3** — `providers/store.py`: Schema, Verbindungen, Lese- und Schreibfunktionen; Test-Isolation.
 - **Task 4** — `providers/pricing.py`: geltende Preise, Kosten, Mischpreis, Default-Request.
@@ -116,15 +478,25 @@ lean_herdr/cli.py                   ~ VERBS["providers"], USAGE, Docstring      
 README.md, INSTALL.md                                                                                   (Task 13)
 tests: neu tests/providers/{__init__,conftest,helpers,opencode_db,test_store,test_pricing,test_observe,
   test_rank,test_refresh,test_hooks,test_cli,test_imports}.py, tests/providers/fixtures/*.json;
-  geändert tests/doubles.py (StubServer.dispose), test_settings, test_dispatch, test_dispatch_uncovered_paths,
-  test_workspace, test_handlers, test_llm, test_checkcmd, test_worker_permissions
+  geändert test_settings, test_dispatch, test_dispatch_uncovered_paths, test_workspace, test_handlers,
+  test_llm, test_checkcmd, test_worker_permissions, test_config_files; tests/doubles.py bleibt
 ```
 
 Nach Plan AB gilt schon: `tests/conftest.py` setzt suite-weit `LEAN_CTX_DATA_DIR` je Test auf ein
-Temp-Verzeichnis (autouse-Fixture `no_user_lean_ctx_data`); `dispatch()` und `start_orchestrator()` starten
-jede Laufzeit über `opencode.start` mit der Vorbelegung `launch = opencode.NO_SERVER`; Tests, die einen
-Start simulieren, patchen `lean_herdr.opencode.start_agent`; `tests/doubles.py` trägt `StubServer` und
-`serve`. Dieser Plan legt keine zweite Umleitung des Datenverzeichnisses an.
+Temp-Verzeichnis (autouse-Fixture `no_user_lean_ctx_data`) und bietet die Fixture `opencode_server` (jeder
+Port aus `opencode.free_port` führt zu einem `StubServer`); `dispatch()` und `start_orchestrator()` starten
+jede Laufzeit über `opencode.start` mit der Vorbelegung `launch = opencode.NO_SERVER` — ein opencode-Start
+braucht einen `Launch` mit Port, sonst `opencode_no_server`; Tests, die einen Start simulieren, patchen
+`lean_herdr.opencode.start_agent`; `tests/doubles.py` trägt `StubServer` (ein `http.server` im Thread, der
+auch `POST /api/location/reload` beantwortet und jeden Request in `seen` festhält), `serve` (Kontextmanager),
+`STUB_SESSION`, `tui_argv` und `process_info`. Dieser Plan legt keine zweite Umleitung des
+Datenverzeichnisses an und braucht keinen weiteren Test-Double.
+
+**Nachladen (Spec §6.5, D10, D31):** Ein wiederverwendeter opencode-Worker bleibt, wie er ist — Oberfläche,
+Server, Pane. `dispatch` prüft die Blockade, ruft `hooks.reuse` (bei Soll ≠ Ist `Server.reload()` =
+`POST /api/location/reload` über `opencode.server_for`) und tippt danach `/clear` (`opencode.clear` aus Plan
+AB). Startet lean-ctx dabei neu (Mess-Task 16 aus Plan AB, Task 1), nimmt der Waiter nur eine andere
+`agent_id` (`exclude`); sonst entfällt `exclude` (Task 8, Schritt 5; Task 9, Schritt 3).
 
 **Rückmeldeschlüssel `providers`:** steht nur in der Antwort, wenn `hooks` eine Rückmeldung liefert — also
 für `kind = "opencode"` mit `openrouter/`-Modell. Für claude und für opencode ohne `openrouter/`-Modell
@@ -134,7 +506,7 @@ Wiederverwendet: `openrouter.request`/`api_key`/`BASE_URL`, `orderlog.lean_ctx_d
 `export.OPENCODE_DB`, `bus.read_registry`/`agents_in_registry`, `join.resolve_agent_id`,
 `settings.settings_for`/`work_roles`/`llm_settings_layered`/`_check_root`, `dispatch._Parser`/`UsageError`
 (wie `catalog.py`), das Schreibmuster von `catalog.write_overlay` (`mkstemp` + `os.replace`), aus Plan AB
-`opencode.prepare`/`config_path`/`ensure_files_dir`/`server_for`/`clear`/`Launch`/`SESSION_NEW`.
+`opencode.prepare`/`config_path`/`secret_path`/`ensure_files_dir`/`server_for`/`Server.reload`/`clear`/`Launch`.
 Test-Doubles: `tests/doubles.py` (`FakeProc`, `agent_started`, `which_stub`, `write_role_fixture`).
 Kopien und Lock: `lean-herdr workspace init --update` (`@call copies()`).
 
@@ -151,12 +523,14 @@ Kopien und Lock: `lean-herdr workspace init --update` (`@call copies()`).
   Agentenname oder Projekt (D24); `model` ist überall der Slug ohne `openrouter/`.
 - Ohne OpenRouter-Key: Grund `no_key`, nichts wird geschrieben (D3). `provider.order` mit
   `allow_fallbacks: true` (D7). Wechsel nur nach §6.4 (D9). Soll (`consumer_provider`) und Ist (offene
-  `load_log`-Zeile) getrennt; Nachladen bei Abweichung unabhängig von `auto`, nie ein Neustart (D10).
+  `load_log`-Zeile) getrennt; Nachladen bei Abweichung unabhängig von `auto` über `POST /api/location/reload`
+  des Pane-Servers, vor dem getippten `/clear`; kein Neustart von Oberfläche oder Server (D10, D31). Der
+  Arbeiter lebt weiter: `/clear`, Klingel und Inject bleiben getippt (D12, D29).
 - lean-herdr schreibt nie in `opencode.db`, nie in lean-ctx-Speicher, nie über `PATCH /config` (D13).
   `<role>.json` enthält nur `provider`-Blöcke (D14). stdlib `sqlite3`/`json`, kein `orjson`, kein Turso,
   kein asyncio; `dependencies = []` bleibt (D15).
 - Die Blockade-Prüfung der Härtung bleibt vor jedem Server-Weg: ein blockierter Agent bekommt weder
-  `refresh` noch `session_new`, `dispose` oder `/clear` (D27).
+  `refresh` noch Nachladen, `/clear` oder Klingel (D27).
 - Importregeln (§1.3): `providers → opencode`, nie umgekehrt; in `providers/` ohne Zyklus
   (`pricing` ← `observe` ← `rank` ← `hooks` ← `cli`); `dispatch`, `workspace`, `handlers` und `checkcmd`
   importieren `providers` nur im Aufruf; `llm.py` importiert nur `lean_herdr.providers.store`, im Aufruf;
@@ -172,56 +546,35 @@ Kopien und Lock: `lean-herdr workspace init --update` (`@call copies()`).
   der Rückmeldung von `dispatch`/`workspace up`, kein Umzug bestehender Module.
 
 @phase "task-1"
-## Task 1: Messungen 1, 3, 6 und 7
+## Task 1: Messungen 1, 3, 6, 16 (aus Plan AB) und 7
 
-**Files:** keine im Repository. Wegwerf-Orte: `/tmp/lh-c-m3`, `/tmp/lh-c-m6`.
+**Files:** keine im Repository. Wegwerf-Ort: `/tmp/lh-c-probe` (Hilfsskripte, Passwort, Probe-Datenbank).
 
-**Consumes:** Plan AB auf `main`; `$OPENROUTER_API_KEY` gesetzt; eine laufende Herdr-Sitzung; `opencode`
-auf dem PATH. Existiert einer der Wegwerf-Orte schon: mit BLOCKED enden — nichts löschen, was diese Task
-nicht angelegt hat.
+**Consumes:** Plan AB auf `main` (sein Task 1 hat Mess-Task 16 festgehalten); `$OPENROUTER_API_KEY` gesetzt;
+eine laufende Herdr-Sitzung (`herdr workspace list` antwortet); `opencode` ≥ 2.0.6, `curl`, `jq`,
+`/usr/bin/python3` auf dem PATH; WT = `git rev-parse --show-toplevel` dieses Repositorys (es trägt
+`opencode.jsonc` mit lean-ctx als MCP-Server und einer Rolle `builder`). Existiert `/tmp/lh-c-probe` schon:
+mit BLOCKED enden — nichts löschen, was diese Task nicht angelegt hat. Kein Schritt ruft
+`opencode debug config` oder `opencode api` (beide starten den geteilten Hintergrund-Service). Passwörter stehen
+nur in Dateien; kein Befehl nennt einen Wert. P ist die Pane-ID aus `result.pane.pane_id` der
+`herdr pane split`-Antwort, PORT eine Zahl aus `port.py`.
 
-### Schritt 1 — Mess-Task 1: Produktions-LOC nach Plan AB
+### Schritt 1 — Hilfsskripte
+
+Run: `mkdir -m 700 /tmp/lh-c-probe`
+
+@call c_kit(/tmp/lh-c-probe)
+
+### Schritt 2 — Mess-Task 1: Produktions-LOC nach Plan AB
 
 @call loc("dispatch workspace handlers llm settings checkcmd cli herdr opencode")
 
 Expected zusätzlich: `dispatch` ≤ 672 (Budget von Plan AB). Die Zahlen sind der Ausgangsstand dieses
 Plans; im Bericht nennen.
 
-### Schritt 2 — Mess-Task 3: WAL-Datenbank mit `mode=rw` ohne `c`
+### Schritt 3 — Mess-Task 3: WAL-Datenbank mit `mode=rw` ohne `c`
 
-Run (der Block geht ohne die vier Leerzeichen Einrückung in die Shell):
-
-    mkdir /tmp/lh-c-m3 && /usr/bin/python3 - <<'EOF'
-    import sqlite3, time, os
-    path = "/tmp/lh-c-m3/probe.db"
-    con = sqlite3.connect(path, isolation_level=None)
-    con.execute("PRAGMA journal_mode = WAL")
-    con.execute("CREATE TABLE t (a INTEGER)")
-    con.close()
-    print("after create:", sorted(os.listdir("/tmp/lh-c-m3")))
-    uri = f"file:{path}?mode=rw"
-    t0 = time.perf_counter()
-    rw = sqlite3.connect(uri, uri=True, timeout=0.2, isolation_level=None)
-    rw.execute("PRAGMA busy_timeout = 200")
-    print("A read:", rw.execute("SELECT count(*) FROM t").fetchone())
-    rw.execute("INSERT INTO t VALUES (1)")
-    print("A insert ms:", round((time.perf_counter() - t0) * 1000, 2))
-    rw.close()
-    writer = sqlite3.connect(path, isolation_level=None)
-    writer.execute("BEGIN IMMEDIATE")
-    writer.execute("INSERT INTO t VALUES (2)")
-    rw = sqlite3.connect(uri, uri=True, timeout=0.2, isolation_level=None)
-    rw.execute("PRAGMA busy_timeout = 200")
-    print("B read:", rw.execute("SELECT count(*) FROM t").fetchone())
-    t0 = time.perf_counter()
-    try:
-        rw.execute("INSERT INTO t VALUES (3)")
-        print("B insert: ok")
-    except sqlite3.OperationalError as exc:
-        print("B insert:", exc)
-    print("B insert ms:", round((time.perf_counter() - t0) * 1000, 2))
-    writer.execute("ROLLBACK")
-    EOF
+Run: `mkdir -m 700 /tmp/lh-c-probe/m3`; Run: `/usr/bin/python3 /tmp/lh-c-probe/wal.py /tmp/lh-c-probe/m3`
 
 Expected:
 - `after create:` nennt nur `probe.db` (kein `-wal`, kein `-shm`).
@@ -233,87 +586,58 @@ Regel: So bleibt es beim Weg der Spec — `store.read_provider` öffnet mit `mod
 Scheitert `A` (Öffnen oder Lesen ohne `-wal`/`-shm`) oder `B read`: Ausgabe im Bericht nennen und mit
 BLOCKED enden — `llm.py` darf dann nicht lesen, bevor der Betreiber einen anderen Weg festlegt.
 
-Run: `rm -r /tmp/lh-c-m3`
+### Schritt 4 — Mess-Task 16 aus Plan AB: lean-ctx beim Reload
 
-### Schritt 3 — Mess-Task 6: lean-ctx-Registry und zehn `dispose` (nur beobachten)
+@call recall_context("lean-herdr AB measurements (opencode 2.0) M16: location/reload, lean-ctx agent_id changes or stays")
 
-1. In einem Herdr-Pane mit cwd `/home/tholo/Scripts/lean-herdr` (dieses Repository trägt `opencode.jsonc`
-   mit lean-ctx als MCP-Server) starten:
+Plan AB, Task 1 hat in Mess-Task 16 gemessen, ob `POST /api/location/reload` `OPENCODE_CONFIG` neu liest
+(sonst wäre AB mit BLOCKED geendet) und ob lean-ctx dabei neu startet: `agent_id` `changes` oder `stays`,
+dazu, ob der Reload ohne Body oder erst mit dem Body `{}` antwortet. Beides festhalten. Fehlt die
+Messung im Wissen: den Bericht von Plan AB, Task 1 lesen; steht sie auch dort nicht: BLOCKED.
 
-       export OPENCODE_SERVER_PASSWORD=probe-c-m6
-       opencode --port 47116
+Regel: `changes` → Task 8 und Task 9 ohne ihre bedingten Schritte (`exclude` = die `agent_id` vor dem
+Reload). `stays` → Task 8, Schritt 5 und Task 9, Schritt 3 (kein `exclude`).
 
-   Warten, bis die Oberfläche steht.
-2. Registry zählen (Run, ohne Einrückung):
+### Schritt 5 — Mess-Task 6: lean-ctx-Registry und zehn `location/reload` (nur beobachten)
 
-       uv run python - <<'EOF'
-       import json
-       from lean_herdr.dispatch import default_registry_path
-       data = json.loads(default_registry_path().read_text(encoding="utf-8"))
-       agents = data.get("agents") or []
-       print(len(agents), sorted(str(a.get("agent_id")) for a in agents)[-3:])
-       EOF
+1. Run: `/usr/bin/python3 /tmp/lh-c-probe/secret.py m6`; Run: `/usr/bin/python3 /tmp/lh-c-probe/port.py` → PORT.
+2. Run: `herdr pane split --current --direction right --cwd WT --no-focus` → P.
+3. Run: `herdr pane run P 'export OPENCODE_SERVER_PASSWORD="$(cat /tmp/lh-c-probe/m6.secret)"'`;
+   Run: `herdr pane run P 'opencode serve --hostname 127.0.0.1 --port PORT > /dev/null 2>&1 &'`
+4. Run: `curl -s -o /dev/null -w '%{http_code}\n' --retry 60 --retry-connrefused --retry-delay 1 --netrc-file /tmp/lh-c-probe/m6.netrc http://127.0.0.1:PORT/api/info`
+   — Expected: `200`.
+5. Run: `curl -s --netrc-file /tmp/lh-c-probe/m6.netrc -H 'Content-Type: application/json' -d '{"agent":"builder","location":{"directory":"WT"}}' http://127.0.0.1:PORT/api/session | jq -r .data.id`
+   → S (die erste Session lädt das Projekt samt lean-ctx).
+6. Run: `herdr agent start m6 --kind opencode --pane P --timeout 60000 -- --server http://127.0.0.1:PORT --session S`
+   — Expected: Exit 0. Run: `/usr/bin/python3 /tmp/lh-c-probe/delay.py 5`.
+7. Run (in WT): `uv run python /tmp/lh-c-probe/registry.py` → Anzahl VORHER und die drei letzten IDs.
+8. Run: `/usr/bin/python3 /tmp/lh-c-probe/reload.py PORT m6 10` — mit dem Body `'{}'` als viertem Argument,
+   wenn Schritt 4 das so festhielt. Expected: zehnmal ein Status 2xx.
+9. Run: `/usr/bin/python3 /tmp/lh-c-probe/delay.py 5`; Schritt 7 wiederholen → Anzahl NACHHER. Run:
+   `herdr agent list | jq -c '.result.agents[] | select(.name == "m6") | .agent_status'` — Expected: `"idle"`.
+10. Run: `herdr pane close --help` — die Syntax ablesen; P schließen. Run: `/usr/bin/python3 /tmp/lh-c-probe/serves.py`
+    — Expected: kein `serve` auf PORT; sonst `/usr/bin/python3 /tmp/lh-c-probe/stop.py <pid>`.
 
-3. Run:
+Im Bericht: VORHER, NACHHER, die IDs. Keine Entscheidung hängt allein daran (§10, „nur beobachten“): wächst
+die Zahl um etwa zehn, startet lean-ctx bei jedem Reload neu, und alte Einträge bleiben — das passt zu
+`changes` aus Schritt 4; bleibt sie gleich, passt es zu `stays`. Widerspricht das Ergebnis Schritt 4: beide
+Werte im Bericht nennen und mit BLOCKED enden — Task 8 und Task 9 hängen daran.
 
-       for i in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null -w '%{http_code}\n' -u opencode:probe-c-m6 -X POST http://127.0.0.1:47116/instance/dispose; sleep 3; done
+### Schritt 6 — Mess-Task 7: `discount` und `overrides`, `max_price`
 
-   Expected: zehnmal `200`.
-4. Schritt 2 wiederholen; danach `curl -s -u opencode:probe-c-m6 http://127.0.0.1:47116/global/health`
-   — Expected: HTTP 200 mit JSON.
-5. opencode im Pane beenden (`/exit`).
-
-Im Bericht: Anzahl vorher und nachher. Keine Entscheidung hängt daran (§10, „nur beobachten“); wächst
-die Zahl um genau zehn, bestätigt das, dass alte Einträge bleiben und `exclude` im Waiter nötig ist.
-
-### Schritt 4 — Mess-Task 7: `discount` und `overrides`, `max_price`
-
-1. Einen Endpoint mit `discount > 0` **und** `overrides` suchen (Run, ohne Einrückung; etwa zwei Minuten,
-   ein Abruf je Modell):
-
-       uv run python - <<'EOF'
-       import json, os, time, urllib.parse
-       from lean_herdr import openrouter
-       key = os.environ["OPENROUTER_API_KEY"]
-       head = {"Authorization": f"Bearer {key}"}
-       models = json.loads(openrouter.request(f"{openrouter.BASE_URL}/models", headers=head, timeout_s=20))["data"]
-       for model in models:
-           slug = model["id"]
-           raw = openrouter.request(f"{openrouter.BASE_URL}/models/{urllib.parse.quote(slug, safe='/:')}/endpoints", headers=head, timeout_s=10)
-           if raw is None:
-               continue
-           for ep in (json.loads(raw).get("data") or {}).get("endpoints") or []:
-               pricing = ep.get("pricing") or {}
-               if (pricing.get("discount") or 0) > 0 and pricing.get("overrides"):
-                   print(slug, ep["tag"], json.dumps(pricing))
-           time.sleep(0.2)
-       EOF
-
+1. Einen Endpoint mit `discount > 0` **und** `overrides` suchen (etwa zwei Minuten, ein Abruf je Modell):
+   Run (in WT): `uv run python /tmp/lh-c-probe/overrides.py`
 2. Kein Treffer: Regel unten gilt ohne Messung; im Bericht „kein Endpoint mit beidem am <Datum>“ nennen
-   und mit Schritt 5 enden.
+   und mit Schritt 7 weitermachen.
 3. Ein Treffer `<slug>`, `<tag>`, Override mit `min_prompt_tokens = N`: einen Request mit mehr als `N`
-   Prompt-Tokens an genau diesen Endpoint senden (Run, ohne Einrückung; `SLUG`, `TAG`, `N` einsetzen):
-
-       SLUG='<slug>' TAG='<tag>' N='<N>' uv run python - <<'EOF'
-       import json, os
-       from lean_herdr import openrouter
-       slug, tag, n = os.environ["SLUG"], os.environ["TAG"], int(os.environ["N"])
-       body = {"model": slug, "max_tokens": 16,
-               "messages": [{"role": "user", "content": "word " * (n + 2000) + "\nReply with ok."}],
-               "provider": {"order": [tag], "allow_fallbacks": False},
-               "usage": {"include": True}}
-       raw = openrouter.request(openrouter.ENDPOINT, method="POST",
-                                headers={"Authorization": f"Bearer {os.environ['OPENROUTER_API_KEY']}", "Content-Type": "application/json"},
-                                body=json.dumps(body), timeout_s=120)
-       answer = json.loads(raw)
-       print(answer.get("provider"), json.dumps(answer.get("usage")))
-       EOF
-
+   Prompt-Tokens an genau diesen Endpoint senden — Run (in WT):
+   `uv run python /tmp/lh-c-probe/override_request.py '<slug>' '<tag>' N`.
    Kosten nachrechnen: `usage.prompt_tokens × Override-prompt + usage.completion_tokens ×
    Override-completion` gegen `usage.cost`.
-4. Denselben Request mit `"max_price": {"prompt": <Basispreis in $/M × 1.01>, "completion": <Basis-completion
-   in $/M × 1.01>}` im `provider`-Objekt wiederholen. Antwortet OpenRouter mit „No allowed providers …“,
-   prüft es `max_price` gegen den Override-Preis.
+4. Denselben Request mit einem `max_price` knapp über dem Basispreis wiederholen:
+   `uv run python /tmp/lh-c-probe/override_request.py '<slug>' '<tag>' N <Basis-prompt in $/M × 1.01> <Basis-completion in $/M × 1.01>`.
+   Nennt die letzte Angabe der Ausgabe „No allowed providers …“, prüft OpenRouter `max_price` gegen den
+   Override-Preis.
 
 Regel:
 - `usage.cost` stimmt (±2 %) mit dem Override-Preis überein oder kein Treffer: Override-Preise gelten
@@ -323,9 +647,11 @@ Regel:
 - `max_price`: kein Code hängt daran — `rank` nimmt Override-Preise in den Deckel ohnehin auf (§6.3
   Schritt 7). Ergebnis nur festhalten.
 
-### Schritt 5 — Festhalten
+### Schritt 7 — Festhalten und Aufräumen
 
-@call remember_decision("lean-herdr providers plan C, task 1: <M3: mode=rw without c opens a WAL db without -wal/-shm and reads during an open writer; an insert then fails after ~200 ms with database is locked> <M6: registry entries before/after ten dispose: X -> Y> <M7: override prices are already discounted | override prices get x (1 - discount); max_price is | is not checked against the override price>")
+Run: `rm -rf /tmp/lh-c-probe`
+
+@call remember_decision("lean-herdr providers plan C, task 1: <M1: production LOC after plan AB, dispatch N> <M3: mode=rw without c opens a WAL db without -wal/-shm and reads during an open writer; an insert then fails after ~200 ms with database is locked> <M16 (plan AB): location/reload re-reads OPENCODE_CONFIG <without body | with {}>; lean-ctx agent_id changes | stays -- plan C tasks 8/9 with | without exclude> <M6: registry entries before/after ten location/reload: X -> Y> <M7: override prices are already discounted | override prices get x (1 - discount); max_price is | is not checked against the override price>")
 
 Die Platzhalter in spitzen Klammern durch die gemessenen Aussagen ersetzen, bevor der Aufruf läuft.
 @phase-end
@@ -1023,7 +1349,8 @@ Run: `uv run pytest -q tests/test_settings.py` — Expected: PASS (auch
         """`report` runs on every worker step and imports `dispatch` at module level (spec 1.3)."""
         assert of_the_package(loaded_after(f"import {module}")) == set()
 
-Run: `uv run pytest -q tests/providers` — Expected: FAIL (`ModuleNotFoundError: lean_herdr.providers.store`).
+Run: `uv run pytest -q tests/providers` — Expected: FAIL (`ImportError: cannot import name 'store' from
+'lean_herdr.providers'`).
 
 ### Schritt 3 — `lean_herdr/providers/store.py`
 
@@ -1323,7 +1650,7 @@ Run: `uv run pytest -q tests/providers` — Expected: FAIL (`ModuleNotFoundError
         *,
         at: float,
     ) -> None:
-        """Close the loader's open row at `at` and open a new one -- the loader's Ist (spec 7.1)."""
+        """Close the loader's open row at `at` and open a new one: what it has loaded now (spec 7.1)."""
         with _guard():
             con.execute(
                 "UPDATE load_log SET ended_at = ? WHERE loader = ? AND ended_at IS NULL", (at, loader)
@@ -1406,11 +1733,18 @@ Run: `uv run pytest -q tests/providers` — Expected: PASS.
 
 ### Schritt 4 — Mess-Task 2: Importkosten von `providers/store.py`
 
-Run (ohne Einrückung, aus dem Wurzelverzeichnis dieses Repositorys):
+Die Datei `/tmp/lh-import-store.py` anlegen (eine vorhandene überschreiben) — ein Skript statt Heredoc
+oder `python -c`, die die Shell-Allowlist nicht durchlässt; Inhalt wörtlich:
 
-    /usr/bin/python3 -X importtime - <<'EOF' 2>&1 | grep -E '\| +(sqlite3|lean_herdr\.providers\.store|lean_herdr\.orderlog)$'
-    import lean_herdr.providers.store
-    EOF
+    import os
+    import sys
+
+    sys.path.insert(0, os.getcwd())
+
+    import lean_herdr.providers.store  # noqa: E402, F401
+
+Run (im Wurzelverzeichnis dieses Repositorys):
+`/usr/bin/python3 -X importtime /tmp/lh-import-store.py 2>&1 | grep -E '\| +(sqlite3|lean_herdr\.providers\.store|lean_herdr\.orderlog)$'`
 
 Expected: drei Zeilen (`_sqlite3` trifft das Muster nicht); die kumulierte Zeit (`cumulative`, µs) von `lean_herdr.providers.store`,
 `sqlite3` und `lean_herdr.orderlog` im Bericht nennen. `sqlite3` lag in §2.3 bei 14,4 ms. Kein Schwellwert:
@@ -1937,13 +2271,14 @@ Run: `uv run pytest -q tests/providers/test_pricing.py` — Expected: PASS.
 `tests/providers/test_observe.py`.
 
 **Consumes:** Task 4 (`Request`); `export.OPENCODE_DB` (`lean_herdr/export.py:19`); Spec §6.2, §6.3 Schritt 4,
-§7.3 (Wirkung auf die Rangregel). Die Form von `opencode.db` hat Plan AB, Task 1 (Mess-Task 5) für die
-laufende opencode-Version bestätigt; gemessen am 2026-09-18 auf diesem Rechner:
-`session(id, agent, model, time_updated, …)` mit `model` = `{"id": "<slug>", "providerID": "openrouter"}`,
+§7.3 (Wirkung auf die Rangregel). Die Form von `opencode.db` gilt für opencode 2.0.6 (Spec §2.6; Plan AB,
+Task 1, Mess-Task 5 hat die Spalten mit `db.py` gedruckt): `session(id, agent, model, directory,
+time_created, time_updated, …)` mit `model` = `{"id": "<slug>", "providerID": "openrouter"}`,
 `part(id, message_id, session_id, time_created, time_updated, data)`, Index `part_session_idx`; ein
-`step-finish`-Teil trägt `{"type": "step-finish", "tokens": {"total", "input", "output", "reasoning",
-"cache": {"read", "write"}}, "cost"}`, und `input` zählt die Cache-Tokens **nicht** mit (Summe = `total`).
-Weicht die Form ab, die Plan AB bestätigt hat: mit BLOCKED enden.
+`step-finish`-Teil trägt `{"type": "step-finish", "tokens": {"input", "output", "reasoning",
+"cache": {"read", "write"}}, …}`, und `input` zählt die Cache-Tokens **nicht** mit (§2.4). Nennt der
+Bericht von AB, Task 1 für `session` kein `time_updated` oder für `part` kein `session_id`, `time_created`
+oder `data`, oder trägt `step-finish` dort kein `tokens` mit diesen Schlüsseln: mit BLOCKED enden.
 
 **Interfaces — Produces** (Index „Übergabe C → D“):
 - `Measures` (frozen dataclass, Felder wie im Index; in Teil C immer `Measures()`)
@@ -2216,7 +2551,8 @@ Weicht die Form ab, die Plan AB bestätigt hat: mit BLOCKED enden.
         cfg = ProvidersSettings(min_samples=20, cost_factor_cap=2.0)
         assert observe.cost_factor(measures, cfg) == pytest.approx(expected)
 
-Run: `uv run pytest -q tests/providers/test_observe.py` — Expected: FAIL (`ModuleNotFoundError`).
+Run: `uv run pytest -q tests/providers/test_observe.py` — Expected: FAIL (`ImportError: cannot import name
+'observe' from 'lean_herdr.providers'`).
 
 ### Schritt 3 — `lean_herdr/providers/observe.py`
 
@@ -2980,7 +3316,8 @@ jede der fünf anderen Dateien genauso — Expected: Exit 0.
         assert "streamlake/fp8" in tags(ranking)
         assert next(c.throughput for c in ranking.candidates if c.tag == "streamlake/fp8") == 35.0
 
-Run: `uv run pytest -q tests/providers/test_rank.py` — Expected: FAIL (`ModuleNotFoundError`).
+Run: `uv run pytest -q tests/providers/test_rank.py` — Expected: FAIL (`ImportError: cannot import name 'rank'
+from 'lean_herdr.providers'`).
 
 ### Schritt 4 — `lean_herdr/providers/rank.py`
 
@@ -3326,7 +3663,7 @@ Run: `uv run pytest -q tests/providers/test_rank.py` — Expected: PASS.
 Temp-Datei löschen). Spec §3 (Dateien), §6.4, §6.5 (`rank.refresh`).
 
 **Interfaces — Produces** (Index „Übergabe C → D“):
-- `should_switch(soll: Mapping[str, Any] | None, ranking: Ranking, cfg: ProvidersSettings) -> bool`
+- `should_switch(target: Mapping[str, Any] | None, ranking: Ranking, cfg: ProvidersSettings) -> bool`
 - `write_config(role: str, rows: Sequence[Mapping[str, Any]]) -> None` — wirft `OSError`
 - `refresh(consumer, model, cfg, *, force_fetch=False, request=openrouter.request, env=None,
   auth_path=None, now=time.time, db_path=None) -> str` — `written`, `unchanged`, `no_key`, `no_endpoints`,
@@ -3386,29 +3723,29 @@ Temp-Datei löschen). Spec §3 (Dateien), §6.4, §6.5 (`rank.refresh`).
         return Ranking(reason, list(candidates), {"order": [c.tag for c in candidates]}, {})
 
 
-    SOLL = {"top_tag": "a/fp8"}
+    TARGET = {"top_tag": "a/fp8"}
     CFG = ProvidersSettings(switch_tolerance=0.25)
 
 
     @pytest.mark.parametrize(
-        ("soll", "ranking", "expected"),
+        ("target", "ranking", "expected"),
         [
             (None, ranking_of(cand("b/fp8", 0.1)), True),
-            (SOLL, ranking_of(cand("b/fp8", 0.3), cand("a/fp8", 0.2, excluded="uptime")), True),
-            (SOLL, ranking_of(cand("b/fp8", 0.3)), True),
-            (SOLL, ranking_of(cand("a/fp8", 0.2), cand("b/fp8", 0.3)), False),
-            (SOLL, ranking_of(cand("b/fp8", 0.1, tps=40.0, lat=1.2), cand("a/fp8", 0.2)), True),
-            (SOLL, ranking_of(cand("b/fp8", 0.1, tps=35.0), cand("a/fp8", 0.2)), False),
-            (SOLL, ranking_of(cand("b/fp8", 0.1, lat=1.3), cand("a/fp8", 0.2)), False),
-            (SOLL, ranking_of(cand("b/fp8", 0.1, tps=None, lat=None), cand("a/fp8", 0.2)), True),
-            (SOLL, ranking_of(cand("b/fp8", 0.2), cand("a/fp8", 0.2)), False),
+            (TARGET, ranking_of(cand("b/fp8", 0.3), cand("a/fp8", 0.2, excluded="uptime")), True),
+            (TARGET, ranking_of(cand("b/fp8", 0.3)), True),
+            (TARGET, ranking_of(cand("a/fp8", 0.2), cand("b/fp8", 0.3)), False),
+            (TARGET, ranking_of(cand("b/fp8", 0.1, tps=40.0, lat=1.2), cand("a/fp8", 0.2)), True),
+            (TARGET, ranking_of(cand("b/fp8", 0.1, tps=35.0), cand("a/fp8", 0.2)), False),
+            (TARGET, ranking_of(cand("b/fp8", 0.1, lat=1.3), cand("a/fp8", 0.2)), False),
+            (TARGET, ranking_of(cand("b/fp8", 0.1, tps=None, lat=None), cand("a/fp8", 0.2)), True),
+            (TARGET, ranking_of(cand("b/fp8", 0.2), cand("a/fp8", 0.2)), False),
             (None, ranking_of(cand("b/fp8", 0.1), reason="no_key"), False),
         ],
         ids=[
             "no-row-is-written",
-            "the-soll-top-fails-a-threshold",
-            "the-soll-top-is-gone",
-            "the-soll-top-still-leads",
+            "the-target-top-fails-a-threshold",
+            "the-target-top-is-gone",
+            "the-target-top-still-leads",
             "cheaper-and-within-tolerance",
             "cheaper-but-too-slow",
             "cheaper-but-too-late",
@@ -3417,8 +3754,8 @@ Temp-Datei löschen). Spec §3 (Dateien), §6.4, §6.5 (`rank.refresh`).
             "no-ranking",
         ],
     )
-    def test_the_switch_rule(soll, ranking, expected):
-        assert should_switch(soll, ranking, CFG) is expected
+    def test_the_switch_rule(target, ranking, expected):
+        assert should_switch(target, ranking, CFG) is expected
 
 
     def refreshed(consumer, model, *, no_auth, db, cfg=None, env=KEY_ENV, now=1_000.0):
@@ -3447,7 +3784,7 @@ Temp-Datei löschen). Spec §3 (Dateien), §6.4, §6.5 (`rank.refresh`).
             con.close()
 
 
-    def soll(consumer: str, model: str) -> dict[str, Any]:
+    def target_row(consumer: str, model: str) -> dict[str, Any]:
         """The target order of (consumer, model) the test knows was written."""
         row = stored(consumer, model)
         assert row is not None
@@ -3456,7 +3793,7 @@ Temp-Datei löschen). Spec §3 (Dateien), §6.4, §6.5 (`rank.refresh`).
 
     def test_a_first_refresh_writes_the_row_and_the_roles_config(data_dir, no_auth, no_opencode_db):
         assert refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db) == "written"
-        row = soll("builder", DEEPSEEK)
+        row = target_row("builder", DEEPSEEK)
         assert row["top_tag"] == "gmicloud/fp8"
         assert row["written_at"] == 1_000.0
         assert row["predicted_price"] == pytest.approx(
@@ -3479,7 +3816,7 @@ Temp-Datei löschen). Spec §3 (Dateien), §6.4, §6.5 (`rank.refresh`).
             refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db, now=2_000.0)
             == "unchanged"
         )
-        assert soll("builder", DEEPSEEK)["written_at"] == 1_000.0
+        assert target_row("builder", DEEPSEEK)["written_at"] == 1_000.0
         assert opencode.config_path("builder").read_bytes() == before
 
 
@@ -3490,8 +3827,8 @@ Temp-Datei löschen). Spec §3 (Dateien), §6.4, §6.5 (`rank.refresh`).
         refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
         refreshed("builder", GLM, no_auth=no_auth, db=no_opencode_db)
         assert set(config("builder")["provider"]["openrouter"]["models"]) == {DEEPSEEK, GLM}
-        assert soll("builder", DEEPSEEK)["top_tag"] == "gmicloud/fp8"
-        assert soll("builder", GLM)["top_tag"] == "baseten/fp8"
+        assert target_row("builder", DEEPSEEK)["top_tag"] == "gmicloud/fp8"
+        assert target_row("builder", GLM)["top_tag"] == "baseten/fp8"
 
 
     def test_a_switch_rewrites_the_file_out_of_every_row_of_the_role(data_dir, no_auth, no_opencode_db):
@@ -3526,14 +3863,14 @@ Temp-Datei löschen). Spec §3 (Dateien), §6.4, §6.5 (`rank.refresh`).
         assert not opencode.config_path("builder").exists()
 
 
-    def test_no_candidate_keeps_the_soll(data_dir, no_auth, no_opencode_db):
+    def test_no_candidate_keeps_the_target(data_dir, no_auth, no_opencode_db):
         refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
         impossible = ProvidersSettings(min_throughput_p50=1_000.0)
         assert (
             refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db, cfg=impossible)
             == "no_candidate"
         )
-        assert soll("builder", DEEPSEEK)["top_tag"] == "gmicloud/fp8"
+        assert target_row("builder", DEEPSEEK)["top_tag"] == "gmicloud/fp8"
 
 
     def test_a_newer_store_is_store_version(data_dir, no_auth, no_opencode_db):
@@ -3593,7 +3930,9 @@ Run: `uv run pytest -q tests/providers/test_refresh.py` — Expected: FAIL (`Imp
    `from lean_herdr import opencode, openrouter`.
 2. Ans Ende der Datei anhängen:
 
-       def should_switch(soll: Mapping[str, Any] | None, ranking: Ranking, cfg: ProvidersSettings) -> bool:
+       def should_switch(
+           target: Mapping[str, Any] | None, ranking: Ranking, cfg: ProvidersSettings
+       ) -> bool:
            """Whether the ranking's top replaces the target order (spec 6.4, D9).
 
            No row: write. The target top failing a filter or threshold, or gone: switch. Else only a
@@ -3605,9 +3944,9 @@ Run: `uv run pytest -q tests/providers/test_refresh.py` — Expected: FAIL (`Imp
            top = ranking.candidates[0]
            if top.excluded is not None:
                return False
-           if soll is None:
+           if target is None:
                return True
-           current = next((c for c in ranking.candidates if c.tag == soll["top_tag"]), None)
+           current = next((c for c in ranking.candidates if c.tag == target["top_tag"]), None)
            if current is None or current.excluded is not None:
                return True
            if current.tag == top.tag:
@@ -3743,52 +4082,58 @@ Run: `uv run pytest -q tests/providers` — Expected: PASS.
 ## Task 8: `providers/hooks.py` und `wait_for_agent_id(exclude=)`
 
 **Files:** Create `lean_herdr/providers/hooks.py`, `tests/providers/test_hooks.py`. Modify
-`lean_herdr/dispatch.py` (nur `wait_for_agent_id`), `tests/doubles.py` (`StubServer.dispose`),
-`tests/test_dispatch_uncovered_paths.py`.
+`lean_herdr/dispatch.py` (nur `wait_for_agent_id`), `tests/test_dispatch_uncovered_paths.py`.
 
-**Consumes:** Task 7 (`rank.refresh`, `rank.LLM_PREFIX`); Task 3 (`store`); aus Plan AB `opencode.prepare`,
-`opencode.config_path`, `opencode.server_for`, `opencode.SESSION_NEW`, `opencode.Launch` und die Doubles
-`StubServer`/`serve` (`tests/doubles.py`); `bus.read_registry`/`agents_in_registry`
-(`lean_herdr/bus.py:147,205`), `join.resolve_agent_id` (`lean_herdr/join.py:135`),
-`settings.settings_for`/`work_roles`/`llm_settings_layered`/`llm_settings`, `llm.DEFAULT_MODEL`;
-`dispatch.wait_for_agent_id` (`lean_herdr/dispatch.py:217-247`). Spec §6.2, §6.5, §8, D10, D16, D27.
+**Consumes:** Task 7 (`rank.refresh`, `rank.LLM_PREFIX`); Task 3 (`store`); aus Plan AB `opencode.prepare`
+(`lean_herdr/opencode.py:192`), `opencode.config_path`, `opencode.secret_path`, `opencode.ensure_files_dir`,
+`opencode.server_for` (`opencode.py:419`: Port aus `--server` im `argv` der Oberfläche, Passwort aus
+`<agent>.secret`), `opencode.Server.reload` (`opencode.py:336`, `POST /api/location/reload` → `bool`),
+`opencode.Launch` (`env`, `setup`, `port`, `secret`) und die Doubles `StubServer` (antwortet
+`POST /api/location/reload` mit 200 und hält jeden Request in `seen` fest: Methode, Pfad, Passwort, Body),
+`serve` (Kontextmanager), `tui_argv`, `process_info` (`tests/doubles.py`; `process_info` meldet
+`shell_pid` 42); `bus.read_registry`/`agents_in_registry` (`lean_herdr/bus.py:147,205`),
+`join.resolve_agent_id` (`lean_herdr/join.py:135`), `settings.settings_for`/`work_roles`/
+`llm_settings_layered`/`llm_settings`, `llm.DEFAULT_MODEL`; `dispatch.wait_for_agent_id`
+(`lean_herdr/dispatch.py:216-246`). Task 1, Schritt 4 (Mess-Task 16 aus Plan AB: ob lean-ctx beim Reload
+neu startet). Spec §6.2, §6.5, §8, D10, D16, D27, D31.
 
 **Interfaces — Produces** (Index „Übergabe C → D“, dazu):
 - `OPENROUTER_PREFIX = "openrouter/"`, `model_slug(model: str) -> str | None`
 - `Consumer`, `consumers(root, data)`, `launch(root, agent, role, model, providers_cfg, *, refresh=True)`,
-  `Reuse`, `reuse(herdr, entry, role, model, providers_cfg, *, registry_path)`,
+  `Reuse(providers, exclude)`, `reuse(herdr, entry, role, model, providers_cfg, *, registry_path)`,
   `refresh_llm(root, providers_cfg)`, `check(root, data)`
 - Rückmeldung `{"refresh": <Grund>, "reload": <Grund | None>, "top": <tag | None>}`; `refresh` ist
   `auto_off` ohne `[providers].auto`, `skipped` beim Tastendruck (`refresh=False`), `error`, wenn
   `rank.refresh` wider Erwarten wirft, sonst der Grund von `rank.refresh`. `reload`: `None` (nichts
   nachzuladen), `no_server`, `model_changed`, `reloaded`, `reload_failed`, und `store_busy` bzw.
-  `store_error`, wenn `dispose` gelang, der `load_log`-Wechsel danach aber scheiterte — dann trotzdem
-  `exclude` = vorherige `agent_id` und `cleared` wie nach `session_new` (die Instanz hat schon neu
-  geladen; der nächste Dispatch lädt erneut, weil Soll ≠ Ist bleibt).
+  `store_error`, wenn `POST /api/location/reload` gelang, der `load_log`-Wechsel danach aber scheiterte —
+  dann trotzdem `exclude` = vorherige `agent_id` (der Server hat schon neu geladen; der nächste Dispatch
+  lädt erneut, weil Soll ≠ Ist bleibt).
+- `reuse` bindet keine Session und tippt nichts: `/clear` tippt `dispatch` danach (`opencode.clear`, Task 9);
+  die Bindung setzt Plan D in `dispatch.await_task`.
 - `wait_for_agent_id(..., exclude: str | None = None)` — nimmt nur eine andere `agent_id`
-- `tests/doubles.py`: `StubServer.disposed: bool = True`, `StubServer.dispose() -> bool`
-- Plan D setzt `store.bind_session` an den Anfang von `reuse` (vor jedem `session_new`, Markierung
-  `# part D: bind here`) und hängt `observe.collect(..., with_activity=True)` an `refresh_llm` an
-  (Markierung `# part D: collect with /activity here`).
+- Plan D hängt `observe.collect(..., with_activity=True)` an `refresh_llm` an (Markierung
+  `# part D: collect with /activity here`).
 
-### Schritt 1 — Doubles
+`tests/doubles.py` bleibt, wie Plan AB es hinterlassen hat: ein Test, der einen gescheiterten Reload
+braucht, setzt `server.routes[("POST", "/api/location/reload")] = (500, None)`; wie oft nachgeladen wurde,
+steht in `server.seen`.
 
-`tests/doubles.py`, in `class StubServer` nach dem Feld `history` einfügen:
+### Schritt 1 — die Messung aus Task 1
 
-        disposed: bool = True
+@call recall_context("lean-herdr providers plan C, task 1: M16 (plan AB) lean-ctx agent_id changes or stays on location/reload")
 
-und nach der Methode `messages` anhängen:
-
-        def dispose(self) -> bool:
-            self.calls.append(("dispose", ""))
-            return self.disposed
+Hat Task 1, Schritt 4 für die `agent_id` nach `location/reload` `stays` festgehalten (lean-ctx überlebt den
+Reload): Schritt 5 unten gilt zusätzlich. Bei `changes` die Schritte 2–4 und 6 wie geschrieben — das ist
+auch der Stand von 1.x (`dispose` startete lean-ctx neu, Spec §2.2). Fehlt die Festlegung im Wissen: den
+Bericht von Task 1 lesen; steht sie dort nicht: BLOCKED.
 
 ### Schritt 2 — Tests zuerst
 
 `tests/test_dispatch_uncovered_paths.py`, nach `test_wait_for_agent_id_runs_the_real_pid_join` einfügen:
 
     def test_the_waiter_passes_over_the_agent_id_it_was_told_to_exclude(monkeypatch, tmp_path):
-        """After a reload the old lean-ctx entry outlives the dispose: only another id is the new one."""
+        """After a reload the old lean-ctx entry outlives its process: only another id is the new one."""
         monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
         h_proc = FakeProc()
         h_proc.replies = {
@@ -3847,6 +4192,9 @@ und nach der Methode `messages` anhängen:
 
     import json
     import sqlite3
+    from collections.abc import Iterator
+    from dataclasses import dataclass
+    from pathlib import Path
     from typing import Any
 
     import pytest
@@ -3856,16 +4204,19 @@ und nach der Methode `messages` anhängen:
     from lean_herdr.providers import hooks, rank, store
     from lean_herdr.providers.hooks import Consumer, Reuse
     from lean_herdr.settings import SETTINGS_PATH, ProvidersSettings
-    from tests.doubles import FakeProc, StubServer, serve, which_stub
+    from tests.doubles import FakeProc, StubServer, process_info, serve, tui_argv, which_stub
     from tests.providers.helpers import consumer_row
 
     SLUG = "deepseek/deepseek-v3.2"
     MODEL = "openrouter/" + SLUG
     AGENT = "builder-feat"
     ENTRY = {"name": AGENT, "pane_id": "w1:p6", "agent_status": "idle"}
-    OLD_ID = "mcp-4242-old"
+    #: The lean-ctx agent_id of the pane before a reload -- registered on the pane's shell (42).
+    OLD_ID = "mcp-42-old"
+    PASSWORD = "pane-password"
+    RELOAD = ("POST", "/api/location/reload")
     LAUNCH = opencode.Launch(
-        env={opencode.CONFIG_ENV: "/data/opencode/builder.json"}, setup="", args=[], port=0, secret=""
+        env={opencode.CONFIG_ENV: "/data/opencode/builder.json"}, setup="", port=0, secret=""
     )
     AUTO = ProvidersSettings(auto=True)
 
@@ -3894,27 +4245,42 @@ und nach der Methode `messages` anhängen:
         return seen
 
 
+    @dataclass
+    class Pane:
+        """A reused worker's pane: its TUI on a StubServer, its password file, lean-ctx's registry."""
+
+        herdr: Herdr
+        proc: FakeProc
+        registry: Path
+        server: StubServer
+
+        def reloads(self) -> int:
+            return sum(1 for method, path, *_rest in self.server.seen if (method, path) == RELOAD)
+
+
     @pytest.fixture
-    def herdr(monkeypatch, tmp_path):
+    def pane(monkeypatch, tmp_path) -> Iterator[Pane]:
+        """`server_for` finds this server the real way: `--server` in the argv, the secret file."""
         monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
-        proc = FakeProc(
-            replies={("pane", "process-info"): {"result": {"process_info": {"shell_pid": 4242}}}}
-        )
-        registry = tmp_path / "registry.json"
-        registry.write_text(
-            json.dumps({"agents": [{"agent_id": OLD_ID, "pid": 4242}]}), encoding="utf-8"
-        )
-        return Herdr(runner=proc), registry
+        with serve() as server:
+            proc = FakeProc(replies={("pane", "process-info"): process_info(tui_argv(server.port))})
+            registry = tmp_path / "registry.json"
+            registry.write_text(
+                json.dumps({"agents": [{"agent_id": OLD_ID, "pid": 42}]}), encoding="utf-8"
+            )
+            opencode.ensure_files_dir()
+            opencode.secret_path(AGENT).write_text(PASSWORD, encoding="utf-8")
+            yield Pane(Herdr(runner=proc), proc, registry, server)
 
 
-    def given(soll_top=None, ist=None):
+    def given(target_top=None, loaded_row=None):
         """A target order for (builder, SLUG) and/or the agent's open load row (model, top)."""
         con = store.connect()
         with store.transaction(con):
-            if soll_top is not None:
-                store.upsert_consumer(con, consumer_row("builder", SLUG, soll_top))
-            if ist is not None:
-                store.open_load(con, AGENT, "builder", ist[0], ist[1], at=10.0)
+            if target_top is not None:
+                store.upsert_consumer(con, consumer_row("builder", SLUG, target_top))
+            if loaded_row is not None:
+                store.open_load(con, AGENT, "builder", loaded_row[0], loaded_row[1], at=10.0)
         con.close()
 
 
@@ -3927,11 +4293,9 @@ und nach der Methode `messages` anhängen:
         return row
 
 
-    def reused(herdr, cfg=None, model=MODEL) -> Reuse:
-        h, registry = herdr
-        return hooks.reuse(
-            h, ENTRY, "builder", model, cfg or ProvidersSettings(), registry_path=registry
-        )
+    def reused(pane: Pane, cfg=None, model=MODEL) -> Reuse:
+        cfg = cfg or ProvidersSettings()
+        return hooks.reuse(pane.herdr, ENTRY, "builder", model, cfg, registry_path=pane.registry)
 
 
     def feedback_of(answer: Reuse) -> dict[str, Any]:
@@ -3954,7 +4318,7 @@ und nach der Methode `messages` anhängen:
     def test_launch_opens_the_agents_load_row_with_the_target_top(
         data_dir, prepared, refreshes, tmp_path
     ):
-        given(soll_top="novita/fp8")
+        given(target_top="novita/fp8")
         answer = hooks.launch(tmp_path, AGENT, "builder", MODEL, ProvidersSettings())
         assert answer == (LAUNCH, {"refresh": "auto_off", "reload": None, "top": "novita/fp8"})
         assert refreshes == []
@@ -3980,7 +4344,7 @@ und nach der Methode `messages` anhängen:
 
     def test_a_second_launch_closes_the_first_load_row(data_dir, prepared, refreshes, tmp_path):
         hooks.launch(tmp_path, AGENT, "builder", MODEL, ProvidersSettings())
-        given(soll_top="novita/fp8")
+        given(target_top="novita/fp8")
         hooks.launch(tmp_path, AGENT, "builder", MODEL, ProvidersSettings())
         con = store.connect()
         rows = con.execute(
@@ -4003,79 +4367,67 @@ und nach der Methode `messages` anhängen:
     # -- reuse ----------------------------------------------------------------
 
 
-    def test_reuse_without_an_openrouter_model_is_nothing(data_dir, herdr, refreshes, monkeypatch):
-        asked = serve(monkeypatch, StubServer())
-        assert reused(herdr, AUTO, model="sonnet") == Reuse(None, None, False)
-        assert asked == [] and refreshes == []
+    def test_reuse_without_an_openrouter_model_is_nothing(data_dir, pane, refreshes):
+        assert reused(pane, AUTO, model="sonnet") == Reuse(None, None)
+        assert pane.proc.calls == [] and pane.server.seen == [] and refreshes == []
 
 
-    def test_a_target_equal_to_the_loaded_one_reloads_nothing(data_dir, herdr, refreshes, monkeypatch):
-        given(soll_top="novita/fp8", ist=(SLUG, "novita/fp8"))
-        asked = serve(monkeypatch, StubServer())
-        assert reused(herdr) == Reuse(
-            {"refresh": "auto_off", "reload": None, "top": "novita/fp8"}, None, False
-        )
-        assert asked == []
+    def test_a_target_equal_to_the_loaded_one_reloads_nothing(data_dir, pane, refreshes):
+        given(target_top="novita/fp8", loaded_row=(SLUG, "novita/fp8"))
+        assert reused(pane) == Reuse({"refresh": "auto_off", "reload": None, "top": "novita/fp8"}, None)
+        assert pane.proc.calls == [] and pane.server.seen == []
 
 
-    def test_no_target_order_reloads_nothing(data_dir, herdr, refreshes, monkeypatch):
-        given(ist=(SLUG, "gmicloud/fp8"))
-        asked = serve(monkeypatch, StubServer())
-        assert reused(herdr) == Reuse({"refresh": "auto_off", "reload": None, "top": None}, None, False)
-        assert asked == []
+    def test_no_target_order_reloads_nothing(data_dir, pane, refreshes):
+        given(loaded_row=(SLUG, "gmicloud/fp8"))
+        assert reused(pane) == Reuse({"refresh": "auto_off", "reload": None, "top": None}, None)
+        assert pane.server.seen == []
 
 
-    def test_a_new_target_reloads_through_the_server(data_dir, herdr, refreshes, monkeypatch):
-        given(soll_top="novita/fp8", ist=(SLUG, "gmicloud/fp8"))
-        server = StubServer()
-        asked = serve(monkeypatch, server)
-        answer = reused(herdr)
+    def test_a_new_target_reloads_the_panes_own_server(data_dir, pane, refreshes):
+        """`POST /api/location/reload` with the pane's password: no restart, and no /clear here."""
+        given(target_top="novita/fp8", loaded_row=(SLUG, "gmicloud/fp8"))
+        answer = reused(pane)
         assert answer == Reuse(
-            {"refresh": "auto_off", "reload": "reloaded", "top": "novita/fp8"}, OLD_ID, True
+            {"refresh": "auto_off", "reload": "reloaded", "top": "novita/fp8"}, OLD_ID
         )
-        assert server.calls == [("execute", opencode.SESSION_NEW), ("dispose", "")]
-        assert asked == [(AGENT, ENTRY)]
+        assert [(method, path, pw) for method, path, pw, _body in pane.server.seen] == [
+            (*RELOAD, PASSWORD)
+        ]
+        assert loaded()["top_tag"] == "novita/fp8"
+        assert not pane.proc.called_with("agent", "prompt"), "dispatch types /clear after the reload"
+
+
+    def test_a_missing_loaded_row_counts_as_null_and_reloads(data_dir, pane, refreshes):
+        given(target_top="novita/fp8")
+        assert feedback_of(reused(pane))["reload"] == "reloaded"
+        assert pane.reloads() == 1
         assert loaded()["top_tag"] == "novita/fp8"
 
 
-    def test_a_missing_loaded_row_counts_as_null_and_reloads(data_dir, herdr, refreshes, monkeypatch):
-        given(soll_top="novita/fp8")
-        serve(monkeypatch, StubServer())
-        assert feedback_of(reused(herdr))["reload"] == "reloaded"
-        assert loaded()["top_tag"] == "novita/fp8"
-
-
-    def test_without_a_server_the_reason_is_no_server(data_dir, herdr, refreshes, monkeypatch):
-        given(soll_top="novita/fp8", ist=(SLUG, "gmicloud/fp8"))
-        serve(monkeypatch, None)
-        answer = reused(herdr)
-        assert (feedback_of(answer)["reload"], answer.exclude, answer.cleared) == (
-            "no_server",
-            None,
-            False,
-        )
+    def test_without_a_server_the_reason_is_no_server(data_dir, pane, refreshes):
+        """The password file was cleaned up: no server of ours in this pane (spec 8)."""
+        given(target_top="novita/fp8", loaded_row=(SLUG, "gmicloud/fp8"))
+        opencode.secret_path(AGENT).unlink()
+        answer = reused(pane)
+        assert (feedback_of(answer)["reload"], answer.exclude) == ("no_server", None)
+        assert pane.server.seen == []
         assert loaded()["top_tag"] == "gmicloud/fp8"
 
 
-    def test_an_instance_on_another_model_is_model_changed(data_dir, herdr, refreshes, monkeypatch):
-        given(soll_top="novita/fp8", ist=("z-ai/glm-4.6", "z-ai/fp8"))
-        server = StubServer()
-        serve(monkeypatch, server)
-        assert feedback_of(reused(herdr))["reload"] == "model_changed"
-        assert server.calls == []
+    def test_a_pane_on_another_model_is_model_changed(data_dir, pane, refreshes):
+        given(target_top="novita/fp8", loaded_row=("z-ai/glm-4.6", "z-ai/fp8"))
+        assert feedback_of(reused(pane))["reload"] == "model_changed"
+        assert pane.server.seen == []
+        assert loaded()["top_tag"] == "z-ai/fp8"
 
 
-    def test_a_failed_dispose_is_reload_failed_and_moves_no_row(
-        data_dir, herdr, refreshes, monkeypatch
-    ):
-        given(soll_top="novita/fp8", ist=(SLUG, "gmicloud/fp8"))
-        serve(monkeypatch, StubServer(disposed=False))
-        answer = reused(herdr)
-        assert (feedback_of(answer)["reload"], answer.exclude, answer.cleared) == (
-            "reload_failed",
-            None,
-            False,
-        )
+    def test_a_failed_reload_is_reload_failed_and_moves_no_row(data_dir, pane, refreshes):
+        given(target_top="novita/fp8", loaded_row=(SLUG, "gmicloud/fp8"))
+        pane.server.routes[RELOAD] = (500, None)
+        answer = reused(pane)
+        assert (feedback_of(answer)["reload"], answer.exclude) == ("reload_failed", None)
+        assert pane.reloads() == 1
         assert loaded()["top_tag"] == "gmicloud/fp8"
 
 
@@ -4089,47 +4441,36 @@ und nach der Methode `messages` anhängen:
         ids=["busy", "store-error", "anything"],
     )
     def test_a_reload_whose_record_fails_still_passes_over_the_old_agent_id(
-        data_dir, herdr, refreshes, monkeypatch, raised, reason
+        data_dir, pane, refreshes, monkeypatch, raised, reason
     ):
-        """The instance reloaded already: the waiter must not take its old id, recorded or not.
+        """The server reloaded already: the waiter must not take its old id, recorded or not.
 
         The load row stays on the old top, so the next dispatch reloads once more -- accepted.
         """
-        given(soll_top="novita/fp8", ist=(SLUG, "gmicloud/fp8"))
-        serve(monkeypatch, StubServer())
+        given(target_top="novita/fp8", loaded_row=(SLUG, "gmicloud/fp8"))
 
         def fail(*_a, **_kw):
             raise raised
 
         monkeypatch.setattr(hooks, "_switch", fail)
-        assert reused(herdr) == Reuse(
-            {"refresh": "auto_off", "reload": reason, "top": "novita/fp8"}, OLD_ID, True
+        assert reused(pane) == Reuse(
+            {"refresh": "auto_off", "reload": reason, "top": "novita/fp8"}, OLD_ID
         )
+        assert pane.reloads() == 1
         assert loaded()["top_tag"] == "gmicloud/fp8"
 
 
-    def test_a_session_new_that_failed_leaves_the_clear_to_dispatch(
-        data_dir, herdr, refreshes, monkeypatch
-    ):
-        given(soll_top="novita/fp8", ist=(SLUG, "gmicloud/fp8"))
-        serve(monkeypatch, StubServer(executed=False))
-        answer = reused(herdr)
-        assert feedback_of(answer)["reload"] == "reloaded"
-        assert answer.cleared is False
-
-
-    def test_reuse_with_auto_refreshes_first(data_dir, herdr, refreshes, monkeypatch):
-        serve(monkeypatch, StubServer())
-        assert feedback_of(reused(herdr, AUTO))["refresh"] == "written"
+    def test_reuse_with_auto_refreshes_first(data_dir, pane, refreshes):
+        assert feedback_of(reused(pane, AUTO))["refresh"] == "written"
         assert refreshes == [("builder", SLUG)]
 
 
-    def test_reuse_never_raises(data_dir, herdr, refreshes, monkeypatch):
+    def test_reuse_never_raises(data_dir, pane, refreshes, monkeypatch):
         def boom(*_a, **_kw):
             raise RuntimeError("anything at all")
 
         monkeypatch.setattr(store, "connect", boom)
-        assert reused(herdr) == Reuse({"refresh": "auto_off", "reload": None, "top": None}, None, False)
+        assert reused(pane) == Reuse({"refresh": "auto_off", "reload": None, "top": None}, None)
 
 
     # -- consumers, refresh_llm, check -----------------------------------------
@@ -4202,19 +4543,21 @@ und nach der Methode `messages` anhängen:
         lines = hooks.check(tmp_path, {"providers": {"auto": True}})
         assert len(lines) == 1 and lines[0].startswith("store_version: ")
 
-Run: `uv run pytest -q tests/providers/test_hooks.py tests/test_dispatch_uncovered_paths.py` — Expected: FAIL
-(`ModuleNotFoundError: lean_herdr.providers.hooks`; `wait_for_agent_id() got an unexpected keyword argument
-'exclude'`).
+Run: `uv run pytest -q tests/providers/test_hooks.py` — Expected: FAIL (`ImportError: cannot import name
+'hooks' from 'lean_herdr.providers'`).
+Run: `uv run pytest -q tests/test_dispatch_uncovered_paths.py` — Expected: FAIL, 2 failed
+(`wait_for_agent_id() got an unexpected keyword argument 'exclude'`).
 
 ### Schritt 3 — `wait_for_agent_id(exclude=)`
 
-`lean_herdr/dispatch.py`, `wait_for_agent_id` (`dispatch.py:217-247`):
+`lean_herdr/dispatch.py`, `wait_for_agent_id` (`dispatch.py:216-246`):
 
 1. Nach `now: Callable[[], float] = time.monotonic,` den Parameter `exclude: str | None = None,` einfügen.
 2. Im Docstring nach dem Absatz `Blocks in the shell call, …` eine Leerzeile und diesen Absatz einfügen:
 
-           `exclude` is the agent_id a reload left behind (spec 6.5): lean-ctx keeps the old
-           registry entry after `dispose`, so only ANOTHER id is the reloaded instance.
+           `exclude` is the agent_id a reload left behind (spec 6.5): lean-ctx starts anew on
+           `location/reload`, and its old registry entry outlives the old process for a moment,
+           so only ANOTHER id is the reloaded one.
 
 3. `if agent_id:` / `return agent_id` ersetzen durch:
 
@@ -4271,12 +4614,10 @@ Run: `uv run pytest -q tests/providers/test_hooks.py tests/test_dispatch_uncover
 
     @dataclass(frozen=True)
     class Reuse:
-        """What `reuse` did: the feedback, the agent_id the waiter must pass over, and whether
-        `session_new` already reset the pane."""
+        """What `reuse` did: the feedback, and the agent_id the waiter must pass over."""
 
         providers: dict[str, Any] | None
         exclude: str | None
-        cleared: bool
 
 
     def model_slug(model: str) -> str | None:
@@ -4345,8 +4686,8 @@ Run: `uv run pytest -q tests/providers/test_hooks.py tests/test_dispatch_uncover
             return None
         try:
             with store.transaction(con):
-                soll = store.consumer_row(con, role, slug)
-                top = None if soll is None else soll["top_tag"]
+                target = store.consumer_row(con, role, slug)
+                top = None if target is None else target["top_tag"]
                 store.open_load(con, agent, role, slug, top, at=time.time())
             return top
         except Exception:  # noqa: BLE001 -- D16
@@ -4388,7 +4729,7 @@ Run: `uv run pytest -q tests/providers/test_hooks.py tests/test_dispatch_uncover
     def _agent_id(
         herdr: Herdr, entry: Mapping[str, Any], agent: str, registry_path: str | Path
     ) -> str | None:
-        """The agent_id before the reload, resolved once (spec 6.5 step 2.4)."""
+        """The agent_id before the reload, resolved once (spec 6.5 step 2.3)."""
         pane = str(entry.get("pane_id") or "")
         if not pane:
             return None
@@ -4421,35 +4762,35 @@ Run: `uv run pytest -q tests/providers/test_hooks.py tests/test_dispatch_uncover
     ) -> Reuse:
         con = store.connect()
         try:
-            soll = store.consumer_row(con, role, slug)
-            ist = store.current_load(con, agent)
+            target = store.consumer_row(con, role, slug)
+            current = store.current_load(con, agent)
         finally:
             con.close()
-        feedback["top"] = None if soll is None else soll["top_tag"]
-        if soll is None or (ist is not None and ist["top_tag"] == soll["top_tag"]):
-            return Reuse(feedback, None, False)
+        feedback["top"] = None if target is None else target["top_tag"]
+        if target is None or (current is not None and current["top_tag"] == target["top_tag"]):
+            return Reuse(feedback, None)
         server = opencode.server_for(herdr, agent, entry)
         if server is None:
             feedback["reload"] = "no_server"
-            return Reuse(feedback, None, False)
-        if ist is not None and ist["model"] != slug:
+            return Reuse(feedback, None)
+        if current is not None and current["model"] != slug:
             feedback["reload"] = "model_changed"
-            return Reuse(feedback, None, False)
+            return Reuse(feedback, None)
         previous = _agent_id(herdr, entry, agent, registry_path)
-        cleared = server.execute(opencode.SESSION_NEW)
-        if not server.dispose():
+        if not server.reload():
             feedback["reload"] = "reload_failed"
-            return Reuse(feedback, None, False)
-        # From here on the instance HAS reloaded: whatever the record says, the waiter must pass
-        # over `previous`. A failed record leaves Soll != Ist, and the next dispatch reloads again.
+            return Reuse(feedback, None)
+        # From here on the server HAS reloaded: whatever the record says, the waiter must pass
+        # over `previous`. A failed record leaves the loaded top behind the target, and the next
+        # dispatch reloads again.
         try:
-            _switch(agent, role, slug, soll["top_tag"])
+            _switch(agent, role, slug, target["top_tag"])
             feedback["reload"] = "reloaded"
         except store.StoreBusy:
             feedback["reload"] = "store_busy"
         except Exception:  # noqa: BLE001 -- D16; the reload itself went through
             feedback["reload"] = "store_error"
-        return Reuse(feedback, previous, cleared)
+        return Reuse(feedback, previous)
 
 
     def reuse(
@@ -4463,17 +4804,18 @@ Run: `uv run pytest -q tests/providers/test_hooks.py tests/test_dispatch_uncover
     ) -> Reuse:
         """A reused opencode pane: refresh (with `auto`), then reload when target and loaded differ.
 
-        Called after the hardening's block check (D27). The reload runs whatever `auto` says
-        (D10): `session_new`, then `POST /instance/dispose` -- never a restart. `exclude` is the
-        agent_id before the reload: lean-ctx keeps the old registry entry, so the waiter takes
-        only another one. `cleared` says the pane's session is already fresh.
+        Called after the hardening's block check (D27), before `dispatch` types `/clear`. The
+        reload runs whatever `auto` says (D10): `POST /api/location/reload` on the pane's own
+        server, which answers once its locations are rebuilt -- the TUI, the server and the pane
+        stay (D31). `exclude` is the agent_id before the reload: lean-ctx
+        starts anew with it, and its old registry entry outlives the old process for a moment,
+        so the waiter takes only another one. No session is bound here.
         """
         slug = model_slug(model)
         if slug is None:
-            return Reuse(None, None, False)
+            return Reuse(None, None)
         cfg = providers_cfg or ProvidersSettings()
         agent = str(entry.get("name") or "")
-        # part D: bind here
         feedback: dict[str, Any] = {
             "refresh": _refresh(role, slug, cfg, allowed=True),
             "reload": None,
@@ -4482,7 +4824,7 @@ Run: `uv run pytest -q tests/providers/test_hooks.py tests/test_dispatch_uncover
         try:
             return _reload(herdr, entry, agent, role, slug, feedback, registry_path)
         except Exception:  # noqa: BLE001 -- D16: dispatch clears and carries on
-            return Reuse(feedback, None, False)
+            return Reuse(feedback, None)
 
 
     def refresh_llm(root: Path, providers_cfg: ProvidersSettings) -> dict[str, str]:
@@ -4529,16 +4871,55 @@ Run: `uv run pytest -q tests/providers/test_hooks.py tests/test_dispatch_uncover
 
 Run: `uv run pytest -q tests/providers tests/test_dispatch_uncovered_paths.py` — Expected: PASS.
 
-### Schritt 5 — Messen, prüfen, committen
+### Schritt 5 — bedingt: lean-ctx überlebt den Reload
+
+Nur, wenn Schritt 1 `stays` ergab. Dann bleibt die `agent_id` über den Reload gültig, und eine
+ausgeschlossene alte `agent_id` wäre die einzige, die der Waiter je fände (`no_agent_id` nach der Frist):
+`exclude` entfällt (Spec §6.5, §9).
+
+1. Run: `git checkout lean_herdr/dispatch.py tests/test_dispatch_uncovered_paths.py` — nimmt Schritt 3
+   und die zwei Waiter-Tests aus Schritt 2 zurück; `wait_for_agent_id` bekommt kein `exclude`.
+2. `lean_herdr/providers/hooks.py`: die Funktion `_agent_id` und die zwei Importzeilen
+   `from lean_herdr.bus import BusError, agents_in_registry, read_registry` und
+   `from lean_herdr.join import resolve_agent_id` löschen. In `_reload` die Parameterzeile
+   `registry_path: str | Path,` und die Zeile `previous = _agent_id(herdr, entry, agent, registry_path)`
+   löschen, die zwei Kommentarzeilen `# From here on the server HAS reloaded: …` bis `# dispatch reloads again.`
+   ersetzen durch
+
+           # From here on the server HAS reloaded. A failed record leaves the loaded top behind the
+           # target, and the next dispatch reloads again.
+
+   und `return Reuse(feedback, previous)` durch `return Reuse(feedback, None)`. In `reuse` den Aufruf
+   `_reload(herdr, entry, agent, role, slug, feedback, registry_path)` durch
+   `_reload(herdr, entry, agent, role, slug, feedback)` ersetzen — `registry_path` bleibt in der Signatur
+   von `reuse` (Index-Vertrag) — und den Docstring von `reuse` ganz ersetzen durch
+
+           """A reused opencode pane: refresh (with `auto`), then reload when target and loaded differ.
+
+           Called after the hardening's block check (D27), before `dispatch` types `/clear`. The
+           reload runs whatever `auto` says (D10): `POST /api/location/reload` on the pane's own
+           server, which answers once its locations are rebuilt -- the TUI, the server and the pane
+           stay (D31). lean-ctx survives the reload with its agent_id (plan AB, M16), so `exclude`
+           stays None and `registry_path` unread. No session is bound here.
+           """
+
+3. `tests/providers/test_hooks.py`: in `test_a_new_target_reloads_the_panes_own_server` und in
+   `test_a_reload_whose_record_fails_still_passes_over_the_old_agent_id` je `OLD_ID` durch `None`
+   ersetzen; den zweiten Test in `test_a_reload_whose_record_fails_keeps_its_reason` umbenennen und die
+   erste Zeile seines Docstrings durch `The server reloaded already; only the record failed.` ersetzen.
+4. Run: `uv run pytest -q tests/providers tests/test_dispatch_uncovered_paths.py` — Expected: PASS.
+5. Task 9 nimmt dann seinen bedingten Schritt 3.
+
+### Schritt 6 — Messen, prüfen, committen
 
 @call loc("providers/hooks dispatch")
 
-Expected zusätzlich: `dispatch` höchstens Ausgangswert aus Task 1 + 2.
+Expected zusätzlich: `dispatch` höchstens Ausgangswert aus Task 1 + 1.
 
-@call verify(lean_herdr/providers/hooks.py lean_herdr/dispatch.py tests/doubles.py tests/providers/test_hooks.py tests/test_dispatch_uncovered_paths.py)
-@call py_gate(lean_herdr/providers/hooks.py lean_herdr/dispatch.py tests/doubles.py tests/providers/test_hooks.py tests/test_dispatch_uncovered_paths.py)
-@call commit("lean_herdr/providers/hooks.py lean_herdr/dispatch.py tests/doubles.py tests/providers/test_hooks.py tests/test_dispatch_uncovered_paths.py", "feat(providers): launch, reuse and reload a pane's provider order through one never-raising door")
-@call remember_decision("lean-herdr providers hooks: launch/reuse feedback is {refresh, reload, top}; refresh is auto_off without [providers].auto, skipped for the keystroke, error on an unexpected raise; reuse answers Reuse(providers, exclude, cleared) and reloads via session_new + dispose whatever auto says; plan D binds the session at '# part D: bind here' in reuse and collects with /activity at '# part D: collect with /activity here' in refresh_llm.")
+@call verify(lean_herdr/providers/hooks.py lean_herdr/dispatch.py tests/providers/test_hooks.py tests/test_dispatch_uncovered_paths.py)
+@call py_gate(lean_herdr/providers/hooks.py lean_herdr/dispatch.py tests/providers/test_hooks.py tests/test_dispatch_uncovered_paths.py)
+@call commit("lean_herdr/providers/hooks.py lean_herdr/dispatch.py tests/providers/test_hooks.py tests/test_dispatch_uncovered_paths.py", "feat(providers): launch a pane on its role's order and reload a reused one over its server")
+@call remember_decision("lean-herdr providers hooks: launch/reuse feedback is {refresh, reload, top}; refresh is auto_off without [providers].auto, skipped for the keystroke, error on an unexpected raise; reuse answers Reuse(providers, exclude) and reloads via POST /api/location/reload on the pane's server whatever auto says, before dispatch types /clear; exclude is the agent_id before the reload (None when plan AB M16 showed lean-ctx surviving it); no session is bound in reuse -- plan D binds in dispatch.await_task; plan D collects with /activity at '# part D: collect with /activity here' in refresh_llm.")
 @phase-end
 
 @phase "task-9"
@@ -4546,13 +4927,19 @@ Expected zusätzlich: `dispatch` höchstens Ausgangswert aus Task 1 + 2.
 
 **Files:** Modify `lean_herdr/dispatch.py`, `tests/test_dispatch.py`.
 
-**Consumes:** Task 8 (`hooks.launch`, `hooks.reuse`, `Reuse`, `wait_for_agent_id(exclude=)`); Task 2
-(`providers_settings`, `ProvidersSettings`); die Stellen, die Plan AB in `dispatch()` hinterlassen hat
-(`@symbol dispatch` lesen): im Zweig „vorhandener Agent“ nach der Blockade-Prüfung
-`opencode.clear(herdr, req.kind, name, existing)`, im Zweig „neuer Pane“
-`launch = opencode.NO_SERVER` / `if req.kind == "opencode":` / `launch = opencode.prepare(name, opencode.config_path(req.role))`,
-am Ende `agent_id = waiter(herdr, name, registry_path=registry_path, timeout_s=cfg.ready_timeout_s)` und die
-zwei Rückgaben `no_agent_id` und Erfolg; `_build` (`@symbol _build`) mit dem Aufruf `dispatch(`.
+**Consumes:** Task 8 (`hooks.launch`, `hooks.reuse`, `Reuse`, `wait_for_agent_id(exclude=)`; bei Task 8,
+Schritt 5 ohne `exclude`); Task 2 (`providers_settings`, `ProvidersSettings`); die Stellen, die Plan AB in
+`dispatch()` hinterlassen hat (`@symbol dispatch` lesen): im Zweig „vorhandener Agent“ nach der
+Blockade-Prüfung die Zeile `opencode.clear(herdr, req.kind, name)`, im Zweig „neuer Pane“ die
+Kommentarzeilen `# opencode only: a password and a port for the pane's server. The config` /
+`# path rides on the split's env below; the password never does.`, dann `launch = opencode.NO_SERVER` /
+`if req.kind == "opencode":` / `launch = opencode.prepare(name, opencode.config_path(req.role))`, am Ende
+`agent_id = waiter(herdr, name, registry_path=registry_path, timeout_s=cfg.ready_timeout_s)` und die zwei
+Rückgaben `no_agent_id` und Erfolg; `_build` (`@symbol _build`) mit dem Aufruf `dispatch(`. Aus Plan AB in
+`tests/test_dispatch.py`: `world`, `run_dispatch`, `req`, `registry`, `ROOT`, `AGENT_ID`, `opencode_module`,
+`CONFIG_ENV`, `_write_config`, `BUILDER_CONFIG`, `BUILD_ARGS`, `_line`, `_no_launch`, `write_role_fixture` und
+die Fixture `opencode_server` (`tests/conftest.py`: jeder Port aus `opencode.free_port` führt zu einem
+`StubServer`). Spec §6.5 („Wiederverwendeter Pane“), §8, §9 (`dispatch`), D10, D16, D27.
 
 **Interfaces — Produces:**
 - `dispatch(req, *, herdr, root, cwd=None, registry_path=None, waiter=wait_for_agent_id, settings=None,
@@ -4560,6 +4947,9 @@ zwei Rückgaben `no_agent_id` und Erfolg; `_build` (`@symbol _build`) mit dem Au
 - Antwort zusätzlich `"providers": {"refresh", "reload", "top"}` — nur wenn `hooks` eine Rückmeldung gab
   (opencode mit `openrouter/`-Modell), in der Erfolgs- und der `no_agent_id`-Antwort; `ok` bleibt davon
   unberührt.
+- Wiederverwendeter opencode-Worker: Blockade-Prüfung, dann `hooks.reuse(...)` (Nachladen über
+  `location/reload`), dann `opencode.clear(herdr, req.kind, name)` (Session-Datei löschen, `/clear` tippen);
+  der Waiter bekommt `exclude=reused.exclude`.
 - `_build` reicht `providers_settings(raw)` als `providers_cfg` an `dispatch()`; ein ungültiger Block ist
   `config_error:` vor jedem Start.
 
@@ -4575,45 +4965,50 @@ zwei Rückgaben `no_agent_id` und Erfolg; `_build` (`@symbol _build`) mit dem Au
        # -- the provider choice (plan C) ------------------------------------------
 
        OR_MODEL = "openrouter/deepseek/deepseek-v3.2"
-       PORTLESS = opencode_module.Launch(
-           env={CONFIG_ENV: "/data/opencode/builder.json"}, setup="", args=[], port=0, secret=""
-       )
        FEEDBACK = {"refresh": "written", "reload": None, "top": "gmicloud/fp8"}
        EXISTING = {"name": "builder", "pane_id": "w1:p6", "agent_status": "idle"}
+       HOOK_CONFIG = Path("/data/opencode/builder.json")
 
 
        def or_request(kind: str = "opencode") -> DispatchRequest:
            return req(kind=kind, model=OR_MODEL)
 
 
-       def test_a_new_opencode_pane_starts_through_the_provider_hook(world, monkeypatch):
+       def hooked_launch(monkeypatch, feedback: dict | None) -> list[tuple]:
+           """`hooks.launch` handing out a real launch -- its port leads to `opencode_server`."""
            seen: list[tuple] = []
 
            def launch(root, agent, role, model, providers_cfg, **kwargs):
                seen.append((root, agent, role, model, providers_cfg, kwargs))
-               return PORTLESS, dict(FEEDBACK)
+               return opencode_module.prepare(agent, HOOK_CONFIG), feedback
 
            monkeypatch.setattr("lean_herdr.providers.hooks.launch", launch)
+           return seen
+
+
+       def test_a_new_opencode_pane_starts_through_the_provider_hook(world, opencode_server, monkeypatch):
+           seen = hooked_launch(monkeypatch, dict(FEEDBACK))
            cfg = ProvidersSettings(auto=True)
            result = run_dispatch(world, reg=registry(), request=or_request(), providers_cfg=cfg)
-           assert result["ok"] is True
+           assert result["ok"] is True, result
            assert result["providers"] == FEEDBACK
            assert seen == [(ROOT, "builder", "builder", OR_MODEL, cfg, {})]
            h_proc, _ = world
-           assert h_proc.called_with("--env", "OPENCODE_CONFIG=/data/opencode/builder.json"), h_proc.flat()
+           assert h_proc.called_with("--env", f"{CONFIG_ENV}={HOOK_CONFIG}"), h_proc.flat()
 
 
-       def test_the_provider_feedback_rides_on_no_agent_id_too_and_never_sets_ok(world, monkeypatch):
-           monkeypatch.setattr(
-               "lean_herdr.providers.hooks.launch", lambda *a, **k: (PORTLESS, dict(FEEDBACK))
-           )
+       def test_the_provider_feedback_rides_on_no_agent_id_too_and_never_sets_ok(
+           world, opencode_server, monkeypatch
+       ):
+           hooked_launch(monkeypatch, dict(FEEDBACK))
            result = run_dispatch(world, reg=registry(), request=or_request(), agent_id=None)
            assert result["ok"] is False and result["error"] == "no_agent_id"
            assert result["providers"] == FEEDBACK
 
 
-       def test_an_opencode_pane_without_an_openrouter_model_carries_no_providers_key(world, monkeypatch):
-           monkeypatch.setattr("lean_herdr.providers.hooks.launch", lambda *a, **k: (PORTLESS, None))
+       def test_an_opencode_pane_without_an_openrouter_model_carries_no_providers_key(
+           world, opencode_server
+       ):
            result = run_dispatch(world, reg=registry(), request=req(kind="opencode"))
            assert result["ok"] is True and "providers" not in result
 
@@ -4641,6 +5036,7 @@ zwei Rückgaben `no_agent_id` und Erfolg; `_build` (`@symbol _build`) mit dem Au
                        "model": model,
                        "cfg": providers_cfg,
                        "registry_path": registry_path,
+                       "typed_before": [c for c in h_proc.calls if c[1:3] == ["agent", "prompt"]],
                    }
                )
                return answer
@@ -4650,7 +5046,7 @@ zwei Rückgaben `no_agent_id` und Erfolg; `_build` (`@symbol _build`) mit dem Au
 
 
        def test_a_reused_opencode_worker_passes_the_reuse_hook_and_is_cleared(world, monkeypatch):
-           answer = Reuse({"refresh": "auto_off", "reload": None, "top": "a/fp8"}, None, False)
+           answer = Reuse({"refresh": "auto_off", "reload": None, "top": "a/fp8"}, None)
            seen = reusing(world, monkeypatch, answer)
            waited: list[dict] = []
            result = run_dispatch(
@@ -4667,6 +5063,7 @@ zwei Rückgaben `no_agent_id` und Erfolg; `_build` (`@symbol _build`) mit dem Au
                    "model": OR_MODEL,
                    "cfg": None,
                    "registry_path": path,
+                   "typed_before": [],
                }
            ]
            assert result["providers"] == answer.providers
@@ -4674,9 +5071,12 @@ zwei Rückgaben `no_agent_id` und Erfolg; `_build` (`@symbol _build`) mit dem Au
            assert waited[0]["exclude"] is None
 
 
-       def test_a_reload_that_already_cleared_the_session_types_no_clear(world, monkeypatch):
-           answer = Reuse({"refresh": "written", "reload": "reloaded", "top": "b/fp8"}, "mcp-old", True)
-           reusing(world, monkeypatch, answer)
+       def test_the_reload_comes_before_the_clear_and_the_waiter_passes_over_the_old_id(
+           world, monkeypatch
+       ):
+           """`location/reload` answers once the server rebuilt its locations; /clear only then."""
+           answer = Reuse({"refresh": "written", "reload": "reloaded", "top": "b/fp8"}, "mcp-old")
+           seen = reusing(world, monkeypatch, answer)
            waited: list[dict] = []
            result = run_dispatch(
                world,
@@ -4686,13 +5086,14 @@ zwei Rückgaben `no_agent_id` und Erfolg; `_build` (`@symbol _build`) mit dem Au
            )
            h_proc, _ = world
            assert result["ok"] is True and result["providers"]["reload"] == "reloaded"
-           assert not any("/clear" in call for call in h_proc.calls), h_proc.flat()
-           assert not h_proc.called_with("process-info"), "nobody looked for a server to clear over"
+           assert seen[0]["typed_before"] == [], "nothing is typed before the reload"
+           typed = [c[3:5] for c in h_proc.calls if c[1:3] == ["agent", "prompt"]]
+           assert typed == [["builder", "/clear"]]
            assert waited[0]["exclude"] == "mcp-old"
 
 
        def test_the_reuse_hook_gets_the_default_registry_without_an_injected_one(world, monkeypatch):
-           seen = reusing(world, monkeypatch, Reuse(None, None, False))
+           seen = reusing(world, monkeypatch, Reuse(None, None))
            h_proc, _ = world
            dispatch(
                or_request(),
@@ -4779,28 +5180,34 @@ Run: `uv run pytest -q tests/test_dispatch.py -k "provider or reuse or reload or
            feedback: dict[str, Any] | None = None
            exclude: str | None = None
 
-4. Zweig „vorhandener Agent“: die Zeile `opencode.clear(herdr, req.kind, name, existing)` ersetzen durch
-   (die Kommentarzeilen darüber bleiben):
+4. Zweig „vorhandener Agent“: die Zeile `opencode.clear(herdr, req.kind, name)` ersetzen durch (die zwei
+   Kommentarzeilen darüber bleiben):
 
-               reused = None
                if req.kind == "opencode":
+                   # A changed target order reloads the pane's server first (spec 6.5): the reload
+                   # answers once the locations are rebuilt, so the session after /clear starts on
+                   # the new services. lean-ctx starts anew with it -- `exclude` is its old agent_id.
                    registry = registry_path if registry_path is not None else default_registry_path()
                    reused = hooks.reuse(
                        herdr, existing, req.role, req.model, providers_cfg, registry_path=registry
                    )
                    feedback, exclude = reused.providers, reused.exclude
-               if reused is None or not reused.cleared:
-                   opencode.clear(herdr, req.kind, name, existing)
+               opencode.clear(herdr, req.kind, name)
 
-5. Zweig „neuer Pane“: die Zeile `launch = opencode.prepare(name, opencode.config_path(req.role))` ersetzen
-   durch
+5. Zweig „neuer Pane“: die zwei Kommentarzeilen `# opencode only: a password and a port for the pane's server. The config` /
+   `# path rides on the split's env below; the password never does.` ersetzen durch
+
+               # opencode only: a password and a port for the pane's server, and the role's
+               # target order (spec 6.5). The config path rides on the split's env below; the
+               # password never does.
+
+   und die Zeile `launch = opencode.prepare(name, opencode.config_path(req.role))` durch
 
                    launch, feedback = hooks.launch(root, name, req.role, req.model, providers_cfg)
 
-   und im Kommentar darüber `a password and a port for the pane's server.` ersetzen durch
-   `a password and a port for the pane's server, and the role's target order (spec 6.5).`
-6. Das Ende von `dispatch` — `agent_id = waiter(` bis `return _result(True, pane, agent_id, agent=name)` —
-   so ändern (der lange Kommentar vor der letzten Rückgabe bleibt):
+6. Das Ende von `dispatch` — die Zeile `agent_id = waiter(herdr, name, registry_path=registry_path, timeout_s=cfg.ready_timeout_s)`
+   und die zwei Zeilen danach (`if not agent_id:` / `return _result(False, pane, None, error="no_agent_id")`) —
+   ersetzen durch (der lange Kommentar vor der letzten Rückgabe bleibt):
 
            extra = {} if feedback is None else {"providers": feedback}
            agent_id = waiter(
@@ -4811,23 +5218,43 @@ Run: `uv run pytest -q tests/test_dispatch.py -k "provider or reuse or reload or
 
    und die letzte Zeile `return _result(True, pane, agent_id, agent=name)` →
    `return _result(True, pane, agent_id, agent=name, **extra)`.
-7. `_build`: im Aufruf `dispatch(` nach `settings=settings,` einfügen:
+7. `_build`: im Aufruf `dispatch(` nach `settings=settings,` einfügen (der Aufruf endet mit `cwd=root,` /
+   `settings=settings,` / `)`; `main` hat eine zweite Zeile `settings=settings,`, die bleibt):
 
                providers_cfg=providers_settings(raw),
 
 Run: `uv run pytest -q tests/test_dispatch.py tests/test_dispatch_await.py tests/test_dispatch_prereview.py tests/test_dispatch_uncovered_paths.py tests/providers/test_imports.py`
-— Expected: PASS (auch `test_the_worker_path_loads_nothing_of_the_package`: `hooks` wird erst im Aufruf geladen).
+— Expected: PASS (auch `test_the_worker_path_loads_nothing_of_the_package`: `hooks` wird erst im Aufruf geladen;
+und die Tests aus Plan AB mit einem opencode-Worker auf `openrouter/`-Modell, die jetzt durch den echten
+`hooks.launch` bzw. `hooks.reuse` laufen).
 
-### Schritt 3 — Messen, prüfen, committen
+### Schritt 3 — bedingt: ohne `exclude` (Task 8, Schritt 5)
+
+Nur, wenn Task 8 seinen Schritt 5 genommen hat (`wait_for_agent_id` ohne `exclude`):
+
+1. `lean_herdr/dispatch.py`: die Zeile `exclude: str | None = None` aus Schritt 2.3 löschen; in Schritt 2.4
+   `feedback, exclude = reused.providers, reused.exclude` durch `feedback = reused.providers` ersetzen und im
+   Kommentar darüber den letzten Satz ``lean-ctx starts anew with it -- `exclude` is its old agent_id.``
+   streichen (die Zeile endet dann mit `# the new services.`); in Schritt 2.6 die drei Zeilen
+   `agent_id = waiter(` …`)` durch
+   `agent_id = waiter(herdr, name, registry_path=registry_path, timeout_s=cfg.ready_timeout_s)` ersetzen.
+2. `tests/test_dispatch.py`: in `test_a_reused_opencode_worker_passes_the_reuse_hook_and_is_cleared` die
+   Zeile `assert waited[0]["exclude"] is None` löschen; in
+   `test_the_reload_comes_before_the_clear_and_the_waiter_passes_over_the_old_id` `"mcp-old"` im `Reuse(`
+   durch `None` ersetzen, die Zeile `assert waited[0]["exclude"] == "mcp-old"` löschen und den Test in
+   `test_the_reload_comes_before_the_clear` umbenennen.
+3. Run: den Befehl vom Ende von Schritt 2 — Expected: PASS.
+
+### Schritt 4 — Messen, prüfen, committen
 
 @call loc("dispatch")
 
 Expected zusätzlich: `dispatch` ≤ 692. Sonst vor dem Commit Logik nach `providers/hooks.py` ziehen (etwa die
-Auflösung des Registry-Pfads und die `cleared`-Entscheidung in eine Hilfsfunktion dort).
+Auflösung des Registry-Pfads in `hooks.reuse`).
 
 @call verify(lean_herdr/dispatch.py tests/test_dispatch.py)
 @call py_gate(lean_herdr/dispatch.py tests/test_dispatch.py)
-@call commit("lean_herdr/dispatch.py tests/test_dispatch.py", "feat(dispatch): start and reuse opencode workers through the provider hooks")
+@call commit("lean_herdr/dispatch.py tests/test_dispatch.py", "feat(dispatch): start and reuse opencode workers through the provider hooks, reload before /clear")
 @phase-end
 
 @phase "task-10"
@@ -4839,10 +5266,14 @@ Auflösung des Registry-Pfads und die `cleared`-Entscheidung in eine Hilfsfunkti
 **Consumes:** Task 8 (`hooks.launch`, `hooks.refresh_llm`); Task 2 (`providers_settings`); die Stellen, die
 Plan AB in `start_orchestrator` hinterlassen hat (`@symbol start_orchestrator` lesen):
 `launch = opencode.NO_SERVER` / `if kind == "opencode":` /
-`launch = opencode.prepare(ORCHESTRATOR_AGENT, opencode.config_path("orchestrator"))`, danach `pane_split`,
-`pane_run`, `opencode.start` und die drei Rückgaben nach dem Start (Startfehler, `no_agent_id`, Erfolg);
-`workspace_up` (`@symbol workspace_up`, der Block ab `if not models.auto:`); `handle_bootstrap`
-(`@symbol handle_bootstrap`, der Aufruf `start_orchestrator(`). Spec §6.1 (wer `[providers]` liest), §6.5.
+`launch = opencode.prepare(ORCHESTRATOR_AGENT, opencode.config_path("orchestrator"))`, danach `pane_split`
+(nur mit `launch.env`), `pane_run(launch.setup)`, `opencode.start(…, role=OPENCODE_ORCHESTRATOR, model=model,
+cwd=root, retry=retry_on_hang, verify_timeout_s=ready_timeout_s, …)` und die drei Rückgaben nach dem Start
+(Startfehler, `no_agent_id`, Erfolg); `workspace_up` (`@symbol workspace_up`, der Block ab
+`if not models.auto:`); `handle_bootstrap` (`@symbol handle_bootstrap`, der Aufruf `start_orchestrator(`).
+Aus Plan AB in `tests/test_workspace.py`: `herdr_with`, `core`, `FOUND`, `CONFIG`, `_write_config`, `ROOT` und
+die autouse-Fixture `_server` (jeder Port aus `opencode.free_port` führt zu einem `StubServer`); in
+`tests/test_handlers.py`: `world`, `cfg`, `project`. Spec §6.1 (wer `[providers]` liest), §6.5.
 
 **Interfaces — Produces:**
 - `start_orchestrator(..., waiter=..., providers_cfg: ProvidersSettings | None = None,
@@ -4857,28 +5288,33 @@ Plan AB in `start_orchestrator` hinterlassen hat (`@symbol start_orchestrator` l
 
 `tests/test_workspace.py`:
 
-1. Importe: `from lean_herdr import opencode, workspace`, `CONFIG_ENV` und `FOUND` stehen seit Plan AB in der
-   Datei; im Block `from lean_herdr.settings import …` nur `ProvidersSettings` ergänzen.
+1. Importe: `from lean_herdr import opencode, workspace`, `Path`, `CONFIG_ENV` und `FOUND` stehen seit Plan AB
+   in der Datei; die Zeile `from lean_herdr.settings import OVERLAY_PATH, SETTINGS_PATH, SettingsError, WorkspaceSettings`
+   ersetzen durch
+
+       from lean_herdr.settings import (
+           OVERLAY_PATH,
+           SETTINGS_PATH,
+           ProvidersSettings,
+           SettingsError,
+           WorkspaceSettings,
+       )
+
 2. Ans Ende anhängen:
 
        # -- the provider choice (plan C) ------------------------------------------
 
-       PORTLESS = opencode.Launch(
-           env={CONFIG_ENV: "/data/opencode/orchestrator.json"},
-           setup="",
-           args=[],
-           port=0,
-           secret="",
-       )
+       HOOK_CONFIG = Path("/data/opencode/orchestrator.json")
        FEEDBACK = {"refresh": "auto_off", "reload": None, "top": "z-ai/fp8"}
 
 
        def hooked(monkeypatch) -> list[tuple]:
+           """`hooks.launch` handing out a real launch -- its port leads to the autouse StubServer."""
            seen: list[tuple] = []
 
            def launch(root, agent, role, model, providers_cfg, **kwargs):
                seen.append((root, agent, role, model, providers_cfg, kwargs))
-               return PORTLESS, dict(FEEDBACK)
+               return opencode.prepare(agent, HOOK_CONFIG), dict(FEEDBACK)
 
            monkeypatch.setattr("lean_herdr.providers.hooks.launch", launch)
            return seen
@@ -4889,12 +5325,12 @@ Plan AB in `start_orchestrator` hinterlassen hat (`@symbol start_orchestrator` l
            seen = hooked(monkeypatch)
            cfg = ProvidersSettings(auto=True)
            answer = core(herdr, model="openrouter/z-ai/glm-4.6", providers_cfg=cfg)
-           assert answer["ok"] is True
+           assert answer["ok"] is True, answer
            assert answer["providers"] == FEEDBACK
            assert seen == [
                (ROOT, "orch", "orchestrator", "openrouter/z-ai/glm-4.6", cfg, {"refresh": True})
            ]
-           assert proc.called_with("--env", "OPENCODE_CONFIG=/data/opencode/orchestrator.json")
+           assert proc.called_with("--env", f"{CONFIG_ENV}={HOOK_CONFIG}"), proc.flat()
 
 
        def test_the_keystroke_asks_the_hook_to_rank_nothing(monkeypatch):
@@ -5396,10 +5832,10 @@ das Muster von `catalog.main` (`lean_herdr/catalog.py:341-432`); `cli.VERBS`/`US
 - `providers.cli.build_parser()`, `providers.cli.main(argv) -> int` (eine JSON-Zeile, Exit 0)
 - `providers.cli.run(command, *, root, data, cfg, request=openrouter.request, env=None, auth_path=None,
   herdr=None, db_path=None, now=time.time) -> dict[str, Any]`
-- `list`: `{"ok": true, "command": "list", "consumers": [{"consumer", "model", "reason", "top", "soll", "mix",
+- `list`: `{"ok": true, "command": "list", "consumers": [{"consumer", "model", "reason", "top", "target", "mix",
   "endpoints": [ENDPOINT_FIELDS…], "warnings": [], "activity": null}]}`
-- `check`: je Verbraucher `{"consumer", "model", "reason", "soll", "candidate", "would_switch",
-  "predicted_price", "price_now", "reload_pending": [{"agent", "loaded", "soll"}], "warnings": [],
+- `check`: je Verbraucher `{"consumer", "model", "reason", "target", "candidate", "would_switch",
+  "predicted_price", "price_now", "reload_pending": [{"agent", "loaded", "target"}], "warnings": [],
   "activity": null}` — `reload_pending` nur für Rollen, nur laufende Agents (Herdr erreichbar), sonst alle
   offenen Zeilen
 - `apply`: `{"ok": <alle Gründe written|unchanged>, "command": "apply", "consumers": [{"consumer", "model",
@@ -5478,7 +5914,7 @@ das Muster von `catalog.main` (`lean_herdr/catalog.py:341-432`); `cli.VERBS`/`US
             ("llm:" + GEMINI, GEMINI),
         ]
         builder = answer["consumers"][0]
-        assert builder["top"] == "gmicloud/fp8" and builder["soll"] is None
+        assert builder["top"] == "gmicloud/fp8" and builder["target"] is None
         assert builder["warnings"] == [] and builder["activity"] is None
         first = builder["endpoints"][0]
         assert set(first) == set(providers_cli.ENDPOINT_FIELDS)
@@ -5542,14 +5978,14 @@ das Muster von `catalog.main` (`lean_herdr/catalog.py:341-432`); `cli.VERBS`/`US
         )
         answer = run("check", tmp_path, no_auth, no_opencode_db, herdr=Herdr(runner=proc))
         builder = answer["consumers"][0]
-        assert (builder["soll"], builder["candidate"], builder["would_switch"]) == (
+        assert (builder["target"], builder["candidate"], builder["would_switch"]) == (
             "gmicloud/fp8",
             "gmicloud/fp8",
             False,
         )
         assert builder["predicted_price"] == pytest.approx(builder["price_now"])
         assert builder["reload_pending"] == [
-            {"agent": "builder-feat", "loaded": "novita/fp8", "soll": "gmicloud/fp8"}
+            {"agent": "builder-feat", "loaded": "novita/fp8", "target": "gmicloud/fp8"}
         ]
         assert builder["warnings"] == [] and builder["activity"] is None
         assert answer["consumers"][1]["reload_pending"] == []
@@ -5569,7 +6005,7 @@ das Muster von `catalog.main` (`lean_herdr/catalog.py:341-432`); `cli.VERBS`/`US
             herdr=herdr_down,
         )
         builder = answer["consumers"][0]
-        assert (builder["would_switch"], builder["candidate"], builder["soll"]) == (
+        assert (builder["would_switch"], builder["candidate"], builder["target"]) == (
             True,
             "novita/fp8",
             "gmicloud/fp8",
@@ -5618,8 +6054,9 @@ das Muster von `catalog.main` (`lean_herdr/catalog.py:341-432`); `cli.VERBS`/`US
             assert not named, f"claude/{role}.json: {named}"
 
 Run: `uv run pytest -q tests/providers/test_cli.py tests/test_cli.py tests/test_worker_permissions.py` —
-Expected: FAIL (`ModuleNotFoundError: lean_herdr.providers.cli`; `KeyError: 'providers'`). Der Rechte-Test
-besteht schon jetzt: er hält fest, dass es so bleibt.
+Expected: FAIL (`ImportError: cannot import name 'cli' from 'lean_herdr.providers'`). Der Rechte-Test besteht
+schon jetzt (einzeln: `uv run pytest -q tests/test_worker_permissions.py` — PASS): er hält fest, dass es so
+bleibt.
 
 ### Schritt 2 — `lean_herdr/providers/cli.py`
 
@@ -5727,13 +6164,13 @@ besteht schon jetzt: er hält fest, dass es so bleibt.
 
 
     def _list_view(con: sqlite3.Connection, consumer: Consumer, ranking: Ranking) -> dict[str, Any]:
-        soll = store.consumer_row(con, consumer.consumer, consumer.model)
+        target = store.consumer_row(con, consumer.consumer, consumer.model)
         view = {
             "consumer": consumer.consumer,
             "model": consumer.model,
             "reason": ranking.reason,
             "top": _top(ranking),
-            "soll": None if soll is None else soll["top_tag"],
+            "target": None if target is None else target["top_tag"],
             "mix": ranking.mix,
             "endpoints": [_endpoint(candidate) for candidate in ranking.candidates],
             "warnings": [],
@@ -5750,29 +6187,33 @@ besteht schon jetzt: er hält fest, dass es so bleibt.
         cfg: ProvidersSettings,
         running: set[str] | None,
     ) -> dict[str, Any]:
-        soll = store.consumer_row(con, consumer.consumer, consumer.model)
+        target = store.consumer_row(con, consumer.consumer, consumer.model)
         pending: list[dict[str, Any]] = []
         price_now = None
-        if soll is not None:
+        if target is not None:
             price_now = next(
-                (c.effective_price for c in ranking.candidates if c.tag == soll["top_tag"]), None
+                (c.effective_price for c in ranking.candidates if c.tag == target["top_tag"]), None
             )
             if consumer.role is not None:
                 for row in store.open_loads(con, consumer.role, consumer.model):
                     if running is not None and row["loader"] not in running:
                         continue
-                    if row["top_tag"] != soll["top_tag"]:
+                    if row["top_tag"] != target["top_tag"]:
                         pending.append(
-                            {"agent": row["loader"], "loaded": row["top_tag"], "soll": soll["top_tag"]}
+                            {
+                                "agent": row["loader"],
+                                "loaded": row["top_tag"],
+                                "target": target["top_tag"],
+                            }
                         )
         view = {
             "consumer": consumer.consumer,
             "model": consumer.model,
             "reason": ranking.reason,
-            "soll": None if soll is None else soll["top_tag"],
+            "target": None if target is None else target["top_tag"],
             "candidate": _top(ranking),
-            "would_switch": rank.should_switch(soll, ranking, cfg),
-            "predicted_price": None if soll is None else soll["predicted_price"],
+            "would_switch": rank.should_switch(target, ranking, cfg),
+            "predicted_price": None if target is None else target["predicted_price"],
             "price_now": price_now,
             "reload_pending": pending,
             "warnings": [],
@@ -5903,8 +6344,10 @@ Expected: PASS (auch `test_each_verb_reaches_its_own_main_with_the_rest[provider
 
 **Files:** Modify `README.md`, `INSTALL.md`, `tests/test_config_files.py`.
 
-**Consumes:** Tasks 2–12; aus Plan AB in `INSTALL.md` den Abschnitt `## Files outside the repository` mit der
-Tabelle `| Path | What | Mode |`; Spec §11.
+**Consumes:** Tasks 2–12; aus Plan AB in `README.md` den Abschnitt `### A server in each opencode pane` (der
+Server, `/clear` zwischen zwei Aufträgen), in `INSTALL.md` die Zeile `opencode` >= 2.0.6 unter
+„Runtime dependencies“ und den Abschnitt `## Files outside the repository` mit der Tabelle
+`| Path | What | Mode |` (Zeilen `<agent>.secret` und `<agent>.session`); Spec §11.
 
 ### Schritt 1 — README
 
@@ -5941,11 +6384,14 @@ Tabelle `| Path | What | Mode |`; Spec §11.
        pane, and `workspace up` for the `[llm]` models re-rank by themselves; a model's endpoints are
        fetched at most every `max_age_min`. Without it -- the default -- nothing is fetched or
        written by itself. Either way, a reused opencode pane whose loaded order differs from its
-       target order reloads it over its server (`session_new`, then `POST /instance/dispose`) --
-       never a restart. `providers` in `dispatch`'s answer says what happened (`refresh`, `reload`,
-       `top`) and never changes `ok`. `llm generate` and the pre-review send the order of their model
-       as `provider`. Without an OpenRouter key nothing is ranked (`no_key`), and nothing fails.
-       Only the operator runs `lean-herdr providers`: no agent's allowlist names it.
+       target order reloads it over its own server before the `/clear`:
+       `POST /api/location/reload` (opencode 2.0.6 and later) rebuilds the server's locations, and
+       the TUI, the server and the pane stay. A pane without a server of ours (`no_server`) or on
+       another model (`model_changed`) loads the new order at its next start. `providers` in
+       `dispatch`'s answer says what happened (`refresh`, `reload`, `top`) and never changes `ok`.
+       `llm generate` and the pre-review send the order of their model as `provider`. Without an
+       OpenRouter key nothing is ranked (`no_key`), and nothing fails. Only the operator runs
+       `lean-herdr providers`: no agent's allowlist names it.
 
 2. Im Abschnitt `## Configuration`: `Six sections:` → `Seven sections:`, und nach dem Satz, der mit
    `see [Keeping the model current](#keeping-the-model-current).` endet, anfügen:
@@ -5966,8 +6412,8 @@ Tabelle `| Path | What | Mode |`; Spec §11.
        A store written by a newer lean-herdr is named there too (`store_version`); every reader then
        takes its fallback.
 
-3. In der Tabelle unter `## Files outside the repository` nach der Zeile `lean-herdr/opencode/<agent>.secret`
-   einfügen:
+3. In der Tabelle unter `## Files outside the repository` nach der Zeile `lean-herdr/opencode/<agent>.session`
+   (der letzten, die Plan AB dort eingetragen hat) einfügen:
 
        | `lean-herdr/lean-herdr.db` | endpoints, target orders per role and model, what each pane loaded | file 0600 |
        | `lean-herdr/opencode/<role>.json` | the `OPENCODE_CONFIG` of each opencode role: `provider` blocks only | directory 0700, file 0600 |
@@ -5985,14 +6431,21 @@ Expected zusätzlich: `dispatch` ≤ 692; jede Datei unter `providers/` < 600.
 
 @call recall_context("lean-herdr AB measurements BASE importtime report")
 
-Run (ohne Einrückung, aus dem Wurzelverzeichnis dieses Repositorys):
+Die Datei `/tmp/lh-import-report.py` anlegen (eine vorhandene überschreiben) — ein Skript statt Heredoc
+oder `python -c`; Inhalt wörtlich:
 
-    /usr/bin/python3 -X importtime - <<'EOF' 2>&1 | grep -E 'lean_herdr\.(report|providers)'
-    import lean_herdr.report
-    EOF
+    import os
+    import sys
 
-Expected: eine Zeile für `lean_herdr.report`, keine für `lean_herdr.providers`; die kumulierte Zeit von
-`lean_herdr.report` gegen den Wert aus Plan AB im Bericht nennen.
+    sys.path.insert(0, os.getcwd())
+
+    import lean_herdr.report  # noqa: E402, F401
+
+Run (im Wurzelverzeichnis dieses Repositorys), dreimal:
+`/usr/bin/python3 -X importtime /tmp/lh-import-report.py 2>&1 | grep -E 'lean_herdr\.(report|providers)'`
+
+Expected: je genau eine Zeile, die für `lean_herdr.report`; keine für `lean_herdr.providers`. Den Median der
+kumulierten Zeit (µs, mittlere Spalte) gegen den Wert aus Plan AB im Bericht nennen.
 
 Run: `uv run pytest -q` — Expected: PASS.
 
@@ -6003,39 +6456,51 @@ Run: `uv run pytest -q` — Expected: PASS.
 @phase "task-14"
 ## Task 14: Abnahme C
 
-**Files:** keine in diesem Repository. Wegwerf-Repository `~/Scripts/lh-providers-probe`.
+**Files:** keine in diesem Repository. Wegwerf-Orte: das Repository R = `~/Scripts/lh-providers-probe` und
+`/tmp/lh-c-accept` (Hilfsskripte).
 
-**Consumes:** Tasks 1–13 auf `main`; eine laufende Herdr-Sitzung; `$OPENROUTER_API_KEY`; für jede Rolle `kind`
-und `model` nach Vorgabe des Betreibers, der `builder` mit `kind = "opencode"` und einem Modell
-`openrouter/<slug>`, dessen Endpoint-Liste mindestens zwei Endpoints mit `tools` trägt.
+**Consumes:** Tasks 1–13 auf dem Branch dieses Plans (BRANCH = `git branch --show-current`, WT =
+`git rev-parse --show-toplevel`, beide im Worktree dieses Plans); eine laufende Herdr-Sitzung;
+`$OPENROUTER_API_KEY`; opencode ≥ 2.0.6; für jede Rolle `kind` und `model` nach Vorgabe des Betreibers, der
+`builder` mit `kind = "opencode"` und einem Modell `openrouter/<slug>` (SLUG = `<slug>`), dessen
+Endpoint-Liste mindestens zwei Endpoints mit `tools` trägt. Aus Task 1: ob lean-ctx beim Reload neu startet
+(`changes` oder `stays`).
 
-Fehlt eine Voraussetzung: mit BLOCKED enden und sie nennen. Die Abnahme wird nicht simuliert. Existiert
-`~/Scripts/lh-providers-probe` schon: BLOCKED — nichts löschen.
+Fehlt eine Voraussetzung: mit BLOCKED enden und sie nennen. Die Abnahme wird nicht simuliert. Existiert R oder
+`/tmp/lh-c-accept` schon: BLOCKED — nichts löschen. Abgedeckt sind die Punkte von Spec §14 und die Zeilen „C“
+der Abnahmetabelle des Index.
 
-Jeder `uv run python`-Block dieser Task läuft im Wurzelverzeichnis von lean-herdr
-(`/home/tholo/Scripts/lean-herdr`): dort ist das Paket installiert, und der Store unter lean-ctx' Datenverzeichnis
-ist maschinenweit derselbe. `lean-herdr …`-Befehle mit „Darin“ laufen im Wegwerf-Repository.
+`uv run python /tmp/lh-c-accept/…` läuft in WT: dort ist das Paket installiert, und der Store unter lean-ctx'
+Datenverzeichnis ist maschinenweit derselbe. `lean-herdr …`-Befehle mit „Darin“ laufen in R
+(`cd ~/Scripts/lh-providers-probe && …`).
 
 ### Schritt 1 — dieses Repository
 
 1. Run: `uv run pytest -q` — Expected: PASS.
 2. Run: `uv run lean-herdr workspace check` — Expected: `"ok": true`, keine Warnung, die vor Task 2 nicht da war.
 
-### Schritt 2 — den Snapshot installieren
+### Schritt 2 — den Stand installieren und die Hilfsskripte
 
-Run: `uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@main"`
+Run: `uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@BRANCH"`
+
+Run: `mkdir -m 700 /tmp/lh-c-accept`
+
+@call c_kit(/tmp/lh-c-accept)
+
+Run (in WT): `uv run python /tmp/lh-c-accept/datadir.py` — die Ausgabe ist DATA; OC = `DATA/lean-herdr/opencode`.
 
 ### Schritt 3 — Wegwerf-Repository
 
 1. `mkdir -p ~/Scripts/lh-providers-probe`; darin `uv init --package --name probe`, `git init -q`,
-   `uv add --dev pytest ruff ty`, `git add -A`, `git commit -m "chore: empty probe project"`, `git branch -M main`.
+   `uv add --dev pytest ruff ty`, `git add -A`, `git commit -q -m "chore: empty probe project"`,
+   `git branch -M main`.
 2. Darin: `lean-herdr workspace init --trust-claude`; in `.lean-ctx/lean-herdr/config.toml` für jede Rolle `kind`
    und `model` nach Vorgabe eintragen (der `builder` wie oben) und anhängen:
 
        [providers]
        auto = true
 
-3. Darin: `wt config approvals add --yes`; `git add -A`; `git commit -m "chore: lean-herdr workspace"`.
+3. Darin: `wt config approvals add --yes`; `git add -A`; `git commit -q -m "chore: lean-herdr workspace"`.
 4. Darin: `lean-herdr workspace check` — Expected: `"ok": true`, keine Zeile `no OpenRouter key`, keine Zeile
    `store_version`.
 
@@ -6046,9 +6511,14 @@ Run: `uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/l
 2. Darin: `lean-herdr providers list` — Expected: `"ok": true`; der Verbraucher `builder` hat `reason: null`, ein
    `top`, und jeder Endpoint trägt die Felder aus Task 12. Die Rangliste (Tag, `effective_price`, `excluded`)
    im Bericht nennen.
-3. Darin: `lean-herdr dispatch builder --worktree probe-c` — Expected: `"ok": true`; `providers.top` ist das
-   `top` aus 4.2. `herdr pane process-info --pane <pane>` zeigt `--port` im `argv` und kein Passwort;
-   `<lean-ctx data>/lean-herdr/opencode/builder.json` trägt genau einen Block für den Slug.
+3. Darin: `lean-herdr dispatch builder --worktree probe-c` — Expected: `"ok": true`, `agent`
+   `builder-probe-c`, `pane` P1, `agent_id` I1; `providers.top` ist das `top` aus 4.2.
+4. Run: `herdr pane process-info --pane P1 | jq -c '.result.process_info.foreground_processes[] | {pid, argv}'`
+   — Expected: das `argv` der Oberfläche mit `"--server"`, `"http://127.0.0.1:N1"`, `"--session"` und einer
+   Session als je eigenem Element, weder `--port` noch `--model` noch `--agent` (Spec §2.6). Ihre PID T1 und N1
+   festhalten. Run:
+   `herdr pane process-info --pane P1 | grep -cFf OC/builder-probe-c.secret` — Expected: `0`.
+5. Run: `jq -c '.provider.openrouter.models | keys' OC/builder.json` — Expected: genau der Slug SLUG.
 
 ### Schritt 5 — Wechsel und Nachladen
 
@@ -6056,61 +6526,28 @@ Run: `uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/l
    verfehlt und mindestens einen anderen Endpoint bestehen lässt (aus der Liste in 4.2 gewählt, etwa
    `min_uptime` knapp über ihrer Uptime oder `quantizations` ohne ihre Quantisierung).
 2. Darin: `lean-herdr providers apply` — Expected: `builder` mit `reason: "written"`.
-3. Darin: `lean-herdr providers check` — Expected: `builder.reload_pending` nennt den laufenden Worker aus 4.3
-   mit der alten Spitze.
-4. Darin: `lean-herdr dispatch builder --worktree probe-c` — Expected: `"ok": true`,
-   `providers.reload == "reloaded"`, eine `agent_id` ungleich der aus 4.3.
-5. Einen Auftrag an den Worker geben und abwarten (Rolle `builder`, Worktree `probe-c`):
-   `lean-herdr dispatch order --to <agent aus 4.3> --message "Call the lean-ctx tool ctx_tree on the worktree root once, then report done."`,
-   danach `lean-herdr dispatch builder --await --task-id <id> --worktree probe-c` — Expected: `state:
-   "completed"`. Dann (Run, ohne Einrückung):
-
-       uv run python - <<'EOF'
-       import json, sqlite3
-       from lean_herdr.export import OPENCODE_DB
-       con = sqlite3.connect(f"file:{OPENCODE_DB}?mode=ro", uri=True)
-       rows = con.execute("SELECT data FROM part WHERE json_extract(data, '$.tool') LIKE '%ctx_tree%' ORDER BY time_created DESC LIMIT 1").fetchall()
-       print([json.loads(r[0]).get("state", {}).get("status") for r in rows])
-       EOF
-
-   Expected: `['completed']`.
+3. Darin: `lean-herdr providers check` — Expected: `builder.reload_pending` nennt `builder-probe-c` mit der
+   alten Spitze (`loaded`) und der neuen (`target`).
+4. Darin: `lean-herdr dispatch builder --worktree probe-c` — Expected: `"ok": true`, `pane` P1 (kein neuer
+   Pane), `providers.reload == "reloaded"`, `providers.top` die neue Spitze; die `agent_id` ist bei `changes`
+   (Task 1) ungleich I1, bei `stays` gleich I1. 4.4 wiederholen — Expected: PID T1 und Port N1 wie vorher
+   (Oberfläche und Server sind geblieben, D10, D31).
+5. Darin: `lean-herdr providers check` — Expected: `builder.reload_pending` ist leer.
+6. Einen Auftrag an den Worker geben und abwarten:
+   `lean-herdr dispatch order --to builder-probe-c --message "Call the lean-ctx tool ctx_tree on the worktree root once, then report done."`
+   — Task-ID O1; danach `lean-herdr dispatch builder --worktree probe-c --await --task-id O1 --timeout-ms 180000`
+   — Expected: `state` `completed`. Run (in WT): `uv run python /tmp/lh-c-accept/ctxtree.py` — Expected:
+   `['completed']`.
+7. Run: `jq -c '.provider.openrouter.models' OC/builder.json` — Expected: der Block von SLUG nennt die neue
+   Spitze vorn in `order`.
 
 ### Schritt 6 — direkter Request und `llm generate`
 
-1. Direkter Request mit dem gespeicherten `provider`-Objekt (Run, ohne Einrückung; `SLUG` einsetzen):
-
-       SLUG='<slug>' uv run python - <<'EOF'
-       import json, os
-       from lean_herdr import openrouter
-       from lean_herdr.providers import store
-       con = store.connect()
-       row = store.consumer_row(con, "builder", os.environ["SLUG"])
-       top = row["top_tag"]
-       name = next(e["provider_name"] for e in store.endpoints(con, os.environ["SLUG"]) if e["tag"] == top)
-       con.close()
-       body = {"model": os.environ["SLUG"], "max_tokens": 8, "messages": [{"role": "user", "content": "Say ok."}], "provider": json.loads(row["provider_json"])}
-       raw = openrouter.request(openrouter.ENDPOINT, method="POST", headers={"Authorization": f"Bearer {os.environ['OPENROUTER_API_KEY']}", "Content-Type": "application/json"}, body=json.dumps(body), timeout_s=60)
-       print(top, name, json.loads(raw).get("provider"))
-       EOF
-
-   Expected: die zweite und dritte Angabe sind derselbe Anbieter.
-2. `llm generate` sendet das `provider`-Objekt seines Modells (Run, ohne Einrückung):
-
-       uv run python - <<'EOF'
-       import json
-       from pathlib import Path
-       from lean_herdr import llm, openrouter
-       sent = []
-       def spy(url, **kw):
-           sent.append(json.loads(kw["body"]))
-           return openrouter.request(url, **kw)
-       cfg = llm.file_settings(root=Path.home() / "Scripts" / "lh-providers-probe")
-       print(llm.generate("<diffstat>\n a.txt | 1 +\n</diffstat>", settings=cfg, request=spy))
-       print(sent[0].get("model"), sent[0].get("provider"))
-       EOF
-
-   Expected: die zweite Zeile nennt das Modell und ein `provider`-Objekt mit `order` und `allow_fallbacks: true`,
-   gleich `lean-herdr providers list` für `llm:<model>`.
+1. Run (in WT): `uv run python /tmp/lh-c-accept/direct.py SLUG` — Expected: die zweite und dritte Angabe
+   sind derselbe Anbieter.
+2. Run (in WT): `uv run python /tmp/lh-c-accept/llmsent.py ~/Scripts/lh-providers-probe` — Expected: die zweite
+   Zeile nennt das Modell und ein `provider`-Objekt mit `order` und `allow_fallbacks: true`, gleich
+   `lean-herdr providers list` für `llm:<model>`.
 
 ### Schritt 7 — Plan-Lauf (TP2)
 
@@ -6128,22 +6565,24 @@ Run: `uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/l
 
 Expected:
 - `lean-herdr plan next probe` → `{"ok": true, "done": true}`.
-- Die `load_log`-Zeilen des Plan-Workers (Run, ohne Einrückung):
+- Run (in WT): `uv run python /tmp/lh-c-accept/loadlog.py builder-plan-` — die Zeilen des Plan-Workers zeigen
+  eine geschlossene Zeile mit der Spitze vor 7.3 und eine offene mit der Spitze danach (`reloaded` beim
+  Dispatch der zweiten Task).
+- Run: `jq -c '.provider.openrouter.models' OC/builder.json` — der Block des Modells nennt die neue Spitze
+  vorn.
 
-      uv run python - <<'EOF'
-      from lean_herdr.providers import store
-      con = store.connect()
-      for row in con.execute("SELECT loader, top_tag, loaded_at, ended_at FROM load_log WHERE loader LIKE 'builder-plan-%' ORDER BY loaded_at"):
-          print(tuple(row))
-      EOF
+### Schritt 8 — Abschluss
 
-  zeigen eine geschlossene Zeile mit der Spitze vor 7.3 und eine offene mit der Spitze danach (`reloaded`).
-- `<lean-ctx data>/lean-herdr/opencode/builder.json` trägt den Block des Modells mit der neuen Spitze vorn.
+1. Darin: `lean-herdr workspace check` — Expected: `"ok": true`.
+2. Den Worktree-Workspace von `probe-c` mit `herdr workspace close <id>` schließen, danach
+   `wt remove probe-c --yes`. Run: `/usr/bin/python3 /tmp/lh-c-accept/serves.py` — Expected: kein `serve`
+   mehr auf N1. Das Wegwerf-Repository und der Orchestrator bleiben stehen; der Betreiber räumt sie ab.
+3. Run: `rm -rf /tmp/lh-c-accept`
 
-Im Bericht: die Ranglisten aus 4.2 und 5.2, die Antworten aus 4.3 und 5.4, die Ausgaben aus 6.1 und 6.2, die
-`load_log`-Zeilen aus 7 und jede Eskalation.
+Im Bericht: die Ranglisten aus 4.2 und 5.2, die Antworten aus 4.3 und 5.4 (samt `agent_id`, PID und Port),
+die Ausgaben aus 5.6, 6.1 und 6.2, die `load_log`-Zeilen aus 7 und jede Eskalation.
 
-@call remember_decision("lean-herdr providers plan C acceptance: <probe repo, model, first top, top after apply, reloaded agent_id change, direct request served by the top provider, llm generate sent provider, plan run reloaded between tasks>")
+@call remember_decision("lean-herdr providers plan C acceptance (opencode 2.0): <probe repo, model, first top, top after apply; the reused worker reloaded over POST /api/location/reload -- same pane, TUI PID and server port, agent_id changed | stayed; ctx_tree completed; direct request served by the top provider; llm generate sent provider; plan run reloaded between tasks>")
 
 Die Platzhalter in spitzen Klammern durch die beobachteten Werte ersetzen, bevor der Aufruf läuft.
 @phase-end

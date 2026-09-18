@@ -302,7 +302,8 @@ class Ranking:
     mix: dict[str, Any]            # Inhalt von mix_json
 def rank(con, consumer: str, model: str, cfg: ProvidersSettings, *, force_fetch: bool = False,
          request=openrouter.request, env=None, auth_path=None, now=time.time, db_path: Path | None = None) -> Ranking
-def should_switch(soll: Mapping[str, Any] | None, ranking: Ranking, cfg: ProvidersSettings) -> bool
+def should_switch(target: Mapping[str, Any] | None, ranking: Ranking, cfg: ProvidersSettings) -> bool
+    # target = Soll-Zeile (consumer, model); "soll"/"ist" sind als Bezeichner verboten (tests/test_language.py)
 def refresh(consumer: str, model: str, cfg: ProvidersSettings, *, force_fetch: bool = False,
             request=openrouter.request, env=None, auth_path=None, now=time.time, db_path: Path | None = None) -> str
     # written | unchanged | no_key | no_endpoints | no_candidate | store_busy | store_version | store_error; wirft nie
@@ -327,8 +328,8 @@ class Reuse:
                                        # neue agent_id nach location/reload zeigt
 def reuse(herdr: Herdr, entry: Mapping[str, Any], role: str, model: str,
           providers_cfg: ProvidersSettings | None, *, registry_path: str | Path) -> Reuse
-    # Spec §6.5: refresh bei auto; Nachladen, wenn soll existiert und soll.top_tag != ist.top_tag:
-    #   server_for None -> "no_server"; ist.model != model -> "model_changed";
+    # Spec §6.5: refresh bei auto; Nachladen, wenn target existiert und target.top_tag != loaded.top_tag
+    #   (loaded = offene load_log-Zeile des Agents): server_for None -> "no_server"; loaded.model != model -> "model_changed";
     #   sonst agent_id aufloesen, Server.reload(): True -> load_log-Wechsel, "reloaded", exclude; False -> "reload_failed".
     # dispatch ruft danach opencode.clear (Nachladen vor /clear). Keine Bindung hier (D bindet in await_task).
 def refresh_llm(root: Path, providers_cfg: ProvidersSettings) -> dict[str, str]   # {"llm:<slug>": <Grund>}
