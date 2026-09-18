@@ -319,9 +319,10 @@ schreiben, Inhalt wörtlich:
 
 `{{ dir }}/db.py`:
 
-    """db.py [SESSION ...] -- opencode.db, read-only: the columns lean-herdr reads, and SESSIONs.
+    """db.py [SESSION ...] -- opencode.db, read-only: the tables lean-herdr reads, and SESSIONs.
 
-    Without `immutable`, so what still sits in the WAL counts too.
+    Without `immutable`, so what still sits in the WAL counts too. opencode 2.0 writes
+    `session_v2` and `session_message`; `session`, `message` and `part` stay as 1.x left them.
     """
 
     import json
@@ -331,21 +332,19 @@ schreiben, Inhalt wörtlich:
 
     db = Path.home() / ".local" / "share" / "opencode" / "opencode.db"
     con = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)
-    for table in ("session", "message", "part"):
+    for table in ("session_v2", "session_message"):
         print(table, [row[1] for row in con.execute(f"PRAGMA table_info({table})")])
-    newest = "SELECT model FROM session ORDER BY time_created DESC LIMIT 1"
-    print("session.model", con.execute(newest).fetchone())
-    for kind in ("step-finish", "text", "reasoning"):
-        row = con.execute(
-            "SELECT data FROM part WHERE json_extract(data, '$.type') = ?"
-            " ORDER BY time_created DESC LIMIT 1",
-            (kind,),
-        ).fetchone()
-        data = json.loads(row[0]) if row else {}
-        print(kind, sorted(data), data.get("tokens"), data.get("time"))
+    newest = "SELECT model FROM session_v2 ORDER BY time_created DESC LIMIT 1"
+    print("session_v2.model", con.execute(newest).fetchone())
+    row = con.execute(
+        "SELECT data FROM session_message WHERE type = 'assistant'"
+        " AND json_extract(data, '$.tokens') IS NOT NULL ORDER BY time_created DESC LIMIT 1"
+    ).fetchone()
+    data = json.loads(row[0]) if row else {}
+    print("assistant", sorted(data), data.get("tokens"), data.get("time"))
     for session in sys.argv[1:]:
         row = con.execute(
-            "SELECT agent, model, directory, time_created FROM session WHERE id = ?", (session,)
+            "SELECT agent, model, directory, time_created FROM session_v2 WHERE id = ?", (session,)
         ).fetchone()
         print(session, row)
 
@@ -502,7 +501,7 @@ beim Server des Panes (`/api/session/active`) und sucht nach der Frist den Fehle
 
 - **Task 1** — Messungen M1, M2, M5, M17, M4, M13, M9, M14, M16, M15, M12 (Controller); vor jedem Code.
 - **Task 2** — `opencode.py`: Konstanten, Dateien, `free_port`, `serve_line`, `model_ref`, `Launch`, `prepare`, Client `Server`, `verify`; `StubServer`/`serve`; Datenverzeichnis je Test. Bedingt (M15): `serve_line` mit `trap`.
-- **Task 3** — `server_for`, `capture_session`, `find_session`, `clear`, `last_error`; `export.opencode_messages` liest `opencode.db` ohne `immutable` (Spec §5).
+- **Task 3** — `server_for`, `capture_session`, `find_session` (`session_v2`), `clear`, `last_error`; `export.opencode_messages` liest `session_message` in `opencode.db` ohne `immutable` (Spec §2.6, §5).
 - **Task 4** — `herdr.free_pane` öffentlich mit `INTERRUPT_KEY = "ctrl+c"`, `min_herdr_version` 0.9.1; `opencode.start` (Server, erste Session, Oberfläche; zweiter Versuch).
 - **Task 5** — `dispatch`: `agent_args` für opencode leer, Start über `opencode.start`, `opencode.clear`, Session erfassen, `last_error` mit `role`/`rang_at`.
 - **Task 6** — `workspace.start_orchestrator` über `opencode.start`; Tastendruck ohne zweiten Versuch (`handlers`). Bedingt (M17): `workspace init` wärmt über einen eigenen Server (Spec §4.6).
@@ -519,7 +518,7 @@ lean_herdr/opencode.py     neu: CONFIG_ENV, PASSWORD_ENV, USER, HOST, CALL_TIMEO
                            NO_SERVER, prepare, Server (info, health, create_session, active,
                            messages, reload), verify (Task 2); server_for, capture_session,
                            find_session, clear, last_error (Task 3); start (Task 4)
-lean_herdr/export.py       ~ opencode_messages: mode=ro ohne immutable (Task 3)
+lean_herdr/export.py       ~ opencode_messages: session_message nach seq, mode=ro ohne immutable (Task 3)
 lean_herdr/herdr.py        ~ INTERRUPT_KEY, _free_pane -> free_pane (Task 4)
 lean_herdr/plugin/herdr-plugin.toml  ~ min_herdr_version 0.9.1 (Task 4)
 lean_herdr/dispatch.py     ~ agent_args, dispatch(): prepare, pane_run, opencode.start, opencode.clear;
@@ -640,13 +639,13 @@ Run: `/usr/bin/python3 /tmp/lh-ab-probe/imports.py WT` — Expected: `modules 18
 2. Run: `opencode --help` — Expected: die Oberfläche nennt `--server` und `--session`. Fehlt eines:
    BLOCKED.
 3. Run: `opencode service status` — den Zustand als S0 festhalten (Schritt 11 stellt ihn wieder her).
-4. Run: `/usr/bin/python3 /tmp/lh-ab-probe/db.py` — Expected (Spec §2.6): `session` hat die Spalten
-   `id`, `agent`, `model`, `directory` und `time_created`; `message` hat `session_id`, `data` und
-   `time_created`; `session.model` ist JSON mit `id` und `providerID`; `step-finish` trägt `tokens`
-   (mit `input`, `output`, `reasoning`, `cache`), `text` und `reasoning` tragen `time` mit
-   `start`/`end`. Fehlt eine der fünf `session`-Spalten: BLOCKED (`find_session` liest sie). Weicht
-   eine andere Form ab oder ist die Version nicht 2.0.6: die Ausgabe in den Bericht (Plan C und D
-   lesen diese Felder).
+4. Run: `/usr/bin/python3 /tmp/lh-ab-probe/db.py` — Expected (Spec §2.6): `session_v2` hat die
+   Spalten `id`, `agent`, `model`, `directory` und `time_created`; `session_message` hat `session_id`,
+   `type`, `seq`, `time_created` und `data`; `session_v2.model` ist JSON mit `id` und `providerID`;
+   `assistant` trägt `tokens` (mit `input`, `output`, `reasoning`, `cache`), `cost` und `time` mit
+   `created`/`completed`. Fehlt eine der fünf `session_v2`-Spalten: BLOCKED (`find_session` liest
+   sie). Weicht eine andere Form ab oder ist die Version nicht 2.0.6: die Ausgabe in den Bericht (Plan
+   C und D lesen diese Felder).
 
 ### Schritt 4 — M17: erster Bootstrap eines Projekts mit Projekt-Plugin
 
@@ -1857,7 +1856,8 @@ Run: `uv run pytest -q tests/test_opencode.py` — Expected: PASS.
 
 **Consumes:** Task 2 (`Server`, `secret_path`, `session_path`, `ensure_files_dir`, `_write_private`;
 `StubServer`, `serve`, `tui_argv`, `process_info`); Task 1 (M4: `argv` unter
-`.result.process_info.foreground_processes`; M9; M14).
+`.result.process_info.foreground_processes`; M9; M14; M5/M9/M14: opencode 2.0 schreibt Sessions in
+`session_v2` und Nachrichten in `session_message`, nicht mehr in `session`/`message`, Spec §2.6).
 
 @call recall_context("lean-herdr AB measurements M4 M9 M14")
 
@@ -2088,15 +2088,20 @@ und vor der Zeile `# -- imports ---…` (Zeile 331) einfügen:
     # -- finding a session in opencode.db --------------------------------------------------
 
 
-    def opencode_db(path: Path, *sessions: tuple[str, str, str, int]) -> Path:
-        """An `opencode.db` with the columns `find_session` reads; `time_created` in ms."""
+    def opencode_db(
+        path: Path, *sessions: tuple[str, str, str, int], table: str = "session_v2"
+    ) -> Path:
+        """An `opencode.db` with the columns `find_session` reads; `time_created` in ms.
+
+        opencode 2.0 writes `session_v2`; `session` is where 1.x left its sessions.
+        """
         con = sqlite3.connect(path)
         with con:
             con.execute(
-                "CREATE TABLE session (id TEXT PRIMARY KEY, agent TEXT, directory TEXT,"
+                f"CREATE TABLE {table} (id TEXT PRIMARY KEY, agent TEXT, directory TEXT,"
                 " time_created INTEGER)"
             )
-            con.executemany("INSERT INTO session VALUES (?, ?, ?, ?)", sessions)
+            con.executemany(f"INSERT INTO {table} VALUES (?, ?, ?, ?)", sessions)
         con.close()
         return path
 
@@ -2116,13 +2121,15 @@ und vor der Zeile `# -- imports ---…` (Zeile 331) einfügen:
         assert find_session("builder", Path("/repo.feat"), 0.0, db_path=db) == "ses_worktree"
 
 
-    @pytest.mark.parametrize("shape", ["missing", "other columns", "no database"])
+    @pytest.mark.parametrize("shape", ["missing", "other columns", "only 1.x", "no database"])
     def test_find_session_without_a_readable_store_is_none(tmp_path, shape):
         db = tmp_path / "opencode.db"
         if shape == "other columns":
             con = sqlite3.connect(db)
-            con.execute("CREATE TABLE session (id TEXT)")
+            con.execute("CREATE TABLE session_v2 (id TEXT)")
             con.close()
+        elif shape == "only 1.x":
+            opencode_db(db, ("ses_old", "builder", "/repo", 2_000_000), table="session")
         elif shape == "no database":
             db.write_text("not sqlite", encoding="utf-8")
         assert find_session("builder", ROOT, 0.0, db_path=db) is None
@@ -2362,7 +2369,8 @@ und ans Dateiende (nach `verify`) anhängen:
     ) -> str | None:
         """The newest session in `opencode.db` of agent `role` in `directory` since `since`.
 
-        `since` is in epoch seconds, `time_created` in milliseconds. Read-only,
+        opencode 2.0 writes its sessions to `session_v2`; `session` holds only what
+        1.x left. `since` is in epoch seconds, `time_created` in milliseconds. Read-only,
         without `immutable`: the session looked for was written a moment ago, and
         may still sit in the WAL. None for a store that is missing, locked or of
         another shape. A fallback for `last_error` only -- an order that failed
@@ -2375,7 +2383,7 @@ und ans Dateiende (nach `verify`) anhängen:
             return None
         try:
             row = con.execute(
-                "SELECT id FROM session WHERE agent = ? AND directory = ? AND time_created >= ?"
+                "SELECT id FROM session_v2 WHERE agent = ? AND directory = ? AND time_created >= ?"
                 " ORDER BY time_created DESC LIMIT 1",
                 (role, str(directory), since * 1000),
             ).fetchone()
@@ -2436,14 +2444,63 @@ und ans Dateiende (nach `verify`) anhängen:
 
 Run: `uv run pytest -q tests/test_opencode.py` — Expected: PASS.
 
-### Schritt 3 — `opencode.db` samt WAL lesen (Spec §5)
+### Schritt 3 — `opencode.db` von 2.0 samt WAL lesen (Spec §2.6, §5)
 
-Ohne Bedingung (Task 1, M14, hält die Wirkung nur fest): mit `immutable=1` liest SQLite die WAL-Datei nicht und
-sieht die jüngsten Nachrichten nicht — genau die des abgestürzten Auftrags, dessen Fehler `last_error`
-ohne Server in `opencode.db` sucht.
+Ohne Bedingung (Task 1, M5/M9/M14): opencode 2.0 schreibt die Nachrichten einer Session in
+`session_message` (Spalten `session_id`, `type`, `seq`, `data`; `data` trägt den Eintrag ohne `type`),
+nicht mehr in `message` — `export.opencode_messages` fände ohne Umstellung nichts. Mit `immutable=1`
+liest SQLite zudem die WAL-Datei nicht und sieht die jüngsten Nachrichten nicht — genau die des
+abgestürzten Auftrags, dessen Fehler `last_error` ohne Server in `opencode.db` sucht. `find_error`
+findet den Fehler in den Einträgen von 2.0 (M14).
 
-1. `tests/test_export.py` (importiert `json`, `sqlite3` und `session_error` schon), ans Dateiende
-   anhängen:
+1. `tests/test_export.py` (importiert `json`, `sqlite3`, `opencode_messages` und `session_error`
+   schon): den Helfer `_opencode_db` und die Tests `test_opencode_messages_reads_only_its_own_session`
+   und `test_session_error_finds_the_error_in_the_opencode_store` ersetzen durch:
+
+       def _opencode_db(tmp_path, session_id, messages):
+           """opencode 2.0's store, minimal: session_message(session_id, type, seq, data).
+
+           `type` is a column of its own; `data` holds the rest of the entry.
+           """
+           path = tmp_path / "opencode.db"
+           con = sqlite3.connect(path)
+           con.execute(
+               "CREATE TABLE session_message (session_id TEXT, type TEXT, seq INTEGER, data TEXT)"
+           )
+           for seq, message in enumerate(messages):
+               data = {key: value for key, value in message.items() if key != "type"}
+               con.execute(
+                   "INSERT INTO session_message VALUES (?, ?, ?, ?)",
+                   (session_id, message["type"], seq, json.dumps(data)),
+               )
+           con.commit()
+           con.close()
+           return path
+
+
+       def test_opencode_messages_reads_only_its_own_session_in_order(tmp_path):
+           entries = [{"type": "user", "text": "go"}, {"type": "assistant", "finish": "stop"}]
+           path = _opencode_db(tmp_path, "s1", entries)
+           con = sqlite3.connect(path)
+           insert = "INSERT INTO session_message VALUES (?, ?, ?, ?)"
+           con.execute(insert, ("s2", "user", 0, json.dumps({"text": "foreign"})))
+           con.execute(insert, ("s1", "synthetic", -1, json.dumps({"text": "first"})))
+           con.commit()
+           con.close()
+           assert opencode_messages("s1", path) == [{"type": "synthetic", "text": "first"}, *entries]
+
+
+       def test_session_error_finds_the_error_in_the_opencode_store(tmp_path):
+           failed = {
+               "type": "assistant",
+               "finish": "error",
+               "error": {"type": "provider.invalid-request", "message": "No allowed providers."},
+           }
+           path = _opencode_db(tmp_path, "s1", [{"type": "user", "text": "go"}, failed])
+           error = session_error("opencode", "s1", tmp_path, db_path=path)
+           assert error == "provider.invalid-request: No allowed providers."
+
+   Ans Dateiende anhängen:
 
        def test_the_opencode_store_is_read_with_what_still_sits_in_the_wal(tmp_path):
            """A session that failed a moment ago lives in the WAL until opencode checkpoints.
@@ -2455,25 +2512,58 @@ ohne Server in `opencode.db` sucht.
            writer = sqlite3.connect(path)
            writer.execute("PRAGMA journal_mode=WAL")
            writer.execute("PRAGMA wal_autocheckpoint=0")
-           writer.execute("CREATE TABLE message (session_id TEXT, data TEXT, time_created INTEGER)")
-           failed = json.dumps({"error": {"name": "APIError", "data": {"message": "gone"}}})
-           writer.execute("INSERT INTO message VALUES ('s1', ?, 1)", (failed,))
+           writer.execute(
+               "CREATE TABLE session_message (session_id TEXT, type TEXT, seq INTEGER, data TEXT)"
+           )
+           failed = json.dumps({"error": {"type": "provider.invalid-request", "message": "gone"}})
+           writer.execute("INSERT INTO session_message VALUES ('s1', 'assistant', 1, ?)", (failed,))
            writer.commit()
            try:
-               assert session_error("opencode", "s1", tmp_path, db_path=path) == "APIError: gone"
+               error = session_error("opencode", "s1", tmp_path, db_path=path)
+               assert error == "provider.invalid-request: gone"
            finally:
                writer.close()
 
-   Run: `uv run pytest -q tests/test_export.py` — Expected: FAIL (der neue Test).
-2. `lean_herdr/export.py`, in `opencode_messages`: den Docstring-Absatz (zwei Zeilen) ab
-   „Read-only and `immutable=1`: opencode writes to the same file while“ ersetzen durch (so
-   eingerückt wie der übrige Docstring)
+   Run: `uv run pytest -q tests/test_export.py` — Expected: FAIL (die drei geänderten bzw. neuen Tests).
+2. `lean_herdr/export.py`: die Funktion `opencode_messages` ganz ersetzen durch:
 
-       Read-only, without `immutable`: opencode keeps its newest writes in the
-       WAL, and `immutable=1` would hide exactly the session that just failed
-       (reproduced 2026-09-18). In WAL mode a reader never blocks the writer.
+       def opencode_messages(session_id: str, db_path: str | Path | None = None) -> list[dict[str, Any]]:
+           """The entries of this session from opencode's SQLite store, oldest first.
 
-   und `f"file:{path}?mode=ro&immutable=1"` durch `f"file:{path}?mode=ro"` ersetzen.
+           opencode 2.0 keeps them in `session_message`: `type` in a column of its
+           own, the rest of the entry in `data`. Put back together they have the
+           shape of the server's `GET /api/session/{S}/message` entries. 1.x's
+           `message` table is no longer written.
+
+           Read-only, without `immutable`: opencode keeps its newest writes in the
+           WAL, and `immutable=1` would hide exactly the session that just failed
+           (reproduced 2026-09-18). In WAL mode a reader never blocks the writer.
+           """
+           path = Path(db_path) if db_path is not None else OPENCODE_DB
+           if not path.is_file():
+               return []
+           try:
+               con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+           except sqlite3.Error:
+               return []
+           try:
+               rows = con.execute(
+                   "SELECT type, data FROM session_message WHERE session_id = ? ORDER BY seq",
+                   (session_id,),
+               ).fetchall()
+           except sqlite3.Error:
+               return []
+           finally:
+               con.close()
+           messages: list[dict[str, Any]] = []
+           for kind, raw in rows:
+               try:
+                   data = json.loads(raw)
+               except json.JSONDecodeError, TypeError:
+                   continue
+               if isinstance(data, dict):
+                   messages.append({"type": kind, **data})
+           return messages
 
    Run: `uv run pytest -q tests/test_export.py` — Expected: PASS.
 

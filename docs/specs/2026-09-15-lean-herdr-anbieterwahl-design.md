@@ -28,6 +28,10 @@ lean-ctx-ID überleben ihn. Die Session-ID eines Auftrags liest lean-herdr beim 
 (`/api/session/active`). Nachgeladen wird über `POST /api/location/reload` statt `dispose` (§10,
 Mess-Task 16). Der Hänger beim ersten Bootstrap (`2026-09-04-lean-herdr-orchestrator-erststart-design.md`)
 wird unter 2.0 neu gemessen (Mess-Task 17).
+**Nachtrag v1.3, 2026-09-18 (Plan AB, Task 1):** opencode 2.0 schreibt Sessions in die Tabellen
+`session_v2` und `session_message` von `opencode.db`, nicht mehr in `session`, `message` und `part`
+(§2.6). `find_session` (§4.4) und `export.opencode_messages` (§5) lesen dort. Teil C und §7 (Teil D)
+beschreiben `opencode.db` noch in der Form von 1.x; sie werden vor ihren Plänen angepasst.
 **Bezug:** `2026-09-14-lean-herdr-plan-design.md` (§1.1, §13, §16: Teilprojekt Anbieterwahl; §5.5
 `PATH`; §7 Plan-Modus); `2026-09-15-lean-herdr-abnahme-haerten-design.md` (`agent_blocked`, Dialoge);
 `2026-09-04-lean-herdr-rollenmodelle-und-katalog-design.md` (`openrouter.py`, Katalog, Overlay);
@@ -39,8 +43,8 @@ laufen vor dem ersten Code-Task. opencode ≥ 2.0.6 (§2.6).
 **Betrifft:** neu `lean_herdr/opencode.py` und das Unterpaket `lean_herdr/providers/` (`__init__.py`,
 `store.py`, `pricing.py`, `rank.py`, `observe.py`, `hooks.py`, `cli.py`); geändert `dispatch.py`
 (auch `agent_args`), `workspace.py`, `handlers.py`, `herdr.py` (`free_pane` öffentlich, Taste
-`ctrl+c`), `export.py` (`opencode.db` ohne `immutable`, §5), `initcmd.py` (Aufwärmen, nur nach
-Mess-Task 17, §4.6), `llm.py`, `settings.py`, `cli.py`, `checkcmd.py`;
+`ctrl+c`), `export.py` (`session_message` in `opencode.db` ohne `immutable`, §5), `initcmd.py`
+(Aufwärmen, nur nach Mess-Task 17, §4.6), `llm.py`, `settings.py`, `cli.py`, `checkcmd.py`;
 `lean_herdr/plugin/herdr-plugin.toml` (`min_herdr_version` 0.9.1);
 `lean_herdr/templates/config.toml` samt eingecheckter Kopie und Lock; `README.md`, `INSTALL.md`; Tests
 (`tests/test_opencode.py`, `tests/providers/`).
@@ -254,7 +258,7 @@ dieser Tabelle widersprechen, gilt diese.
 | `GET /api/session`, `/api/session/active` | die Liste enthält alle Sessions der geteilten `opencode.db`, auch anderer Server und Projekte; `active` nur die gerade laufenden dieses Prozesses |
 | `/clear` getippt | Alias von `/new`: die Oberfläche geht auf den Startbildschirm, die neue Session entsteht beim nächsten Prompt, Agent und Modell bleiben |
 | `agent_session` in `herdr agent list` | für opencode 2.0 `null`, vor und nach einem Prompt |
-| `opencode.db` | Pfad unverändert (`opencode debug paths db`); Tabellen `session`, `message`, `part`; `session.model` ist JSON mit `id` und `providerID`; `step-finish` trägt `tokens` (`input`, `output`, `reasoning`, `cache.read`, `cache.write`), `text` und `reasoning` tragen `time.start`/`time.end` |
+| `opencode.db` | Pfad unverändert (`opencode debug paths db`). Sessions von 2.0 stehen in `session_v2` (Spalten wie `session`, dazu u. a. `time_idle`; `model` ist JSON mit `id` und `providerID`) und `session_message` (`id`, `session_id`, `type`, `seq`, `time_created`, `data`). `type` ist `user`, `assistant`, `idle` oder `synthetic`; `data` trägt die Felder des Eintrags aus `GET /api/session/{S}/message` ohne `type`. Ein `assistant`-Eintrag ist ein Schritt: `tokens` (`input`, `output`, `reasoning`, `cache.read`, `cache.write`), `cost`, `time.created`/`time.completed` (`streamed` selten), `content` aus `text`, `reasoning` und `tool` (nur `reasoning` und `tool` mit `time`), im Fehlerfall `finish: "error"` und `error` (`type`, `message`). `session`, `message` und `part` schreibt 2.0 nicht mehr; ihre Sessions stehen migriert in `session_v2` (Plan AB, Task 1, M9/M14) |
 | Umgebung | gelesen werden `OPENCODE_CONFIG` und `OPENCODE_SERVER_PASSWORD` (Alias `OPENCODE_PASSWORD`, der Vorrang hat); die Oberfläche nimmt beide Passwort-Variablen aus der Umgebung ihrer Kinder |
 | `herdr pane send-keys P ctrl-c` | `invalid_key: unsupported key ctrl-c`; `ctrl+c` und `C-c` gehen. `herdr._free_pane` auf `main` sendet `ctrl-c` |
 | Oberfläche beenden | zweimal `ctrl+c` beendet sie; Herdr trägt den Agent danach aus `agent list` aus |
@@ -450,10 +454,10 @@ letzten Auftrags ist am Ende von dessen `await_task` gebunden (§7.2), und eine 
 führte `last_error` in den falschen Auftrag —, dann wie heute `agent_prompt(name, "/clear",
 wait=False)` (H4). Für claude nur das Tippen.
 
-`opencode.find_session(role, directory, since) -> str | None`: die jüngste Session in `opencode.db`
-(`mode=ro`) mit `agent = role`, `directory = directory` und `time_created ≥ since`; `None` bei
-fehlender, gesperrter oder fremd geformter Datenbank. Nur Fallback für `last_error` (§5), nie für eine
-Bindung.
+`opencode.find_session(role, directory, since) -> str | None`: die jüngste Session in `session_v2`
+von `opencode.db` (`mode=ro` ohne `immutable`, §2.6) mit `agent = role`, `directory = directory` und
+`time_created ≥ since`; `None` bei fehlender, gesperrter oder fremd geformter Datenbank. Nur Fallback
+für `last_error` (§5), nie für eine Bindung.
 
 ### 4.5 Client
 
@@ -494,16 +498,18 @@ Auftrags und sucht dort den Fehler.
 | `dispatch()`, Zweig „vorhandener Agent“ | `clear(herdr, kind, name)` (§4.4) | — | `<name>.session` löschen, `/clear` tippen (H4) |
 | `await_task()`, Klingel | unverändert `agent_prompt(…, wait=False)` | — | — |
 | `await_task()`, jede Runde nach der Klingel, bis erfasst | `capture_session(herdr, name)` | `GET /api/session/active` | nichts |
-| `await_task()`, Frist abgelaufen | `last_error(herdr, kind, name, listing, root, *, role, rang_at)` | Session aus `<name>.session`, sonst `find_session(role, <Verzeichnis des Workers>, rang_at)`; `messages()` → `export.find_error` | `export.session_error` über `opencode.db` mit derselben Session |
+| `await_task()`, Frist abgelaufen | `last_error(herdr, kind, name, listing, root, *, role, rang_at)` | Session aus `<name>.session`, sonst `find_session(role, <Verzeichnis des Workers>, rang_at)`; `messages()` → `export.find_error` | `export.session_error` über `session_message` in `opencode.db` mit derselben Session |
 | `handlers.handle_inject` | unverändert `agent_prompt(…, wait=False)` | — | — |
 
 `rang_at` ist die Wanduhrzeit der Klingel (Epoch-Sekunden); `find_session` fängt den Auftrag, der
 scheitert, bevor eine Runde ihn als laufend sieht — etwa ein Modell, das kein Anbieter bedient.
-`WAKE_PROMPT` und `find_error` bleiben unverändert; ob `find_error` den Fehler in der Form von 2.0
-findet, misst §10 (Mess-Task 14). Für claude liest `last_error` die Session wie heute aus dem Listing.
-`export.opencode_messages` öffnet `opencode.db` mit `mode=ro` ohne `immutable=1`: mit `immutable`
-liest SQLite die WAL-Datei nicht und sieht die jüngsten Nachrichten nicht (auf einer WAL-Datenbank
-nachgestellt, 2026-09-18) — genau die des abgestürzten Auftrags, nach dessen Fehler gesucht wird.
+`WAKE_PROMPT` und `find_error` bleiben unverändert; `find_error` findet den Fehler in der Form von 2.0
+in der API und in `session_message` (Mess-Task 14, gemessen 2026-09-18). Für claude liest `last_error`
+die Session wie heute aus dem Listing. `export.opencode_messages` liest die Zeilen der Session aus
+`session_message` nach `seq` und gibt je Zeile `data` samt `type` aus der Spalte zurück (die Form der
+API-Einträge). Es öffnet `opencode.db` mit `mode=ro` ohne `immutable=1`: mit `immutable` liest SQLite
+die WAL-Datei nicht und sieht die jüngsten Nachrichten nicht (auf einer WAL-Datenbank nachgestellt,
+2026-09-18) — genau die des abgestürzten Auftrags, nach dessen Fehler gesucht wird.
 
 Die Blockade-Prüfung der Härtung bleibt, wo sie ist: vor `/clear` im Zweig „vorhandener Agent“ und in
 jeder Runde von `await_task` vor der Klingel. `capture_session` liest nur und läuft nach dieser
@@ -940,9 +946,10 @@ Tests für `providers/` liegen in `tests/providers/test_<modul>.py` (mit `__init
   `--server` und `--session`, `<name>.session` geschrieben, `agent_blocked`, `agent_start_failed` und
   `opencode_stuck` unverändert; `capture_session` mit keiner, genau einer und zwei laufenden Sessions;
   `clear` löscht die Session-Datei nur für opencode und tippt `/clear` ohne `--wait`; `find_session`
-  gegen eine Fixture-`opencode.db` (Rolle, Verzeichnis, Zeitgrenze, fehlende Datenbank);
-  `last_error` mit Server, mit Datei, mit `find_session`, ohne Server über `opencode.db`, und
-  `kind = "claude"` ohne `server_for`; `setup` enthält den Pfad, nie das Passwort.
+  gegen eine Fixture-`opencode.db` mit `session_v2` (Rolle, Verzeichnis, Zeitgrenze, fehlende
+  Datenbank); `last_error` mit Server, mit Datei, mit `find_session`, ohne Server über
+  `session_message`, und `kind = "claude"` ohne `server_for`; `setup` enthält den Pfad, nie das
+  Passwort.
 - `herdr`: `free_pane` sendet `ctrl+c`.
 - `dispatch`: Herdr-Doubles aus `tests/doubles.py` — `env` ohne Passwort, `pane_run` erst mit `PATH`
   (falls `bin`), dann mit `setup`, dann `serve_line`; `agent_args` für opencode leer, die Oberfläche
@@ -991,9 +998,9 @@ Tests für `providers/` liegen in `tests/providers/test_<modul>.py` (mit `__init
    `--server http://127.0.0.1:N --session S` (`agent_started`)? Steht das Passwort weder im Scrollback
    noch in `pane process-info`, und zeigt `process-info` die Oberfläche im Vordergrund mit `--server`,
    URL, `--session` und S als je eigenem `argv`-Element?
-5. opencode-Version ≥ 2.0.6; die Form von `session.model` und die Felder von `step-finish`, `text` und
-   `reasoning` (`tokens`, `time`) sind für 2.0.6 gemessen (§2.6) und werden bei jeder anderen Version
-   erneut gemessen.
+5. opencode-Version ≥ 2.0.6; die Tabellen `session_v2` und `session_message` und die Felder eines
+   `assistant`-Eintrags (`tokens`, `cost`, `time`, `content`) sind für 2.0.6 gemessen (§2.6) und werden
+   bei jeder anderen Version erneut gemessen.
 6. Registry-Einträge von lean-ctx vor und nach zehn `POST /api/location/reload` zählen (nur
    beobachten).
 7. Gilt `discount` auch für die Preise in `overrides`? Einen Endpoint mit beidem suchen; bis dahin
@@ -1005,7 +1012,7 @@ Tests für `providers/` liegen in `tests/providers/test_<modul>.py` (mit `__init
    `model` = Model-Ref: zeigt die Oberfläche mit `--session` sie, und meldet Herdr nach einem getippten
    Prompt `working` und dann `done`? Welche Form hat `GET /api/session/active`, und nennt es während
    des Laufs genau diese Session? Nach getipptem `/clear` und einem getippten Prompt: nennt `active`
-   die neue Session, und tragen beide in `opencode.db` `session.agent` = Rolle und dasselbe Modell?
+   die neue Session, und tragen beide in `session_v2` `agent` = Rolle und dasselbe Modell?
 10. Liegt die tok/s-Näherung aus `opencode.db` für eine Spitze in der Größenordnung ihres
     OpenRouter-p50? Weicht sie systematisch ab, legt der Plan fest, dass `tps_own` nur für `tps_drift`
     zählt und nicht in §6.3/§6.4.
@@ -1021,7 +1028,7 @@ Tests für `providers/` liegen in `tests/providers/test_<modul>.py` (mit `__init
     `KEYSTROKE_READY_TIMEOUT_S` (6 s) für Server, erste Session und Oberfläche? Daraus
     `SESSION_TIMEOUT_S`.
 14. Wie steht ein Fehler einer Session (etwa ein Modell, das kein Anbieter bedient) in
-    `GET /api/session/{S}/message` und in `message.data` von `opencode.db`, und findet
+    `GET /api/session/{S}/message` und in `session_message.data` von `opencode.db`, und findet
     `export.find_error` ihn in beiden? Falls nicht, legt der Plan fest, wie `last_error` ihn liest.
 15. Läuft lean-ctx als Kind des Hintergrund-`serve`, und löst `join.resolve_agent_id` seine
     `agent_id` über den Ahnenbaum des Panes auf? Überleben PID der Oberfläche und `agent_id` ein

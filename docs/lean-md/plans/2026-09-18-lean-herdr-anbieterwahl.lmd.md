@@ -24,7 +24,14 @@ die Pläne sind nacheinander Task für Task nach Wortlaut auf einer Kopie einges
 `b12dc40`, C auf AB, D auf C; jeder bedingte Schritt einmal angewendet und zurückgenommen. Danach waren
 ruff, ty und die ganze Suite grün (zuletzt 1833 Tests), und `dispatch.py` stand bei 671 (AB), 688 (C)
 und 693 (D) Produktions-LOC. Der Code-Stand liegt auf den Branches `dryrun/ab-v13b`, `dryrun/abc-v13b`
-und `dryrun/abcd-v13b` (nur zum Nachsehen, nie mergen). Die Messungen von Task 1 jedes Plans stehen aus.
+und `dryrun/abcd-v13b` (nur zum Nachsehen, nie mergen).
+
+Task 1 von Plan AB ist gemessen (2026-09-18, BASE `1ce5310`): opencode 2.0 schreibt Sessions in
+`session_v2` und `session_message` von `opencode.db`, nicht mehr in `session`, `message` und `part`
+(Spec §2.6). Spec und Plan AB (Task 3: `find_session`, `export.opencode_messages`) sind angepasst.
+Plan C und D lesen `opencode.db` noch in der Form von 1.x (`observe`, Fixture `make_opencode_db`,
+tok/s aus `text`/`reasoning`) und werden vor ihrem Lauf angepasst. Die Messungen von Task 1 in C und D
+stehen aus.
 
 ## Voraussetzungen
 
@@ -164,7 +171,8 @@ def server_for(herdr: Herdr, agent: str, entry: Mapping[str, Any] | None = None)
 def capture_session(herdr: Herdr, name: str, entry: Mapping[str, Any] | None = None) -> str | None
     # server_for -> active(); genau eine Session -> nach session_path(name) schreiben und zurueckgeben; sonst None
 def find_session(role: str, directory: str | Path, since: float, *, db_path: Path | None = None) -> str | None
-    # juengste Session in opencode.db (mode=ro) mit agent = role, directory, time_created >= since (Epoch-s);
+    # juengste Session in session_v2 von opencode.db (mode=ro ohne immutable) mit agent = role, directory,
+    # time_created >= since (Epoch-s);
     # None bei fehlender/gesperrter/fremd geformter Datenbank. Nur Fallback fuer last_error, nie fuer eine Bindung.
 def clear(herdr: Herdr, kind: str, name: str) -> None
     # opencode: session_path(name) loeschen; dann (beide Arten) agent_prompt(name, "/clear", wait=False) (H4)
