@@ -637,30 +637,38 @@ Run: `/usr/bin/python3 /tmp/lh-ab-probe/imports.py WT` — Expected: `modules 18
 7. Run: `/usr/bin/python3 /tmp/lh-ab-probe/api.py PORT1 m17 GET /api/info --until version --poll 120`
    — die Sekunden bis 200 als T_serve_kalt festhalten. Kein 200 in 120 s: der Hänger sitzt im
    Server-Start.
-8. Run: `/usr/bin/python3 /tmp/lh-ab-probe/api.py PORT1 m17 POST /api/session '{"agent":"orchestrator","location":{"directory":"R"}}' --timeout 300`
-   — Status, Sekunden (T_session_kalt) und `data.id` = S17 festhalten. Keine Antwort in 300 s: der
-   Hänger sitzt in `POST /api/session`.
+8. Run: `/usr/bin/python3 /tmp/lh-ab-probe/api.py PORT1 m17 POST /api/session '{"agent":"orchestrator","location":{"directory":"R"}}' --timeout 12`
+   — Status, Sekunden (T_session_kalt) und `data.id` = S17 festhalten. Die Frist ist die des Codes
+   (`SESSION_TIMEOUT_S` = 12 s): keine Antwort darin gilt wie für `opencode.start` als Hänger in
+   `POST /api/session`, und der Abbruch in 4.11 geschieht zum selben Zeitpunkt wie im Code.
 9. Run: `/usr/bin/python3 /tmp/lh-ab-probe/timed.py herdr agent start m17 --kind opencode --pane P1 --timeout 120000 -- --server http://127.0.0.1:PORT1 --session S17`
    — Exit und Sekunden (T_tui_kalt) festhalten. Exit ≠ 0 nach der vollen Frist: der Hänger sitzt in
    der Oberfläche.
 10. Run: `herdr agent read m17 --source recent --lines 5` — die Fußzeile festhalten; Run:
     `grep -n -i plugin /tmp/lh-ab-probe/m17-serve.log` — was „N plugins failed“ bedeutet, aus den
     Zeilen ablesen und in den Bericht.
-11. Hing einer der Schritte 7–9: abbrechen — hing 7 oder 8, Run: `herdr pane run P1 'kill %% 2>/dev/null'`;
-    hing 9, Run: `herdr pane send-keys P1 ctrl+c`, `/usr/bin/python3 /tmp/lh-ab-probe/delay.py 3`,
-    `herdr pane send-keys P1 ctrl+c` und danach ebenso `kill %%`. Dann mit PORT2 aus `port.py` die
-    Schritte 6–9 im selben Pane wiederholen (Log `m17-serve2.log`) und die Zeiten des zweiten Versuchs
-    festhalten.
+11. Hing einer der Schritte 7–9: den zweiten Versuch so, wie der Code ihn macht.
+    - Hing 7 oder 8 (Server oder erste Session) — der zweite Versuch von `opencode.start`: Run:
+      `herdr pane run P1 'kill %% 2>/dev/null'`; mit PORT2 aus `port.py` die Schritte 6–9 im selben
+      Pane wiederholen (Log `m17-serve2.log`) und die Zeiten des zweiten Versuchs festhalten.
+    - Hing 9 (Oberfläche) — der zweite Versuch von `start_agent` (`opencode_stuck`) gegen denselben
+      Server und dieselbe Session: wie `free_pane` Run: `herdr pane send-keys P1 ctrl+c`,
+      `/usr/bin/python3 /tmp/lh-ab-probe/delay.py 3`, `herdr pane send-keys P1 ctrl+c`, `delay.py 3`;
+      dann nur Schritt 9 gegen PORT1 und S17 wiederholen und die Zeit festhalten. Trägt er nicht:
+      zusätzlich einen vollständigen Neustart wie bei 7/8 probieren und festhalten, ob erst dieser
+      trägt.
 
-Ergebnis: ob und wo der erste Bootstrap hängt, und ob der zweite Versuch trägt. Hängt auch der zweite
-Versuch: BLOCKED (D32 — der zweite Versuch in `opencode.start` und in `start_agent` hülfe nicht).
-Jeder andere Ausgang braucht keine Planänderung: `opencode.start` versucht Server und erste Session ein
-zweites Mal auf neuem Port, `start_agent` die Oberfläche (`opencode_stuck`). T_session_kalt ohne
-Hänger festhalten — Schritt 6 legt damit `SESSION_TIMEOUT_S` fest.
+Ergebnis: ob und wo der erste Bootstrap hängt, und ob der zweite Versuch trägt. Trägt der zweite Versuch
+so, wie ihn der Code an dieser Stelle macht — `opencode.start` für Server und erste Session,
+`start_agent` für die Oberfläche —, braucht der Plan keine Änderung. Hängt auch er, oder trägt bei einem
+Hänger in 9 erst der vollständige Neustart: BLOCKED (D32 — der zweite Versuch gehört dann an eine andere
+Stelle, etwa nach `opencode.start`). T_session_kalt ohne Hänger festhalten — Schritt 6 legt damit
+`SESSION_TIMEOUT_S` fest; lag T_session_kalt nahe an 12 s, im Bericht nennen.
 
 ### Schritt 5 — M4: Passwort, Server und Oberfläche an P1
 
-Am Pane mit dem laufenden Agent `m17` (nach Schritt 4.11 der zweite Server; dann PORT2 statt PORT1).
+Am Pane mit dem laufenden Agent `m17` (hing in 4.11 Schritt 7 oder 8, dann der zweite Server auf PORT2
+statt PORT1 und dessen Session statt S17).
 
 1. Run: `curl -s -o /dev/null -w '%{http_code}\n' --netrc-file /tmp/lh-ab-probe/m17.netrc http://127.0.0.1:PORT1/api/info`
    — Expected: `200`. Ohne `--netrc-file …` — Expected: `401`. Mit `-u opencode:wrong` — Expected: `401`.
@@ -674,6 +682,8 @@ Am Pane mit dem laufenden Agent `m17` (nach Schritt 4.11 der zweite Server; dann
    — Expected: `agent_session` ist `null` (Spec §2.6).
 
 Kein `200` in 5.1, das Passwort in 5.2 oder 5.3, oder ein `argv` anderer Form in 5.4: BLOCKED.
+Danach Run: `herdr pane close P1` — jeder offene Split halbiert den Pane des Controllers, und M16 und
+M9 brauchen eine Oberfläche in normaler Breite.
 
 ### Schritt 6 — M13: Dauern im warmen Projekt
 
@@ -688,6 +698,7 @@ Kein `200` in 5.1, das Passwort in 5.2 oder 5.3, oder ein `argv` anderer Form in
    → T_tui_warm.
 6. Run (in WT): `uv run python /tmp/lh-ab-probe/agentid.py m13 30` → T_reg (Sekunden bis zur
    `agent_id`) und die `agent_id` festhalten.
+7. Run: `herdr pane close P2`.
 
 Festlegungen (Task 2 und Task 6 setzen sie ein):
 - `SESSION_TIMEOUT_S` bleibt `12.0`, wenn T_session_kalt ohne Hänger ≤ 8 s und T_session_warm ≤ 4 s.
@@ -745,7 +756,8 @@ Form, S2 = S1, eine laufende Session, die `active` nicht nennt, oder S2 mit ande
    `api find_error` ist `None`: BLOCKED — die Form in den Bericht, `last_error` liest sie nicht.
    `db … immutable` ist `None`, `db … without immutable` nicht: Task 3 hat dafür einen bedingten
    Schritt. Beide `db`-Werte `None`: im Bericht nennen (der Weg ohne Server fände den Fehler nicht;
-   kein BLOCKED).
+   kein BLOCKED). Danach Run: `herdr pane close P4` — jeder offene Split halbiert den Pane des
+   Controllers.
 6. Run: `/usr/bin/python3 /tmp/lh-ab-probe/secret.py m16`; PORT6 aus `port.py`;
    Run: `herdr pane split --current --direction right --cwd R --no-focus --env OPENCODE_CONFIG=/tmp/lh-ab-probe/m16-config.json` → P5
    (die Datei gibt es noch nicht); Passwort `m16.secret` und `serve` auf PORT6 wie in Schritt 6.2;
@@ -767,6 +779,7 @@ Form, S2 = S1, eine laufende Session, die `active` nicht nennt, oder S2 mit ande
     Session S16b wie in 6 anlegen und dort prompten. Antwortet das Modell: der Reload liest
     `OPENCODE_CONFIG` nicht neu — BLOCKED (D31; ein Nachtrag zu Plan C plant dann einen neuen Server auf
     neuem Port).
+11. Run: `herdr pane close P5`.
 
 ### Schritt 9 — M15: lean-ctx unter `serve`, PID und `agent_id` über `/clear`, Pane schließen
 
@@ -802,6 +815,7 @@ hängen daran).
 5. PORT8 aus `port.py`; Run: `herdr pane run P6 'opencode serve --hostname 127.0.0.1 --port PORT8 > /dev/null 2>&1 &'`;
    Run: `/usr/bin/python3 /tmp/lh-ab-probe/api.py PORT8 m12 GET /api/info --until version --poll 60` —
    Expected: 200.
+6. Run: `herdr pane close P6` und `herdr pane close Q` (in Q endet damit der `http.server`).
 
 Läuft ein hängender `serve` nach `kill %%` weiter, oder antwortet der zweite `serve` nicht: BLOCKED
 (`opencode.start` räumt mit KILL_JOB_LINE und startet neu); im Bericht dazu, ob
@@ -809,8 +823,8 @@ Läuft ein hängender `serve` nach `kill %%` weiter, oder antwortet der zweite `
 
 ### Schritt 11 — Festhalten und Aufräumen
 
-1. Run: `herdr pane close --help`; die Panes P1, P2, P4, P5, P6 und Q schließen (in Q endet damit der
-   `http.server`).
+1. Jeder Schritt hat seine Panes schon geschlossen. Ist einer von P1–P6 oder Q noch offen (etwa nach
+   einem Abbruch), jetzt `herdr pane close <pane>` (in Q endet damit der `http.server`).
 2. Run: `/usr/bin/python3 /tmp/lh-ab-probe/serves.py` — Expected: kein `serve` auf PORT1 … PORT8. Sonst
    je Zeile `/usr/bin/python3 /tmp/lh-ab-probe/stop.py <pid>`.
 3. Run: `opencode service status` — war S0 `stopped` und läuft der Service jetzt: Run:
@@ -3282,9 +3296,10 @@ kein `OPENCODE_CONFIG` im Split, `agent_args` für opencode nicht leer, keine Se
 7. `await_task`, Klingel — `herdr.agent_prompt(name, WAKE_PROMPT.format(task_id=req.task_id), wait=False)`
    und `has_rung = True` (`dispatch.py:579-580`) ersetzen durch:
 
-                   herdr.agent_prompt(name, WAKE_PROMPT.format(task_id=req.task_id), wait=False)
-                   # Wall-clock seconds: `last_error` compares them with opencode.db.
+                   # Wall-clock seconds, taken BEFORE the bell: the session the typed prompt
+                   # creates must not predate them (`last_error` compares with opencode.db).
                    has_rung, rang_at = True, time.time()
+                   herdr.agent_prompt(name, WAKE_PROMPT.format(task_id=req.task_id), wait=False)
                elif req.kind == "opencode" and not captured:
                    # The order's session, from the pane's server, once it runs -- only reads.
                    captured = opencode.capture_session(herdr, name) is not None
