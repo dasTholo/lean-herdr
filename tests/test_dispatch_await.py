@@ -408,13 +408,32 @@ def test_the_capture_stops_asking_once_it_has_the_session(served, tmp_path):
         (200, {"data": {}}),
         (200, {"data": {"ses_order": {}}}),
     ]
-    open_order(h, proc, tmp_path, rounds=5)
-    asked = [p for _m, p, _pw, _b in server.seen if p == "/api/session/active"]
-    assert len(asked) == 2, "round 1 rings, rounds 2 and 3 ask, rounds 4 and 5 do not"
+    # `now` is asked once for the deadline, then once at the end of every round:
+    # the questions so far, round by round.
+    tally: list[int] = []
+
+    def now() -> float:
+        tally.append(sum(p == "/api/session/active" for _m, p, _pw, _b in server.seen))
+        return 0.0 if len(tally) <= 5 else 99.0
+
+    wait(
+        (h, proc),
+        tmp_path,
+        created(),
+        ("working", WORKER, {}),
+        timeout_ms=1_000,
+        kind="opencode",
+        now=now,
+    )
+    assert tally == [0, 0, 1, 2, 2, 2], "round 1 only rings, 2 and 3 ask, 4 and 5 do not"
 
 
-def test_a_claude_worker_is_never_captured(herdr, tmp_path):
+def test_a_claude_worker_is_never_captured(herdr, tmp_path, opencode_server):
     _, proc = herdr
+    proc.replies = {
+        ("agent", "list"): {"result": {"agents": [WORKING]}},
+        ("pane", "process-info"): process_info(tui_argv(opencode_server.port)),
+    }
     clock = iter([0.0, 0.0, 0.0, 99.0])
     wait(
         herdr,

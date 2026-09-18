@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from lean_herdr import opencode
-from lean_herdr.herdr import Herdr
+from lean_herdr.herdr import Herdr, start_agent
 from lean_herdr.opencode import (
     CONFIG_ENV,
     KILL_JOB_LINE,
@@ -565,9 +565,17 @@ def test_find_session_without_a_readable_store_is_none(tmp_path, shape):
 
 
 def test_clear_drops_the_session_file_then_types_clear(herdr_proc):
-    h, proc = herdr_proc
+    _h, proc = herdr_proc
     write_file(session_path("builder"), "ses_last_order")
-    clear(h, "opencode", "builder")
+    file_at_prompt: list[bool] = []
+
+    def runner(cmd: list[str], **kwargs: Any) -> Completed:
+        if cmd[1:3] == ["agent", "prompt"]:
+            file_at_prompt.append(session_path("builder").exists())
+        return proc(cmd, **kwargs)
+
+    clear(Herdr(runner=runner), "opencode", "builder")
+    assert file_at_prompt == [False], "the file is gone before /clear is typed"
     assert not session_path("builder").exists()
     typed = next(c for c in proc.calls if c[1:3] == ["agent", "prompt"])
     assert typed[3:5] == ["builder", "/clear"]
@@ -615,6 +623,7 @@ def test_without_a_session_file_the_store_names_the_session_since_the_bell(
     attach(proc, stub.port)
     asked: list[tuple[Any, ...]] = []
     monkeypatch.setattr(opencode, "find_session", lambda *a: (asked.append(a), "ses_2")[1])
+    monkeypatch.setattr(opencode, "session_error", lambda *a: pytest.fail(f"read the store: {a}"))
     stub.routes[("GET", "/api/session/ses_2/message")] = (200, {"data": FAILED})
     error = last_error(h, "opencode", "builder", [ENTRY], ROOT, role="builder", rang_at=1234.5)
     assert error == "APIError: No allowed providers (404)"
@@ -679,6 +688,7 @@ class Starts:
     calls: list[dict[str, Any]] = field(default_factory=list)
 
     def __call__(self, _herdr: Any, name: str, **kwargs: Any) -> dict[str, Any]:
+        inspect.signature(start_agent).bind(_herdr, name, **kwargs)  # what the real one takes
         self.calls.append({"name": name, "had_session": session_path(name).exists(), **kwargs})
         return self.answers[min(len(self.calls), len(self.answers)) - 1]
 
@@ -774,6 +784,7 @@ def test_a_server_line_the_pane_refused_is_pane_run_failed(starting):
     starting.proc.replies[("pane", "run")] = Completed(returncode=1, stderr="pane not found")
     assert run(starting) == {"ok": False, "error": "pane_run_failed"}
     assert starting.starts.calls == [] and starting.stub.seen == []
+    assert typed(starting.proc) == [serve_line(starting.stub.port)], "no second attempt"
 
 
 def test_a_silent_server_gets_a_second_one_on_a_new_port(starting):
@@ -801,6 +812,27 @@ def test_two_silent_servers_are_opencode_no_server(starting):
     assert run(starting, budget=1.0) == {"ok": False, "error": "opencode_no_server"}
     assert len(typed(starting.proc)) == 3 and starting.starts.calls == []
     assert not session_path("builder").exists()
+
+
+@pytest.mark.parametrize(
+    ("route", "error"),
+    [
+        (("GET", "/api/info"), "opencode_no_server"),
+        (("POST", "/api/session"), "opencode_no_session"),
+    ],
+    ids=["silent server", "refused session"],
+)
+def test_without_a_second_port_the_first_attempts_error_comes_back(
+    starting, monkeypatch, route, error
+):
+    def no_port() -> int:
+        raise OSError("no free port")
+
+    starting.stub.routes[route] = (503, None)
+    monkeypatch.setattr(opencode, "free_port", no_port)
+    assert run(starting, budget=1.0) == {"ok": False, "error": error}
+    assert typed(starting.proc) == [serve_line(starting.stub.port), KILL_JOB_LINE]
+    assert starting.starts.calls == []
 
 
 def test_two_refused_sessions_are_opencode_no_session(starting):

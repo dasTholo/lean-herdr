@@ -459,6 +459,8 @@ def test_a_failed_password_line_is_pane_run_failed_with_pane_and_workspace(monke
         "workspace": "w3",
         "pane": "w3:p9",
     }
+    quoted = shlex.quote(str(secret_path("orch")))
+    assert pane_lines(proc) == [f'export {PASSWORD_ENV}="$(cat {quoted})"'], "no serve line after"
     assert not any(c[1:3] == ["agent", "start"] for c in proc.calls)
 
 

@@ -1640,6 +1640,34 @@ def test_the_first_session_carries_role_model_and_the_workers_directory(world, o
     assert session_path("builder").read_text(encoding="utf-8") == STUB_SESSION
 
 
+def test_a_worktree_worker_gets_the_roles_agent_and_config_and_the_worktrees_directory(
+    world, opencode_server
+):
+    """Here name and role differ (`builder-feat-auth` vs `builder`), and so do worktree and root."""
+    h_proc, _ = world
+    h_proc.replies = {
+        **STARTED,
+        ("pane", "split"): {"result": {"pane": {"pane_id": "w2:p2"}}},
+        ("pane", "list"): {"result": {"panes": [{"pane_id": "w2:p1"}]}},
+        ("worktree", "list"): {
+            "result": {
+                "source": {"repo_root": "/repo"},
+                "worktrees": [
+                    {"branch": "feat/auth", "path": "/repo.feat-auth", "open_workspace_id": "w2"}
+                ],
+            }
+        },
+    }
+    result = run_dispatch(world, reg=registry(), request=oc_req(worktree="feat/auth"))
+    assert result["ok"] is True and result["agent"] == "builder-feat-auth", result
+    split = next(c for c in h_proc.calls if c[1:3] == ["pane", "split"])
+    assert f"{CONFIG_ENV}={config_path('builder')}" in split, "the role's config, not the name's"
+    body = next(b for m, p, _pw, b in opencode_server.seen if (m, p) == ("POST", "/api/session"))
+    assert body["agent"] == "builder", "the role's agent, not the Herdr name"
+    assert body["location"] == {"directory": "/repo.feat-auth"}, "the worktree, not the root"
+    assert session_path("builder-feat-auth").read_text(encoding="utf-8") == STUB_SESSION
+
+
 def test_a_failed_password_line_starts_no_server_and_no_agent(world, opencode_server):
     h_proc, _ = world
     h_proc.replies[("pane", "run")] = Completed(returncode=1, stderr="pane not found")
