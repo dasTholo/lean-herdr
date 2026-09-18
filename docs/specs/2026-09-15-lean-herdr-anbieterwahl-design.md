@@ -25,7 +25,8 @@ vor jedem Server-Weg.
 laufen vor dem ersten Code-Task.
 **Betrifft:** neu `lean_herdr/opencode.py` und das Unterpaket `lean_herdr/providers/` (`__init__.py`,
 `store.py`, `pricing.py`, `rank.py`, `observe.py`, `hooks.py`, `cli.py`); geändert `dispatch.py`,
-`workspace.py`, `handlers.py`, `llm.py`, `settings.py`, `cli.py`, `checkcmd.py`;
+`workspace.py`, `handlers.py`, `herdr.py` (`free_pane` öffentlich), `llm.py`, `settings.py`, `cli.py`,
+`checkcmd.py`;
 `lean_herdr/templates/config.toml` samt eingecheckter Kopie und Lock; `README.md`, `INSTALL.md`; Tests
 (`tests/test_opencode.py`, `tests/providers/`).
 
@@ -46,8 +47,9 @@ B nutzt den Server bei jedem Dispatch, bevor C das Nachladen darauf setzt; Fehle
 fallen so früh auf. D setzt auf den Spitzen aus C auf; ohne Messwerte rankt C mit den Werten von
 OpenRouter. A und B brauchen keine Datenbank, nur die Passwort-Dateien (§3); C und D teilen den
 Speicher aus §3. Für den Plan-Schnitt: Das Schema mit allen Tabellen (§3, §7.1) entsteht mit C, und C
-öffnet `load_log` schon beim Start (§6.5), weil der geladene Stand die offene Zeile ist. Bis D gebaut
-ist, liefert `observe.measures` neutrale Werte (Faktor 1, kein `tps_own`), `refresh` ruft kein
+öffnet `load_log` schon beim Start (§6.5), weil der geladene Stand die offene Zeile ist. Bis C gebaut
+ist, rufen `dispatch` und `start_orchestrator` `opencode.prepare(agent, opencode.config_path(role))`
+direkt; C ersetzt das durch `hooks.launch`. Bis D gebaut ist, liefert `observe.measures` neutrale Werte (Faktor 1, kein `tps_own`), `refresh` ruft kein
 `collect`, und `llm:`-Verbraucher rechnen mit dem Default-Request.
 
 ### 1.2 Entscheidungen
@@ -95,7 +97,7 @@ bestehende Module ziehen nicht um (§12, §15).
 | `providers/pricing.py` | geltende Preise, Kosten eines Requests, Mischpreis; ohne Ein- und Ausgabe (§6.3 Schritt 5) | stdlib |
 | `providers/observe.py` | Lesen von `opencode.db`, `collect` samt Aufräumen der `.secret`-Dateien, `/activity`, `measures`, Warnungen (§7) | `store`, `pricing`, `openrouter`, `opencode` (nur `files_dir`) |
 | `providers/rank.py` | Abruf, Filter, Schwellen, Nachrechnung, Rangliste, `should_switch`, `refresh`, Schreiben von `<role>.json` (§6.3–§6.5) | `store`, `pricing`, `observe`, `openrouter`, `opencode`, `settings` |
-| `providers/hooks.py` | Fassade für `dispatch`, `workspace` und `checkcmd`: `launch`, `reuse`, `bind`, `refresh_llm`, `check` (§6.5); jede liefert den Rückmeldeschlüssel `providers` bzw. Warnungen und wirft nie | `rank`, `observe`, `store`, `opencode`, `join` |
+| `providers/hooks.py` | Fassade für `dispatch`, `workspace` und `checkcmd`: `launch`, `reuse`, `bind`, `refresh_llm`, `check` (§6.5); jede liefert den Rückmeldeschlüssel `providers` bzw. Warnungen und wirft nie | `rank`, `observe`, `store`, `opencode`, `join`, `bus` |
 | `providers/cli.py` | Verb `providers` (§6.6) | `hooks`, `rank`, `observe`, `store`, `settings` |
 
 **Importregeln:**
@@ -103,7 +105,8 @@ bestehende Module ziehen nicht um (§12, §15).
   Zyklus (`pricing` ← `observe` ← `rank` ← `hooks` ← `cli`).
 - `dispatch`, `workspace` und `checkcmd` importieren `lean_herdr.providers.hooks` erst im Aufruf, wie
   `dispatch.await_task` heute `plancmd`. `report` importiert `dispatch` auf Modulebene, und Worker rufen
-  `report` bei jedem Schritt; ein Import auf Modulebene zahlte `sqlite3` bei jedem Aufruf.
+  `report` bei jedem Schritt; ein Import auf Modulebene zöge `rank`, `observe`, `pricing` und `store` in
+  jeden dieser Aufrufe. `sqlite3` lädt `report` schon heute über `dispatch` → `export` (§2.5).
   `dispatch` darf `opencode` auf Modulebene importieren: es zieht nur stdlib nach, die `openrouter`
   dort schon lädt (`urllib`).
 - `llm.py` importiert nur `lean_herdr.providers.store`, im Aufruf; `__init__.py` bleibt leer, damit
@@ -200,7 +203,7 @@ opencode 1.18.29, OpenRouter-API, lean-ctx im Addon-Betrieb, Branch `feat/tp2-pl
 | Messung | Ergebnis |
 |---|---|
 | Produktions-LOC (Zählung wie `@define loc` im Härtungsplan) | `dispatch.py` 662, `checkcmd.py` 541, `llm.py` 396, `plancmd.py` 380, `settings.py` 334, `plan.py` 308, `workspace.py` 267, `report.py` 249, `herdr.py` 246, `catalog.py` 245, `handlers.py` 157, `export.py` 109, `dialogs.py` 87, `cli.py` 50, `openrouter.py` 46; 29 Module mit 5624 LOC, alle flach unter `lean_herdr/` |
-| Importe | `report`, `plancmd`, `planrun`, `workspace`, `checkcmd` und `catalog` importieren `dispatch` auf Modulebene; `plancmd` ↔ `dispatch` ist ein Zyklus, aufgelöst über einen Import im Aufruf (`dispatch.await_task`); `cli.VERBS` nennt Importpfade |
+| Importe | `report`, `plancmd`, `planrun`, `workspace`, `checkcmd` und `catalog` importieren `dispatch` auf Modulebene; `plancmd` ↔ `dispatch` ist ein Zyklus, aufgelöst über einen Import im Aufruf (`dispatch.await_task`); `cli.VERBS` nennt Importpfade; nach `import lean_herdr.report` steht `sqlite3` schon in `sys.modules` (`dispatch` → `export`), nach `import lean_herdr.llm` nicht |
 | Paketierung | `[tool.hatch.build.targets.wheel] packages = ["lean_herdr"]` nimmt Unterverzeichnisse mit, wie heute `templates/` und `plugin/` |
 | Umzug der Adapter | `herdr`, `leanctx`, `worktree`, `openrouter`, `dialogs`, `export`, `join` stehen als Modulpfad rund 100-mal in rund 24 Dateien unter `lean_herdr/` und `tests/` |
 | Blockade (Härtung) | `dispatch` meldet für einen vorhandenen Agent mit `agent_status = "blocked"` `agent_blocked` samt `dialog`, bevor `/clear` getippt wird; `await_task` prüft in jeder Runde vor der Klingel (ein `agent list` je Runde); `start_agent` bekommt einen `blocked`-Callback |
@@ -223,7 +226,7 @@ mit 0600.
 Jeder Zugriff öffnet eine kurze Verbindung; Schreibzugriffe laufen in einer Transaktion. `llm.py`
 öffnet mit `mode=rw` ohne `c` (legt die Datei nie an), `busy_timeout = 200` ms, liest die
 Soll-Rangfolge und schreibt je Request eine Zeile in `request_obs` (§7.2); jeder Fehler wird
-verschluckt (§10). Alle `REAL`-Zeitstempel (`started_at`, `fetched_at`, `written_at`, §7.1) sind
+verschluckt (§8; das Öffnen prüft §10, Mess-Task 3). Alle `REAL`-Zeitstempel (`started_at`, `fetched_at`, `written_at`, §7.1) sind
 Epoch-Sekunden UTC.
 
 ```sql
@@ -262,7 +265,9 @@ einander also nicht. Die Tabellen von Teil D stehen in §7.1.
   geschrieben (`mkstemp` + `os.replace`), Inhalt ausschließlich
   `{"provider": {"openrouter": {"models": {"<slug>": {"options": {"provider": {…}}}, …}}}}` mit einem
   Block je `consumer_provider`-Zeile der Rolle. Jede geänderte Zeile schreibt die ganze Datei aus allen
-  Zeilen der Rolle neu (`rank.refresh`); opencode liest nur den Block seines `--model`. `permission` und
+  Zeilen der Rolle neu (`rank.refresh`), in derselben Schreibtransaktion (`BEGIN IMMEDIATE`: Zeile
+  schreiben, alle Zeilen der Rolle lesen, Datei ersetzen, `COMMIT`) — zwei gleichzeitige `refresh`
+  verlieren so keinen Block; opencode liest nur den Block seines `--model`. `permission` und
   `mcp` verwaltet lean-ctx in den opencode-Configs; die Datei berührt sie nie. Ohne Zeile existiert sie
   nicht (unschädlich, §2.2).
 - `<agent>.secret` — das Passwort des Panes. `observe.collect` löscht Dateien, deren mtime älter als
@@ -301,11 +306,12 @@ Argumenten des Aufrufers plus `launch.args` und demselben `blocked`-Callback, da
 `opencode.verify(port, secret, timeout_s)` = `GET /global/health` bis HTTP 200, höchstens bis zur
 Frist des Aufrufers. Die Fehler von `start_agent` (`agent_blocked` samt `dialog`,
 `agent_start_failed`, `opencode_stuck` mit eigenem zweiten Versuch) kommen davor und gehen unverändert
-zurück. `start_orchestrator` gibt `env` nur an `pane_split`, nicht an `create_workspace`.
+zurück. `start_orchestrator` gibt `launch.env` nur an `pane_split`, nicht an `create_workspace`; das
+bisherige `env` (Profil, Rolle) geht wie heute an beide.
 
 | Aufrufer | `verify` scheitert |
 |---|---|
-| `dispatch()`, `workspace up` (`retry=True`) | `_free_pane`, zweiter `start_agent` im selben Pane mit neuem Port (gleiches Passwort, das die Shell schon exportiert hat; `blocked` wie beim ersten), erneut `verify`; scheitert auch das: `ok: false`, `error: "opencode_no_server"` |
+| `dispatch()`, `workspace up` (`retry=True`) | erst `blocked(pane)` (Dialog → `agent_blocked` samt `dialog`, kein `ctrl-c`, D27), dann `herdr.free_pane` (heute `_free_pane`, wird öffentlich), zweiter `start_agent` im selben Pane mit neuem Port (gleiches Passwort, das die Shell schon exportiert hat; `blocked` wie beim ersten), erneut `verify`; scheitert auch das: `ok: false`, `error: "opencode_no_server"` |
 | Tastendruck (`handle_bootstrap`, `retry=False`) | kein zweiter Versuch; `verify` nur im Restbudget von `KEYSTROKE_READY_TIMEOUT_S`; Notification `lean-herdr: opencode_no_server` |
 
 ### 4.2 Wiederfinden
@@ -335,14 +341,16 @@ Namen mit `true` beantwortet.
 
 Nur `kind = "opencode"`. Ohne Server (`server_for` gibt `None`) gilt der heutige Weg. Server-Weg und
 Fallback liegen zusammen in `opencode.py`; jede Stelle ruft eine Funktion. Für `kind = "claude"`
-gehen die Funktionen ohne `server_for` direkt den heutigen Weg.
+gehen die Funktionen ohne `server_for` direkt den heutigen Weg; `kind = None` (Inject: dort steht die
+Art des Ziels nicht fest) lässt `server_for` entscheiden — ein claude-Pane hat kein `--port` und
+bekommt `None`.
 
 | Stelle | Funktion | Neu | Fallback |
 |---|---|---|---|
 | `dispatch()`, Zweig „vorhandener Agent“ | `clear(herdr, kind, name, entry)` | `execute(SESSION_NEW)` | bei `None`-Server oder `False`: `agent_prompt(name, "/clear", wait=False)` (H4) |
 | `await_task()`, Klingel | `prompt_or_type(herdr, kind, name, text)` | `prompt(WAKE_PROMPT…)` | nur bei `None`: `agent_prompt(…, wait=False)` |
 | `await_task()`, Frist abgelaufen | `last_error(herdr, kind, name, listing, root)` | `messages(session_id)` → `export.find_error` | bei `None`: `export.session_error` über `opencode.db` |
-| `handlers.handle_inject` | `prompt_or_type(herdr, kind, name, text)` | `prompt(digest)` | nur bei `None`: `agent_prompt(…, wait=False)` |
+| `handlers.handle_inject` | `prompt_or_type(herdr, None, name, text)` | `prompt(digest)` | nur bei `None`: `agent_prompt(…, wait=False)` |
 
 Liefert `prompt` `"appended"`, gibt es keinen Fallback: der Text steht schon im Prompt und stünde
 sonst doppelt dort. Der Worker wacht dann nicht auf, und `await_task` endet wie heute mit
@@ -387,6 +395,12 @@ Das Template trägt den Block auskommentiert, mit Kopfzeile „needs an OpenRout
 dass OpenRouter selbst unter 95 % Uptime herabstuft. Der Management-Key für `/activity` (§7.2) kommt
 nur aus `$OPENROUTER_MANAGEMENT_KEY`, nie aus der Config, aus `auth.json` oder `argv`.
 
+`[providers]` liest, wer heute `[roles]` und `[llm]` aus derselben Datei liest (`dispatch.main`,
+`workspace_up`, `handle_bootstrap`), und reicht `ProvidersSettings` als `providers_cfg` an `hooks`;
+`RoleSettings` heißt weiter `settings`. Ein ungültiger Block ist wie jeder andere Fehler dieser Datei
+`config_error` vor dem Start (der Tastendruck verhält sich dabei wie heute); D16 gilt für Gründe zur
+Laufzeit.
+
 ### 6.2 Verbraucher
 
 | Verbraucher | `consumer` | Modell | Pflichtparameter | Nachgerechnete Requests |
@@ -402,7 +416,9 @@ Eine Soll-Rangfolge gilt je (`consumer`, Modell): alle Agents einer Rolle mit de
 sie, gleich unter welchem Namen (`builder`, `builder-feat-x`, `builder-plan-<slug>`) und in welchem
 Projekt. `providers list|check|apply` gehen die Verbraucher der Config dieses Projekts durch — jede
 Rolle mit `kind = "opencode"` und `openrouter/`-Modell, dazu die aufgelösten `[llm]`-Modelle; Zeilen
-anderer Projekte bleiben unberührt.
+anderer Projekte bleiben unberührt. `model` ist in `consumer_provider`, `endpoint`, `load_log` und
+`request_obs` immer der Slug ohne `openrouter/`; `hooks` entfernt das Präfix aus dem Modell des
+Agents.
 
 ### 6.3 Rangregel
 
@@ -469,12 +485,12 @@ aus allen Zeilen der Rolle neu schreiben (§3), bei `llm:`-Verbrauchern zusätzl
 wechseln. Ergebnis ein Grund (§8). `refresh` berührt keine laufende Instanz.
 
 **Neuer opencode-Pane** (`dispatch`, `workspace up`): `hooks.launch(root, agent, role, model,
-settings)` — bei `auto` `refresh(role, model)`, dann `opencode.prepare(agent,
+providers_cfg)` — bei `auto` `refresh(role, model)`, dann `opencode.prepare(agent,
 opencode.config_path(role))`, dann schließt `load_log` die offene Zeile des Agents und öffnet eine
 neue mit `role`, `model` und der Soll-Spitze zu diesem Zeitpunkt (oder `NULL`). Ohne
 `openrouter/`-Modell nur `prepare`, kein `refresh`, keine `load_log`-Zeile. Danach §4.1: Split mit
-`launch.env`, `pane_run` mit `PATH` (falls `bin`) und `launch.setup`, `opencode.start`. Die Instanz
-lädt die Soll-Rangfolge beim Start.
+`launch.env`, `pane_run` mit `PATH` (nur `dispatch`, falls `bin`, wie in TP2) und `launch.setup`,
+`opencode.start`. Die Instanz lädt die Soll-Rangfolge beim Start.
 
 **Tastendruck:** `hooks.launch` ohne `refresh`; §4.1 mit der vorhandenen Soll-Rangfolge.
 
@@ -482,8 +498,9 @@ lädt die Soll-Rangfolge beim Start.
 
 1. Blockade-Prüfung der Härtung wie heute. Bei `agent_blocked` endet `dispatch` sofort, ohne einen
    der folgenden Schritte (D27).
-2. `hooks.reuse(herdr, entry, role, model, settings)` mit `entry` = Eintrag aus dem `agent_list`, den
-   `dispatch` schon hat:
+2. `hooks.reuse(herdr, entry, role, model, providers_cfg, *, registry_path)` mit `entry` = Eintrag aus
+   dem `agent_list`, den `dispatch` schon hat, und dem `registry_path`, den `dispatch()` wie heute für
+   den Waiter auflöst (in Tests injiziert, sonst `default_registry_path()`) und durchreicht:
    1. `store.bind_session` mit der `agent_session` aus `entry` (§7.2) — vor jedem `session_new`, damit
       die Session des letzten Auftrags gebunden ist; kein weiterer `agent list`.
    2. Bei `auto`: `refresh(role, model)`.
@@ -495,13 +512,14 @@ lädt die Soll-Rangfolge beim Start.
         Nachladen.
       - `ist.model ≠ model` → Grund `model_changed`; kein Nachladen (die Instanz läuft mit einem
         anderen `--model`); die Soll-Rangfolge wirkt beim nächsten Start.
-      - sonst: aktuelle `agent_id` einmal über `join.resolve_agent_id` auflösen, `execute(SESSION_NEW)`,
-        `dispose()`. Gelingt `dispose`: `load_log` wechselt die Zeile auf `soll.top_tag`, Grund
+      - sonst: aktuelle `agent_id` einmal über `join.resolve_agent_id` auflösen (Registry aus
+        `registry_path` über `bus`), `execute(SESSION_NEW)`, `dispose()`. Gelingt `dispose`: `load_log` wechselt die Zeile auf `soll.top_tag`, Grund
         `reloaded`, Rückgabe `exclude = <vorherige agent_id>` für den Waiter
         (`wait_for_agent_id(…, exclude=…)`, neuer Parameter), der nur eine andere `agent_id` nimmt.
         Scheitert `dispose`: Grund `reload_failed`, `load_log` unverändert, beim nächsten Dispatch
         neuer Versuch.
-3. Ohne `reloaded`: `opencode.clear(…)` (§5).
+3. Ohne `reloaded`, oder mit `reloaded`, wenn `execute(SESSION_NEW)` `False` lieferte:
+   `opencode.clear(…)` (§5).
 
 `exclude` sichert das Fenster, bevor der alte MCP-Prozess endet; danach verwirft
 `join.resolve_agent_id` dessen Eintrag ohnehin.
@@ -624,8 +642,9 @@ CREATE TABLE activity_day (         -- nur mit $OPENROUTER_MANAGEMENT_KEY
    je Datum ersetzen; Zeilen mit gleichem (Datum, Modell, `provider_name`) werden summiert.
    `refresh` ruft `collect` ohne `with_activity` — ein Dispatch wartet nie auf `/activity`.
 5. **Aufräumen:** `request_obs`, `activity_day` und `session_bind` älter als `history_days`,
-   geschlossene `load_log`-Zeilen mit `ended_at` älter als `history_days`, offene mit `loaded_at` älter
-   als `history_days` und ohne `request_obs` ihres Laders seit `history_days` (Agents beendeter Pläne);
+   geschlossene `load_log`-Zeilen mit `ended_at` älter als `history_days`, offene eines Agents (`role`
+   gesetzt) mit `loaded_at` älter als `history_days` und ohne `request_obs` seit `history_days` (Agents
+   beendeter Pläne) — offene Zeilen von `llm:<slug>` bleiben, weil nur ein Wechsel sie neu öffnet;
    aus `price_log` Zeilen mit `last_seen` älter als `history_days`, außer der jüngsten je (Modell, Tag);
    `<agent>.secret`-Dateien mit mtime älter als `history_days` (§3).
 
@@ -746,8 +765,8 @@ Tests für `providers/` liegen in `tests/providers/test_<modul>.py` (mit `__init
   `opencode.db`); `time_created` in ms gegen Zeitstempel in Sekunden; `tag` nur aus `load_log`-Zeilen
   desselben Modells; `cost_factor` mit `min_samples`, Kappung und
   Σ Vorhersage 0; `fallback_share`; `discount_since`, `discount_ended` ab `written_at`; alle Warnungen
-  aus §7.4 je (`consumer`, Modell); Aufräumen nach `history_days` samt offener `load_log`-Zeilen ohne
-  Requests und `.secret`-Dateien nach mtime.
+  aus §7.4 je (`consumer`, Modell); Aufräumen nach `history_days` samt offener `load_log`-Zeilen von
+  Agents ohne Requests (nie `llm:`) und `.secret`-Dateien nach mtime.
 - `hooks`: `launch` öffnet `load_log` mit `role` und Soll-Spitze, ohne `openrouter/`-Modell keine
   Zeile; `reuse` bindet aus `entry` ohne weiteren `agent list`, vergleicht Soll (`role`, Modell) mit der
   offenen `load_log`-Zeile, fehlendes Ist, `exclude` nur bei `reloaded`; `check`; keine Funktion wirft.
@@ -764,9 +783,11 @@ Tests für `providers/` liegen in `tests/providers/test_<modul>.py` (mit `__init
   `exclude` im Waiter; alle Fallbacks aus §5 samt `"appended"` ohne Fallback; `hooks.bind` im `finally`
   bei jedem Ausgang von `await_task` (Erfolg, abgelaufene Frist, `agent_blocked`) und vor `session_new`,
   nie für `kind = "claude"`; Schlüssel `providers` ändert `ok` nicht.
-- Importe, je in einem frischen Interpreter: nach `import lean_herdr.report` stehen weder `sqlite3`
-  noch ein Modul unter `lean_herdr.providers` in `sys.modules`; nach `import lean_herdr.providers.store`
-  kein anderes Modul aus `providers/`; `lean_herdr.opencode` importiert nichts aus `providers/`.
+- Importe, je in einem frischen Interpreter: nach `import lean_herdr.report` und nach
+  `import lean_herdr.dispatch` steht kein Modul unter `lean_herdr.providers` in `sys.modules`; nach
+  `import lean_herdr.llm` weder `sqlite3` noch `lean_herdr.providers`; nach
+  `import lean_herdr.providers.store` kein anderes Modul aus `providers/`; `lean_herdr.opencode`
+  importiert nichts aus `providers/`.
 - `workspace`: `env` von `create_workspace` ohne Passwort-Bezug; `llm:`-`refresh` bei
   `[providers].auto` auch ohne `[models].auto`; `collect` mit `/activity` nur bei `[providers].auto`.
 - `handlers`: Tastendruck ohne `refresh` und ohne zweiten Versuch; Inject über den Server und Fallback.
@@ -783,10 +804,12 @@ Tests für `providers/` liegen in `tests/providers/test_<modul>.py` (mit `__init
 ## 10. Mess-Tasks am Anfang des Plans
 
 1. Produktions-LOC vor dem ersten und nach dem letzten Code-Task messen (Zählung wie `@define loc` im
-   Härtungsplan; Ausgangsstand §2.5). `dispatch.py` bekommt nur Aufrufe und bleibt ≤ 700.
+   Härtungsplan; Ausgangsstand §2.5). `dispatch.py` bekommt nur Aufrufe und bleibt ≤ 700; der Plan
+   verteilt dieses Budget auf die Tasks, die `dispatch.py` berühren, und misst nach jeder.
 2. Importkosten von `providers/store.py` auf `/usr/bin/python3` messen (Commit-Pfad), dazu
-   `python -X importtime -c 'import lean_herdr.report'` vor und nach der Änderung: `sqlite3` und
-   `lean_herdr.providers` erscheinen nicht (danach als Test festgeschrieben, §9).
+   `python -X importtime -c 'import lean_herdr.report'` vor und nach der Änderung: kein Modul unter
+   `lean_herdr.providers` erscheint, die Summe wächst höchstens um `opencode` (danach als Test
+   festgeschrieben, §9).
 3. `llm.py`: öffnet `/usr/bin/python3` die WAL-Datenbank mit `mode=rw` ohne `c`, wenn weder `-wal`
    noch `-shm` existiert und kein Schreiber offen ist, und während ein Schreiber offen ist? Wie lange
    dauert dabei ein Insert in `request_obs`? Scheitert eine Variante, legt der Plan Lese- und
@@ -812,6 +835,9 @@ Tests für `providers/` liegen in `tests/providers/test_<modul>.py` (mit `__init
     `/activity` denselben Anbieter gleich, und ist `model` in `/activity` der Slug oder ein Permaslug?
     Weichen sie ab, legt der Plan die Zuordnung fest — sonst zählt jeder `llm`-Request als
     ausgewichen und `activity_day` passt zu keinem Modell.
+12. Beendet `_free_pane` (`ctrl-c`) eine opencode-Instanz, die am belegten Port hängt (§2.2)? Falls
+    nicht, legt der Plan fest, wie der zweite Versuch in `opencode.start` den Pane frei bekommt — sonst
+    endet er als `agent_start_failed` statt `opencode_no_server`.
 
 ## 11. Doku
 
