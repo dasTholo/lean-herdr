@@ -39,7 +39,9 @@ laufen vor dem ersten Code-Task. opencode ≥ 2.0.6 (§2.6).
 **Betrifft:** neu `lean_herdr/opencode.py` und das Unterpaket `lean_herdr/providers/` (`__init__.py`,
 `store.py`, `pricing.py`, `rank.py`, `observe.py`, `hooks.py`, `cli.py`); geändert `dispatch.py`
 (auch `agent_args`), `workspace.py`, `handlers.py`, `herdr.py` (`free_pane` öffentlich, Taste
-`ctrl+c`), `llm.py`, `settings.py`, `cli.py`, `checkcmd.py`;
+`ctrl+c`), `export.py` (`opencode.db` ohne `immutable`, §5), `initcmd.py` (Aufwärmen, nur nach
+Mess-Task 17, §4.6), `llm.py`, `settings.py`, `cli.py`, `checkcmd.py`;
+`lean_herdr/plugin/herdr-plugin.toml` (`min_herdr_version` 0.9.1);
 `lean_herdr/templates/config.toml` samt eingecheckter Kopie und Lock; `README.md`, `INSTALL.md`; Tests
 (`tests/test_opencode.py`, `tests/providers/`).
 
@@ -114,7 +116,7 @@ bestehende Module ziehen nicht um (§12, §15).
 | `lean_herdr/providers/__init__.py` | leer | – |
 | `providers/store.py` | Pfad der Datenbank, Schema, Verbindungen, Lese- und Schreibfunktionen (§3, §7.1) | stdlib, `orderlog` |
 | `providers/pricing.py` | geltende Preise, Kosten eines Requests, Mischpreis; ohne Ein- und Ausgabe (§6.3 Schritt 5) | stdlib |
-| `providers/observe.py` | Lesen von `opencode.db`, `collect` samt Aufräumen der `.secret`- und `.session`-Dateien, `/activity`, `measures`, Warnungen (§7) | `store`, `pricing`, `openrouter`, `opencode` (nur `files_dir`) |
+| `providers/observe.py` | Lesen von `opencode.db`, `collect` samt Aufräumen der `.secret`- und `.session`-Dateien, `/activity`, `measures`, Warnungen (§7) | `store`, `pricing`, `openrouter`, `opencode` (nur `files_dir`), `export` (nur `OPENCODE_DB`) |
 | `providers/rank.py` | Abruf, Filter, Schwellen, Nachrechnung, Rangliste, `should_switch`, `refresh`, Schreiben von `<role>.json` (§6.3–§6.5) | `store`, `pricing`, `observe`, `openrouter`, `opencode`, `settings` |
 | `providers/hooks.py` | Fassade für `dispatch`, `workspace` und `checkcmd`: `launch`, `reuse`, `bind`, `refresh_llm`, `check` (§6.5); jede liefert den Rückmeldeschlüssel `providers` bzw. Warnungen und wirft nie | `rank`, `observe`, `store`, `opencode`, `join`, `bus` |
 | `providers/cli.py` | Verb `providers` (§6.6) | `hooks`, `rank`, `observe`, `store`, `settings` |
@@ -257,6 +259,8 @@ dieser Tabelle widersprechen, gilt diese.
 | `herdr pane send-keys P ctrl-c` | `invalid_key: unsupported key ctrl-c`; `ctrl+c` und `C-c` gehen. `herdr._free_pane` auf `main` sendet `ctrl-c` |
 | Oberfläche beenden | zweimal `ctrl+c` beendet sie; Herdr trägt den Agent danach aus `agent list` aus |
 | Pane schließen | beendet einen `serve` im Vordergrund des Panes |
+| `Model.Ref` | laut OpenAPI `{"id", "providerID", "variant"?}`; Sessions tragen `variant: "default"`; `opencode run --model` nimmt `provider/model#variant` |
+| `opencode service status`, `service stop` | `status` antwortet `stopped` oder mit der URL des laufenden Service; `stop` beendet ihn |
 
 Offen und in §10 gemessen: ob `serve` `OPENCODE_CONFIG` samt `options.provider` lädt und ob
 `POST /api/location/reload` die Datei neu liest, wie er auf einen belegten Port reagiert, ob ein
@@ -343,8 +347,11 @@ Je opencode-Pane ein eigener `opencode serve` als Hintergrundjob der Pane-Shell;
 sich als Client an und zeigt zuerst die Session, die lean-herdr über die API angelegt hat (D28, D29).
 Der Server erbt die Umgebung des Panes: `OPENCODE_CONFIG` (§3), Profil, Rolle und Agentenname aus
 `pane_split`, `PATH` aus TP2 und das Passwort. Werkzeuge und lean-ctx laufen im Server, nicht in der
-Oberfläche (§10, Mess-Task 15). Schließt der Pane, endet mit der Shell auch der Server. Danach lebt der
-Arbeiter wie in `2026-09-01-lean-herdr-design.md`: `/clear` zwischen zwei Aufträgen, kein Neustart.
+Oberfläche (§10, Mess-Task 15). Schließt der Pane, endet mit der Shell auch der Server — zsh schickt
+seinen Jobs beim Beenden ein SIGHUP. Überlebt ein Hintergrund-`serve` das Schließen doch (Mess-Task
+15), hängt `serve_line` ein `trap "kill $! 2>/dev/null" EXIT HUP` an, das den Server mit der Shell
+beendet. Danach lebt der Arbeiter wie in `2026-09-01-lean-herdr-design.md`: `/clear` zwischen zwei
+Aufträgen, kein Neustart.
 
 ### 4.1 Vorbereitung
 
@@ -462,6 +469,19 @@ Basic-Auth (`opencode:<passwort>`) mit `http://127.0.0.1:<port>`, Frist je Aufru
 | `messages()` | `GET /api/session/{session}/message` | `data` als Liste oder `None`; ohne `session` `None` |
 | `reload()` | `POST /api/location/reload` | `bool` (Antwort erst, wenn alle Orte neu gebaut sind, §2.6) |
 
+### 4.6 Aufwärmen in `workspace init`
+
+`initcmd._warm_opencode` bricht heute ein `opencode debug agent orchestrator` nach `WARM_TIMEOUT_S`
+ab, damit der erste Start nicht am Plugin-Bootstrap hängt (`2026-09-04-…-erststart-design.md`). Unter
+2.0 laufen `debug`-Befehle über den geteilten Hintergrund-Service und starten ihn (§2.6, `debug
+config`); den soll lean-herdr nicht benutzen (D28, §12), und ob er den Pane-Server wärmt, ist offen.
+Mess-Task 17 misst beides. Startet das Aufwärmen den Service, oder hängt der erste Start trotz
+`warmed: true`, wärmt `init` stattdessen über denselben Weg wie ein Pane: ein Kindprozess
+`opencode serve --hostname 127.0.0.1 --port <frei>` mit `cwd` = Wurzel und einem Zufallspasswort nur in
+seiner Umgebung (nie in `argv`), `verify`, dann `create_session(agent=orchestrator, directory=Wurzel)`
+mit der Frist `WARM_TIMEOUT_S` — der Abbruch ist wie in 1.x das Aufwärmen —, zuletzt den Kindprozess
+beenden (SIGTERM, nach 3 s SIGKILL). Wirft nie; `warmed` meldet, ob der Server antwortete.
+
 ## 5. Teil B: bestehende Stellen
 
 Nur `kind = "opencode"`; für `kind = "claude"` bleibt jede Stelle, wie sie ist. 2.0 lässt die
@@ -481,6 +501,9 @@ Auftrags und sucht dort den Fehler.
 scheitert, bevor eine Runde ihn als laufend sieht — etwa ein Modell, das kein Anbieter bedient.
 `WAKE_PROMPT` und `find_error` bleiben unverändert; ob `find_error` den Fehler in der Form von 2.0
 findet, misst §10 (Mess-Task 14). Für claude liest `last_error` die Session wie heute aus dem Listing.
+`export.opencode_messages` öffnet `opencode.db` mit `mode=ro` ohne `immutable=1`: mit `immutable`
+liest SQLite die WAL-Datei nicht und sieht die jüngsten Nachrichten nicht (auf einer WAL-Datenbank
+nachgestellt, 2026-09-18) — genau die des abgestürzten Auftrags, nach dessen Fehler gesucht wird.
 
 Die Blockade-Prüfung der Härtung bleibt, wo sie ist: vor `/clear` im Zweig „vorhandener Agent“ und in
 jeder Runde von `await_task` vor der Klingel. `capture_session` liest nur und läuft nach dieser
@@ -1010,8 +1033,9 @@ Tests für `providers/` liegen in `tests/providers/test_<modul>.py` (mit `__init
     neu: BLOCKED, und der Nachtrag aus §6.5 (neuer Server) wird geplant.
 17. Hängt der erste Bootstrap eines Projekts mit Projekt-Plugin (frisches Wegwerf-Repo nach
     `lean-herdr workspace init`) unter 2.0 noch, und wo — Server-Start, `POST /api/session` oder
-    Oberfläche? Wärmt ein abgebrochener erster Versuch wie in 1.x, sodass der zweite trägt? Und was
-    bedeutet „2 plugins failed“ in der Fußzeile der Oberfläche (§2.6)?
+    Oberfläche? Wärmt ein abgebrochener erster Versuch wie in 1.x, sodass der zweite trägt? Startet
+    das Aufwärmen von `workspace init` den geteilten Service, und hängt der erste Start trotz
+    `warmed: true` (§4.6)? Und was bedeutet „2 plugins failed“ in der Fußzeile der Oberfläche (§2.6)?
 
 ## 11. Doku
 
