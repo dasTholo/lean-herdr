@@ -12,7 +12,7 @@ Herdr installs no toolchains — these things must be present:
 | What | What for | Installation |
 |---|---|---|
 | `lean-herdr` (this project) | one binary, seven verbs: dispatch, llm, models, plan, plugin, report, workspace | `uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@main"` — a snapshot of `main`, see [Updating](#updating) |
-| `herdr` >= 0.8.0 (measured on 0.8.2 in this tree) | panes, agents, workspaces | see the Herdr project |
+| `herdr` >= 0.9.1 (measured on 0.9.1 in this tree) | panes, agents, workspaces; 0.9.1 takes the key `ctrl+c` | see the Herdr project |
 | `lean-ctx` >= 3.10.1 | agent bus, project memory, tool profiles | `cargo install lean-ctx` |
 | `lean-md` >= 0.2.4 | a plan's structure (`lean-herdr plan`), the briefs, the skills behind the lean-ctx gateway | by hand: the release asset under `~/.local/share/lean-ctx/addons/bin/lean-md/<version>/`, then `command` and `binary_sha256` of the `lean-md` gateway entry in `~/.config/lean-ctx/config.toml`, and a lean-ctx restart; `lean-md outline - --json` must answer |
 | `ty` | Python workers: `.lean-ctx/lean-herdr/bin/pylsp` starts `ty server` for lean-ctx's code navigation | `uv tool install ty` |
@@ -20,7 +20,7 @@ Herdr installs no toolchains — these things must be present:
 | `python3` | runs the Claude-Code hooks of the policy adapter | your distribution |
 | `worktrunk` (`wt`) >= 0.75.0 | one worktree per branch, merge, cleanup | `cargo install worktrunk` |
 | Herdr plugin `devashish2203/herdr-worktrunk` | binds worktrees to workspaces; needs `fzf` and `jq` | `herdr plugin install devashish2203/herdr-worktrunk` |
-| `opencode` >= 1.18.25 | orchestrator and reviewer | see the opencode project |
+| `opencode` >= 2.0.6 | orchestrator and reviewer; every pane runs its own `opencode serve` (measured on 2.0.6) | see the opencode project |
 | Claude Code >= 2.1.252 | builder | see the Claude Code project |
 
 ## Approvals
@@ -111,6 +111,21 @@ The lean-herdr plugin ships inside the package. Link the installed copy --
 Then check — Herdr does not reject unknown plugin events, it only warns:
 
     herdr plugin list        # expectation: no line with `warning:`
+
+## Files outside the repository
+
+lean-herdr keeps its state under lean-ctx's data directory -- `$LEAN_CTX_DATA_DIR`, else
+`~/.local/share/lean-ctx` on an XDG install:
+
+| Path | What | Mode |
+|---|---|---|
+| `lean-herdr/<repo>/orders/` | the order log of each repository | |
+| `lean-herdr/opencode/<agent>.secret` | the server password of one opencode pane | directory 0700, file 0600 |
+| `lean-herdr/opencode/<agent>.session` | the session id of that pane's running or last order | file 0600 |
+
+A pane whose password file is gone keeps working, only without its server: `/clear` and the
+bell are typed as always, and after a timeout the order's error is read out of opencode's own
+`opencode.db`.
 
 ## Updating
 

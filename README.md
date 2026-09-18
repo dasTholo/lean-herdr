@@ -89,6 +89,32 @@ orchestrator is denied `herdr agent` and `herdr pane`.
 starts, `up` answers `{"ok": false, "error": "agent_blocked", "dialog": "<screen text>", "workspace": …, "pane": …}`
 instead of reading it as a hang.
 
+### A server in each opencode pane
+
+opencode 2.0's TUI is a client only: it takes neither `--model` nor `--agent`, and without
+`--server` it attaches to one background service shared by the whole user. So every opencode
+pane lean-herdr starts -- a worker through `dispatch`, the orchestrator through `workspace up`
+or the keystroke -- runs a server of its own: `opencode serve --hostname 127.0.0.1 --port <n>`
+as a background job of the pane's shell, with a random password per pane in
+`<lean-ctx data dir>/lean-herdr/opencode/<agent>.secret` (the file 0600, the directory 0700)
+and a free port per server. The password reaches the shell through one typed line,
+`export OPENCODE_SERVER_PASSWORD="$(cat …)"`, never through `argv`, an environment variable of
+the workspace or the scrollback.
+
+lean-herdr then asks the server (`GET /api/info`), creates the first session over the API with
+the role's agent, its `model` and the pane's directory, writes the session id to
+`<agent>.session`, and only then starts the TUI on it:
+`opencode --server http://127.0.0.1:<n> --session <id>`. A server that stays silent, or makes no
+session, gets one more try on a new port; a second failure answers
+`{"ok": false, "error": "opencode_no_server"}` or `"opencode_no_session"`. The keystroke tries
+once and shows the error as a notification.
+
+After that the worker lives on as before: `/clear` between two orders, the bell of
+`dispatch --await` and the plugin's digest injection are typed into the pane. While an order
+runs, `dispatch --await` reads its session id from the pane's server (`/api/session/active`)
+into `<agent>.session`; after the timeout it looks for the order's error there, else in
+opencode's own `opencode.db`. A worker waiting in a dialog gets none of it.
+
 ## The work-order path
 
 Orders live in an append-only, hash-chained event log under
@@ -418,9 +444,11 @@ carrying it fails with `config_error:` until the line is renamed.
 `dispatch` refuses to build. A worker quietly running on its runtime's
 default model costs real money and nobody sees it. The orchestrator is the
 one exception, and only where it is started: an empty `model` means no
-`--model` at all for `lean-herdr workspace up` and for the keystroke, which
-is what the keystroke has always done. `dispatch orchestrator` is not a
-start and has no such exception — it needs `--model` or a set `model`.
+model at all for `lean-herdr workspace up` and for the keystroke -- no
+`--model` for claude, no `model` in opencode's first session, which then
+takes the server's default. That is what the keystroke has always done.
+`dispatch orchestrator` is not a start and has no such exception — it
+needs `--model` or a set `model`.
 
 Which role does which kind of work is set in `[routing]`. Without the table
 the four built-in works apply -- `implement` goes to `builder`, `review` to
