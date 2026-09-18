@@ -71,27 +71,34 @@ def test_read_jsonl_is_empty_when_the_file_is_missing(tmp_path):
 
 
 def _opencode_db(tmp_path, session_id, messages):
-    """Minimal reconstruction of the real store: message(session_id, data, time_created)."""
+    """opencode 2.0's store, minimal: session_message(session_id, type, seq, data).
+
+    `type` is a column of its own; `data` holds the rest of the entry.
+    """
     path = tmp_path / "opencode.db"
     con = sqlite3.connect(path)
-    con.execute("CREATE TABLE message (session_id TEXT, data TEXT, time_created INTEGER)")
-    for i, message in enumerate(messages):
+    con.execute("CREATE TABLE session_message (session_id TEXT, type TEXT, seq INTEGER, data TEXT)")
+    for seq, message in enumerate(messages):
+        data = {key: value for key, value in message.items() if key != "type"}
         con.execute(
-            "INSERT INTO message VALUES (?, ?, ?)",
-            (session_id, json.dumps(message), i),
+            "INSERT INTO session_message VALUES (?, ?, ?, ?)",
+            (session_id, message["type"], seq, json.dumps(data)),
         )
     con.commit()
     con.close()
     return path
 
 
-def test_opencode_messages_reads_only_its_own_session(tmp_path):
-    path = _opencode_db(tmp_path, "s1", [{"role": "user"}, {"role": "assistant"}])
+def test_opencode_messages_reads_only_its_own_session_in_order(tmp_path):
+    entries = [{"type": "user", "text": "go"}, {"type": "assistant", "finish": "stop"}]
+    path = _opencode_db(tmp_path, "s1", entries)
     con = sqlite3.connect(path)
-    con.execute("INSERT INTO message VALUES ('s2', '{\"role\": \"foreign\"}', 9)")
+    insert = "INSERT INTO session_message VALUES (?, ?, ?, ?)"
+    con.execute(insert, ("s2", "user", 0, json.dumps({"text": "foreign"})))
+    con.execute(insert, ("s1", "synthetic", -1, json.dumps({"text": "first"})))
     con.commit()
     con.close()
-    assert opencode_messages("s1", path) == [{"role": "user"}, {"role": "assistant"}]
+    assert opencode_messages("s1", path) == [{"type": "synthetic", "text": "first"}, *entries]
 
 
 def test_opencode_messages_is_empty_without_a_database(tmp_path):
@@ -99,9 +106,14 @@ def test_opencode_messages_is_empty_without_a_database(tmp_path):
 
 
 def test_session_error_finds_the_error_in_the_opencode_store(tmp_path):
-    path = _opencode_db(tmp_path, "s1", [FAILED_EXPORT["messages"][1]])
+    failed = {
+        "type": "assistant",
+        "finish": "error",
+        "error": {"type": "provider.invalid-request", "message": "No allowed providers."},
+    }
+    path = _opencode_db(tmp_path, "s1", [{"type": "user", "text": "go"}, failed])
     error = session_error("opencode", "s1", tmp_path, db_path=path)
-    assert error == "APIError: User not found. (401)"
+    assert error == "provider.invalid-request: No allowed providers."
 
 
 def test_session_error_is_none_without_a_session_id(tmp_path):
@@ -111,3 +123,26 @@ def test_session_error_is_none_without_a_session_id(tmp_path):
 
 def test_session_error_knows_only_the_two_stores(tmp_path):
     assert session_error("codex", "s1", tmp_path) is None
+
+
+def test_the_opencode_store_is_read_with_what_still_sits_in_the_wal(tmp_path):
+    """A session that failed a moment ago lives in the WAL until opencode checkpoints.
+
+    `immutable=1` reads the main file only and misses it (reproduced on a WAL database,
+    2026-09-18).
+    """
+    path = tmp_path / "opencode.db"
+    writer = sqlite3.connect(path)
+    writer.execute("PRAGMA journal_mode=WAL")
+    writer.execute("PRAGMA wal_autocheckpoint=0")
+    writer.execute(
+        "CREATE TABLE session_message (session_id TEXT, type TEXT, seq INTEGER, data TEXT)"
+    )
+    failed = json.dumps({"error": {"type": "provider.invalid-request", "message": "gone"}})
+    writer.execute("INSERT INTO session_message VALUES ('s1', 'assistant', 1, ?)", (failed,))
+    writer.commit()
+    try:
+        error = session_error("opencode", "s1", tmp_path, db_path=path)
+        assert error == "provider.invalid-request: gone"
+    finally:
+        writer.close()

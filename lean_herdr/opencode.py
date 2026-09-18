@@ -24,11 +24,13 @@ import base64
 import contextlib
 import functools
 import http.client
+import itertools
 import json
 import os
 import secrets
 import shlex
 import socket
+import sqlite3
 import tempfile
 import time
 import urllib.parse
@@ -38,6 +40,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from lean_herdr.export import OPENCODE_DB, find_error, session_error, session_id_from_agent_list
+from lean_herdr.herdr import Herdr
 from lean_herdr.orderlog import lean_ctx_data_dir
 
 CONFIG_ENV = "OPENCODE_CONFIG"
@@ -354,3 +358,176 @@ def verify(
             return False
         sleep(VERIFY_INTERVAL_S)
     return True
+
+
+def _read(path: Callable[[], Path]) -> str | None:
+    """The stripped text behind `path()`, or None.
+
+    `path` is resolved inside the guard: without a HOME, `lean_ctx_data_dir()`
+    raises RuntimeError -- a file that cannot be found, not a reason to raise
+    out of a fallback path.
+    """
+    try:
+        return path().read_text(encoding="utf-8").strip() or None
+    except OSError, ValueError, RuntimeError:
+        return None
+
+
+def _remember(agent: str, session: str) -> bool:
+    """`session` into `<agent>.session`, whole and 0600. False when the file refuses."""
+    try:
+        ensure_files_dir()
+        _write_private(session_path(agent), session)
+    except OSError, RuntimeError:
+        return False
+    return True
+
+
+def _foreground(info: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """`.result.process_info.foreground_processes` of `herdr pane process-info`, or []."""
+    node: Any = info
+    for key in ("result", "process_info", "foreground_processes"):
+        node = node.get(key) if isinstance(node, dict) else None
+    return [p for p in node if isinstance(p, dict)] if isinstance(node, list) else []
+
+
+def _local_port(url: Any) -> int | None:
+    """The port of `http://127.0.0.1:<port>`; None for any other URL."""
+    if not isinstance(url, str):
+        return None
+    parts = urllib.parse.urlsplit(url)
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    return port if parts.scheme == "http" and parts.hostname == HOST and port else None
+
+
+def _port_in(argv: Any) -> int | None:
+    """The port of `--server http://127.0.0.1:<port>` (or `--server=...`) in one argv.
+
+    Our host and plain http only: a TUI attached anywhere else -- the shared
+    background service included -- is no server of this pane.
+    """
+    if not isinstance(argv, list):
+        return None
+    urls = [after for flag, after in itertools.pairwise(argv) if flag == "--server"]
+    urls += [a.partition("=")[2] for a in argv if isinstance(a, str) and a.startswith("--server=")]
+    return next((port for port in map(_local_port, urls) if port), None)
+
+
+def server_for(herdr: Herdr, agent: str, entry: Mapping[str, Any] | None = None) -> Server | None:
+    """The server of `agent`'s pane, or None.
+
+    The pane out of `entry` -- the `agent list` entry the caller already holds
+    -- or out of one `agent list` of our own; the port out of the TUI's
+    `--server` in that pane's foreground argv; the password out of
+    `<agent>.secret`; the session out of `<agent>.session`, if there is one.
+    Never out of `--session` in the argv: that names the first session only,
+    and after a typed `/clear` it is stale. A server that is not ours answers
+    401, and every method then says False or None.
+    """
+    if entry is None:
+        entry = next((a for a in herdr.agent_list() if a.get("name") == agent), None)
+    pane = str((entry or {}).get("pane_id") or "")
+    if not pane:
+        return None
+    ports = [_port_in(p.get("argv")) for p in _foreground(herdr.pane_process_info(pane))]
+    port = next((p for p in ports if p), None)
+    secret = _read(lambda: secret_path(agent)) if port else None
+    if port is None or secret is None:
+        return None
+    return Server(port, secret, session=_read(lambda: session_path(agent)))
+
+
+def capture_session(herdr: Herdr, name: str, entry: Mapping[str, Any] | None = None) -> str | None:
+    """The one session running in `name`'s server, written to `<name>.session` -- or None.
+
+    The server belongs to this pane alone and `active` names only its own
+    sessions, so a single running one is the order's. None, two, or no server
+    at all capture nothing, and the file stays as it was.
+    """
+    server = server_for(herdr, name, entry)
+    running = server.active() if server is not None else None
+    if not running or len(running) != 1:
+        return None
+    return running[0] if _remember(name, running[0]) else None
+
+
+def find_session(
+    role: str, directory: str | Path, since: float, *, db_path: Path | None = None
+) -> str | None:
+    """The newest session in `opencode.db` of agent `role` in `directory` since `since`.
+
+    opencode 2.0 writes its sessions to `session_v2`; `session` holds only what
+    1.x left. `since` is in epoch seconds, `time_created` in milliseconds. Read-only,
+    without `immutable`: the session looked for was written a moment ago, and
+    may still sit in the WAL. None for a store that is missing, locked or of
+    another shape. A fallback for `last_error` only -- an order that failed
+    before any round saw it run -- never a binding.
+    """
+    path = Path(db_path) if db_path is not None else OPENCODE_DB
+    try:
+        con = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True, timeout=2.0)
+    except sqlite3.Error:
+        return None
+    try:
+        row = con.execute(
+            "SELECT id FROM session_v2 WHERE agent = ? AND directory = ? AND time_created >= ?"
+            " ORDER BY time_created DESC LIMIT 1",
+            (role, str(directory), since * 1000),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        con.close()
+    return str(row[0]) if row and row[0] else None
+
+
+def clear(herdr: Herdr, kind: str, name: str) -> None:
+    """Reset between two orders: `/clear` typed, without `--wait` (H4).
+
+    opencode 2.0 cannot be steered from outside the TUI, and after `/clear` no
+    session exists until the next prompt -- so the key stays the way. For
+    opencode the session file goes first: the last order's session has had its
+    turn, and a file left lying would lead `last_error` into the wrong order.
+    `capture_session` finds the next one.
+    """
+    if kind == "opencode":
+        with contextlib.suppress(OSError, RuntimeError):
+            session_path(name).unlink(missing_ok=True)
+    herdr.agent_prompt(name, "/clear", wait=False)
+
+
+def last_error(
+    herdr: Herdr,
+    kind: str,
+    name: str,
+    listing: list[dict[str, Any]],
+    root: Path,
+    *,
+    role: str,
+    rang_at: float,
+) -> str | None:
+    """The error of the agent's order: from its server, else from the session store.
+
+    claude as before: the session out of `listing`, the caller's `agent list`.
+    opencode: the session out of `<name>.session`, else the newest of `role`
+    in the worker's directory `root` since the bell rang at `rang_at` -- an
+    order that failed before any round saw it run. Its messages come from the
+    pane's server; without one that answers -- a crashed worker has none left,
+    and that is exactly when this is asked -- from `opencode.db`.
+    """
+    if kind != "opencode":
+        return session_error(kind, session_id_from_agent_list(listing, name), root)
+    session = _read(lambda: session_path(name)) or find_session(role, root, rang_at)
+    if session is None:
+        return None
+    entry = next((a for a in listing if a.get("name") == name), None)
+    server = server_for(herdr, name, entry)
+    history = None
+    if server is not None:
+        history = Server(server.port, server.secret, session=session).messages()
+    if history is not None:
+        return find_error(history)
+    return session_error("opencode", session, root)

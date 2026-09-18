@@ -105,21 +105,27 @@ def read_jsonl(path: str | Path) -> list[dict[str, Any]]:
 
 
 def opencode_messages(session_id: str, db_path: str | Path | None = None) -> list[dict[str, Any]]:
-    """message.data of this session from opencode's SQLite store.
+    """The entries of this session from opencode's SQLite store, oldest first.
 
-    Read-only and `immutable=1`: opencode writes to the same file while
-    we read — without these flags you'd risk `database is locked`.
+    opencode 2.0 keeps them in `session_message`: `type` in a column of its
+    own, the rest of the entry in `data`. Put back together they have the
+    shape of the server's `GET /api/session/{S}/message` entries. 1.x's
+    `message` table is no longer written.
+
+    Read-only, without `immutable`: opencode keeps its newest writes in the
+    WAL, and `immutable=1` would hide exactly the session that just failed
+    (reproduced 2026-09-18). In WAL mode a reader never blocks the writer.
     """
     path = Path(db_path) if db_path is not None else OPENCODE_DB
     if not path.is_file():
         return []
     try:
-        con = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True, timeout=2.0)
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
     except sqlite3.Error:
         return []
     try:
         rows = con.execute(
-            "SELECT data FROM message WHERE session_id = ? ORDER BY time_created",
+            "SELECT type, data FROM session_message WHERE session_id = ? ORDER BY seq",
             (session_id,),
         ).fetchall()
     except sqlite3.Error:
@@ -127,13 +133,13 @@ def opencode_messages(session_id: str, db_path: str | Path | None = None) -> lis
     finally:
         con.close()
     messages: list[dict[str, Any]] = []
-    for (raw,) in rows:
+    for kind, raw in rows:
         try:
             data = json.loads(raw)
         except json.JSONDecodeError, TypeError:
             continue
         if isinstance(data, dict):
-            messages.append(data)
+            messages.append({"type": kind, **data})
     return messages
 
 

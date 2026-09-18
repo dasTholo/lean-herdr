@@ -4,14 +4,18 @@ import inspect
 import json
 import shlex
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from lean_herdr import opencode
+from lean_herdr.herdr import Herdr
 from lean_herdr.opencode import (
     CONFIG_ENV,
     NO_SERVER,
@@ -20,18 +24,32 @@ from lean_herdr.opencode import (
     VERIFY_INTERVAL_S,
     Launch,
     Server,
+    capture_session,
+    clear,
     config_path,
     ensure_files_dir,
     files_dir,
+    find_session,
     free_port,
+    last_error,
     model_ref,
     prepare,
     secret_path,
     serve_line,
+    server_for,
     session_path,
     verify,
 )
-from tests.doubles import STUB_SESSION, Clock, StubServer, serve
+from tests.doubles import (
+    STUB_SESSION,
+    Clock,
+    FakeProc,
+    StubServer,
+    process_info,
+    serve,
+    tui_argv,
+    which_stub,
+)
 
 SECRET = "s3cret-for-tests"
 GLM = {"providerID": "openrouter", "id": "z-ai/glm-5.3"}
@@ -326,6 +344,317 @@ def test_verify_asks_once_even_without_budget(stub, answer, expected):
 def test_verify_against_a_server_with_another_password_is_false(stub):
     clock = Clock()
     assert verify(stub.port, "not ours", 0.5, sleep=clock.sleep, now=clock.now) is False
+
+
+# -- finding the server ------------------------------------------------------------
+
+ROOT = Path("/repo")
+ENTRY = {"name": "builder", "pane_id": "w1:p6", "agent_status": "idle"}
+FAILED = [
+    {"type": "user", "text": "go"},
+    {
+        "type": "assistant",
+        "error": {
+            "name": "APIError",
+            "data": {"message": "No allowed providers", "statusCode": 404},
+        },
+    },
+]
+
+
+@pytest.fixture
+def herdr_proc(monkeypatch) -> tuple[Herdr, FakeProc]:
+    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    proc = FakeProc()
+    return Herdr(runner=proc), proc
+
+
+def write_file(path: Path, text: str) -> None:
+    ensure_files_dir()
+    path.write_text(text, encoding="utf-8")
+
+
+def attach(proc: FakeProc, port: int, *, name: str = "builder") -> None:
+    """`name`'s pane runs a TUI attached to the server on `port`; its password file holds SECRET."""
+    proc.replies = {
+        ("agent", "list"): {"result": {"agents": [{**ENTRY, "name": name}]}},
+        ("pane", "process-info"): process_info(["zsh"], tui_argv(port, "ses_first")),
+    }
+    write_file(secret_path(name), SECRET)
+
+
+def test_server_for_reads_port_password_and_session(herdr_proc):
+    h, proc = herdr_proc
+    attach(proc, 4100)
+    write_file(session_path("builder"), "ses_now\n")
+    server = server_for(h, "builder")
+    assert server is not None
+    assert (server.port, server.secret, server.session) == (4100, SECRET, "ses_now")
+    assert proc.called_with("pane", "process-info", "--pane", "w1:p6")
+
+
+def test_the_session_in_argv_is_never_read(herdr_proc):
+    """`--session` names the FIRST session only: after a typed `/clear` it is stale."""
+    h, proc = herdr_proc
+    attach(proc, 4100)
+    server = server_for(h, "builder")
+    assert server is not None and server.session is None
+
+
+def test_an_entry_in_hand_costs_no_agent_list(herdr_proc):
+    h, proc = herdr_proc
+    attach(proc, 4100)
+    assert server_for(h, "builder", ENTRY) is not None
+    assert not proc.called_with("agent", "list"), proc.flat()
+
+
+def test_the_server_may_be_written_with_an_equals_sign(herdr_proc):
+    h, proc = herdr_proc
+    attach(proc, 4100)
+    proc.replies[("pane", "process-info")] = process_info(
+        ["opencode", "--server=http://127.0.0.1:4100"]
+    )
+    server = server_for(h, "builder", ENTRY)
+    assert server is not None and server.port == 4100
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["claude", "--model", "sonnet"],
+        ["opencode"],
+        ["opencode", "--server"],
+        ["opencode", "--server", "http://10.0.0.7:4100"],
+        ["opencode", "--server", "https://127.0.0.1:4100"],
+        ["opencode", "--server", "http://127.0.0.1"],
+        ["opencode", "--server", "http://127.0.0.1:0"],
+        ["opencode", "--server", "http://127.0.0.1:99999"],
+    ],
+    ids=[
+        "claude",
+        "shared service",
+        "no value",
+        "foreign host",
+        "https",
+        "no port",
+        "port zero",
+        "port out of range",
+    ],
+)
+def test_a_pane_without_a_server_of_ours_has_none(herdr_proc, argv):
+    h, proc = herdr_proc
+    attach(proc, 4100)
+    proc.replies[("pane", "process-info")] = process_info(argv)
+    assert server_for(h, "builder", ENTRY) is None
+
+
+def test_a_missing_password_file_is_no_server(herdr_proc):
+    h, proc = herdr_proc
+    attach(proc, 4100)
+    secret_path("builder").unlink()
+    assert server_for(h, "builder", ENTRY) is None
+
+
+def test_an_agent_herdr_does_not_list_has_no_server(herdr_proc):
+    h, proc = herdr_proc
+    attach(proc, 4100)
+    proc.replies[("agent", "list")] = {"result": {"agents": []}}
+    assert server_for(h, "builder") is None
+    assert not proc.called_with("pane", "process-info")
+
+
+def test_a_server_without_our_password_answers_401(herdr_proc, stub):
+    h, proc = herdr_proc
+    attach(proc, stub.port)
+    write_file(secret_path("builder"), "a password that is not the server's")
+    server = server_for(h, "builder", ENTRY)
+    assert server is not None
+    assert server.health() is False
+    assert server.active() is None
+
+
+# -- capturing an order's session ----------------------------------------------------
+
+
+def test_one_running_session_is_captured_into_the_session_file(herdr_proc, stub):
+    h, proc = herdr_proc
+    attach(proc, stub.port)
+    stub.routes[("GET", "/api/session/active")] = (200, {"data": {"ses_order": {}}})
+    assert capture_session(h, "builder") == "ses_order"
+    assert session_path("builder").read_text(encoding="utf-8") == "ses_order"
+    assert session_path("builder").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize(
+    "body", [{"data": {}}, {"data": {"ses_a": {}, "ses_b": {}}}], ids=["none", "two"]
+)
+def test_no_single_running_session_captures_nothing(herdr_proc, stub, body):
+    h, proc = herdr_proc
+    attach(proc, stub.port)
+    write_file(session_path("builder"), "ses_before")
+    stub.routes[("GET", "/api/session/active")] = (200, body)
+    assert capture_session(h, "builder", ENTRY) is None
+    assert session_path("builder").read_text(encoding="utf-8") == "ses_before"
+
+
+def test_without_a_server_nothing_is_captured(herdr_proc):
+    h, proc = herdr_proc
+    attach(proc, 4100)
+    proc.replies[("pane", "process-info")] = process_info(["claude"])
+    assert capture_session(h, "builder", ENTRY) is None
+    assert not session_path("builder").exists()
+
+
+# -- finding a session in opencode.db --------------------------------------------------
+
+
+def opencode_db(
+    path: Path, *sessions: tuple[str, str, str, int], table: str = "session_v2"
+) -> Path:
+    """An `opencode.db` with the columns `find_session` reads; `time_created` in ms.
+
+    opencode 2.0 writes `session_v2`; `session` is where 1.x left its sessions.
+    """
+    con = sqlite3.connect(path)
+    with con:
+        con.execute(
+            f"CREATE TABLE {table} (id TEXT PRIMARY KEY, agent TEXT, directory TEXT,"
+            " time_created INTEGER)"
+        )
+        con.executemany(f"INSERT INTO {table} VALUES (?, ?, ?, ?)", sessions)
+    con.close()
+    return path
+
+
+def test_find_session_takes_the_newest_of_role_and_directory_since_the_bell(tmp_path):
+    db = opencode_db(
+        tmp_path / "opencode.db",
+        ("ses_before", "builder", "/repo", 1_000_000),
+        ("ses_a", "builder", "/repo", 2_000_000),
+        ("ses_b", "builder", "/repo", 2_500_000),
+        ("ses_reviewer", "reviewer", "/repo", 3_000_000),
+        ("ses_worktree", "builder", "/repo.feat", 3_000_000),
+    )
+    assert find_session("builder", ROOT, 1_500.0, db_path=db) == "ses_b"
+    assert find_session("builder", ROOT, 2_500.0, db_path=db) == "ses_b", "seconds against ms"
+    assert find_session("builder", ROOT, 2_500.5, db_path=db) is None
+    assert find_session("builder", Path("/repo.feat"), 0.0, db_path=db) == "ses_worktree"
+
+
+@pytest.mark.parametrize("shape", ["missing", "other columns", "only 1.x", "no database"])
+def test_find_session_without_a_readable_store_is_none(tmp_path, shape):
+    db = tmp_path / "opencode.db"
+    if shape == "other columns":
+        con = sqlite3.connect(db)
+        con.execute("CREATE TABLE session_v2 (id TEXT)")
+        con.close()
+    elif shape == "only 1.x":
+        opencode_db(db, ("ses_old", "builder", "/repo", 2_000_000), table="session")
+    elif shape == "no database":
+        db.write_text("not sqlite", encoding="utf-8")
+    assert find_session("builder", ROOT, 0.0, db_path=db) is None
+
+
+# -- the one-liners -----------------------------------------------------------------------
+
+
+def test_clear_drops_the_session_file_then_types_clear(herdr_proc):
+    h, proc = herdr_proc
+    write_file(session_path("builder"), "ses_last_order")
+    clear(h, "opencode", "builder")
+    assert not session_path("builder").exists()
+    typed = next(c for c in proc.calls if c[1:3] == ["agent", "prompt"])
+    assert typed[3:5] == ["builder", "/clear"]
+    assert "--wait" not in typed, "/clear without --wait (H4)"
+
+
+def test_clear_without_a_session_file_still_types(herdr_proc):
+    h, proc = herdr_proc
+    clear(h, "opencode", "builder")
+    assert proc.called_with("agent", "prompt", "builder", "/clear")
+
+
+def test_a_claude_pane_is_only_typed_clear(herdr_proc):
+    h, proc = herdr_proc
+    write_file(session_path("builder"), "not claude's")
+    clear(h, "claude", "builder")
+    assert session_path("builder").exists()
+    assert proc.called_with("agent", "prompt", "builder", "/clear")
+
+
+@pytest.fixture
+def no_store(monkeypatch) -> list[tuple[Any, ...]]:
+    """Neither `opencode.db` nor claude's store is read unless a test lets it."""
+    asked: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(opencode, "find_session", lambda *a, **k: asked.append(a))
+    monkeypatch.setattr(opencode, "session_error", lambda *a: pytest.fail(f"read the store: {a}"))
+    return asked
+
+
+def test_last_error_reads_the_session_file_over_the_server(herdr_proc, stub, no_store):
+    h, proc = herdr_proc
+    attach(proc, stub.port)
+    write_file(session_path("builder"), "ses_1")
+    stub.routes[("GET", "/api/session/ses_1/message")] = (200, {"data": FAILED})
+    error = last_error(h, "opencode", "builder", [ENTRY], ROOT, role="builder", rang_at=1.0)
+    assert error == "APIError: No allowed providers (404)"
+    assert not proc.called_with("agent", "list"), "the listing in hand, no agent list of its own"
+    assert no_store == []
+
+
+def test_without_a_session_file_the_store_names_the_session_since_the_bell(
+    herdr_proc, stub, monkeypatch
+):
+    h, proc = herdr_proc
+    attach(proc, stub.port)
+    asked: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(opencode, "find_session", lambda *a: (asked.append(a), "ses_2")[1])
+    stub.routes[("GET", "/api/session/ses_2/message")] = (200, {"data": FAILED})
+    error = last_error(h, "opencode", "builder", [ENTRY], ROOT, role="builder", rang_at=1234.5)
+    assert error == "APIError: No allowed providers (404)"
+    assert asked == [("builder", ROOT, 1234.5)]
+
+
+def test_a_clean_session_on_the_server_is_no_error(herdr_proc, stub, no_store):
+    h, proc = herdr_proc
+    attach(proc, stub.port)
+    write_file(session_path("builder"), "ses_1")
+    clean = {"data": [{"type": "assistant", "finish": "stop"}]}
+    stub.routes[("GET", "/api/session/ses_1/message")] = (200, clean)
+    assert last_error(h, "opencode", "builder", [ENTRY], ROOT, role="builder", rang_at=1.0) is None
+
+
+@pytest.mark.parametrize("server", ["none", "silent"])
+def test_without_an_answering_server_the_error_comes_from_opencode_db(
+    herdr_proc, stub, monkeypatch, server
+):
+    h, proc = herdr_proc
+    attach(proc, stub.port)
+    if server == "none":
+        proc.replies[("pane", "process-info")] = process_info(["opencode"])
+    write_file(session_path("builder"), "ses_1")
+    seen: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(opencode, "session_error", lambda *a: (seen.append(a), "gone")[1])
+    stub.routes[("GET", "/api/session/ses_1/message")] = (500, None)
+    assert last_error(h, "opencode", "builder", [ENTRY], ROOT, role="b", rang_at=1.0) == "gone"
+    assert seen == [("opencode", "ses_1", ROOT)]
+
+
+def test_without_any_session_there_is_nothing_to_look_up(herdr_proc, no_store):
+    h, proc = herdr_proc
+    assert last_error(h, "opencode", "builder", [ENTRY], ROOT, role="builder", rang_at=9.0) is None
+    assert no_store == [("builder", ROOT, 9.0)]
+    assert not proc.called_with("pane", "process-info")
+
+
+def test_a_claude_session_is_read_from_the_listing_without_asking(herdr_proc, monkeypatch):
+    h, proc = herdr_proc
+    monkeypatch.setattr(opencode, "find_session", lambda *a: pytest.fail("claude has no server"))
+    monkeypatch.setattr(opencode, "session_error", lambda kind, sid, root: f"{kind}:{sid}:{root}")
+    listing = [{**ENTRY, "agent_session": {"value": "ses_c"}}]
+    error = last_error(h, "claude", "builder", listing, ROOT, role="builder", rang_at=1.0)
+    assert error == "claude:ses_c:/repo"
+    assert not proc.called_with("pane", "process-info")
 
 
 # -- imports ---------------------------------------------------------------------
