@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from lean_herdr import dispatch as dispatch_module
+from lean_herdr import opencode as opencode_module
 from lean_herdr.dispatch import (
     AGENT_ENV,
     AGENT_READY_TIMEOUT_S,
@@ -17,6 +18,15 @@ from lean_herdr.dispatch import (
     profile_for,
 )
 from lean_herdr.herdr import FIRST_START_TIMEOUT_MS, Herdr, timeout_ms_for
+from lean_herdr.opencode import (
+    CONFIG_ENV,
+    KILL_JOB_LINE,
+    PASSWORD_ENV,
+    config_path,
+    secret_path,
+    serve_line,
+    session_path,
+)
 from lean_herdr.report import resolve_agent
 from lean_herdr.settings import (
     OVERLAY_PATH,
@@ -27,7 +37,14 @@ from lean_herdr.settings import (
     role_prompt_path,
     settings_for,
 )
-from tests.doubles import Completed, FakeProc, agent_started, which_stub, write_role_fixture
+from tests.doubles import (
+    STUB_SESSION,
+    Completed,
+    FakeProc,
+    agent_started,
+    which_stub,
+    write_role_fixture,
+)
 
 ROOT = Path("/repo")
 AGENT_ID = "mcp-2018183-70c877bf"
@@ -142,10 +159,9 @@ def test_the_role_prompt_travels_as_a_file_never_as_text():
     assert not any("\n" in a for a in args), "Herdr rejects multi-line arguments (H2)"
 
 
-def test_opencode_is_told_the_role_not_the_prompt_files_stem():
-    """An `--role-file` override changes the prompt, never the agent opencode resolves."""
-    args = agent_args("opencode", "m", Path("/elsewhere/strict.md"), "reviewer", root=ROOT)
-    assert args == ["--model", "m", "--agent", "reviewer"]
+def test_opencode_takes_neither_model_nor_agent_on_the_command_line():
+    """opencode 2.0's TUI refuses both flags: the first session carries them (`opencode.start`)."""
+    assert agent_args("opencode", "m", Path("/elsewhere/strict.md"), "reviewer", root=ROOT) == []
 
 
 def test_build_mode_returns_pane_and_agent_id_and_creates_nothing(world):
@@ -394,26 +410,27 @@ def test_a_worker_start_goes_through_the_same_helper(world, monkeypatch):
 
     A worktree is a NEW project to opencode, so a worker meets the very
     same first-bootstrap hang the orchestrator does. One helper, one
-    retry, one pair of error names.
+    retry, one pair of error names. `opencode.start` wraps it for every kind.
     """
     _h_proc, _ = world
     seen: dict[str, object] = {}
-    real = dispatch_module.start_agent
+    real = opencode_module.start_agent
 
     def spy(*a, **kw):
         seen.update(kw)
         return real(*a, **kw)
 
-    monkeypatch.setattr(dispatch_module, "start_agent", spy)
+    monkeypatch.setattr(opencode_module, "start_agent", spy)
     run_dispatch(world, reg=registry())
     assert seen["first_timeout_ms"] == FIRST_START_TIMEOUT_MS
     assert seen["retry_timeout_ms"] == timeout_ms_for(AGENT_READY_TIMEOUT_S)
+    assert not hasattr(dispatch_module, "start_agent"), "one start path: opencode.start"
 
 
 def test_a_hung_worker_start_is_opencode_stuck(world, monkeypatch):
     _h_proc, _ = world
     monkeypatch.setattr(
-        dispatch_module,
+        opencode_module,
         "start_agent",
         lambda *a, **kw: {"ok": False, "error": "opencode_stuck"},
     )
@@ -1546,3 +1563,142 @@ def test_a_failed_path_export_starts_no_agent(world, tmp_path):
     assert result["ok"] is False
     assert result.get("error") == "pane_run_failed"
     assert not any(call[1:3] == ["agent", "start"] for call in h_proc.calls)
+
+
+# -- opencode's server ---------------------------------------------------------------
+
+
+def oc_req(**kwargs) -> DispatchRequest:
+    """An opencode worker on an OpenRouter model -- the kind that gets a server of its own."""
+    return req(kind="opencode", model="openrouter/deepseek/deepseek-v3.2", **kwargs)
+
+
+IDLE_WORKER = {"name": "builder", "pane_id": "w1:p6", "agent_status": "idle"}
+
+
+def pane_lines(h_proc: FakeProc) -> list[str]:
+    """Every line typed into a pane's shell, in order."""
+    return [c[4] for c in h_proc.calls if c[1:3] == ["pane", "run"]]
+
+
+def test_an_opencode_worker_gets_its_config_on_the_split_and_its_password_by_file(
+    world, opencode_server
+):
+    h_proc, _ = world
+    result = run_dispatch(world, reg=registry(), request=oc_req())
+    assert result["ok"] is True, result
+    split = next(c for c in h_proc.calls if c[1:3] == ["pane", "split"])
+    assert f"{CONFIG_ENV}={config_path('builder')}" in split
+    assert not any(arg.startswith(f"{PASSWORD_ENV}=") for arg in split)
+    secret = secret_path("builder").read_text(encoding="utf-8")
+    assert secret not in " ".join(" ".join(c) for c in h_proc.calls), "never in argv"
+    quoted = shlex.quote(str(secret_path("builder")))
+    assert pane_lines(h_proc) == [
+        f'export {PASSWORD_ENV}="$(cat {quoted})"',
+        serve_line(opencode_server.port),
+    ]
+    assert opencode_server.seen[0][2] == secret, "the server is asked with the pane's password"
+
+
+def test_the_path_line_comes_first_then_the_password_then_the_server(
+    world, opencode_server, tmp_path
+):
+    h_proc, path = world
+    (tmp_path / ".lean-ctx" / "lean-herdr" / "bin").mkdir(parents=True)
+    path.write_text(json.dumps(registry()), encoding="utf-8")
+    dispatch(
+        oc_req(),
+        herdr=Herdr(runner=h_proc),
+        root=tmp_path,
+        registry_path=path,
+        waiter=lambda *a, **kw: AGENT_ID,
+    )
+    lines = pane_lines(h_proc)
+    assert [line.split("=")[0] for line in lines[:2]] == ["export PATH", f"export {PASSWORD_ENV}"]
+    assert lines[2:] == [serve_line(opencode_server.port)]
+    verbs = [c[1:3] for c in h_proc.calls]
+    runs = [i for i, verb in enumerate(verbs) if verb == ["pane", "run"]]
+    assert verbs.index(["pane", "split"]) < runs[0] and runs[-1] < verbs.index(["agent", "start"])
+
+
+def test_the_first_session_carries_role_model_and_the_workers_directory(world, opencode_server):
+    h_proc, _ = world
+    assert run_dispatch(world, reg=registry(), request=oc_req())["ok"] is True
+    body = next(b for m, p, _pw, b in opencode_server.seen if (m, p) == ("POST", "/api/session"))
+    assert body == {
+        "agent": "builder",
+        "model": {"providerID": "openrouter", "id": "deepseek/deepseek-v3.2"},
+        "location": {"directory": "/repo"},
+    }
+    start = next(c for c in h_proc.calls if c[1:3] == ["agent", "start"])
+    assert start[start.index("--") + 1 :] == [
+        "--server",
+        f"http://127.0.0.1:{opencode_server.port}",
+        "--session",
+        STUB_SESSION,
+    ], "no --model, no --agent: opencode 2.0 refuses both"
+    assert session_path("builder").read_text(encoding="utf-8") == STUB_SESSION
+
+
+def test_a_failed_password_line_starts_no_server_and_no_agent(world, opencode_server):
+    h_proc, _ = world
+    h_proc.replies[("pane", "run")] = Completed(returncode=1, stderr="pane not found")
+    result = run_dispatch(world, reg=registry(), request=oc_req())
+    assert result == {"ok": False, "pane": "w1:p6", "agent_id": None, "error": "pane_run_failed"}
+    assert len(pane_lines(h_proc)) == 1 and opencode_server.seen == []
+    assert not any(c[1:3] == ["agent", "start"] for c in h_proc.calls)
+
+
+def test_a_silent_server_gets_one_more_on_a_new_port_then_is_opencode_no_server(world, monkeypatch):
+    h_proc, _ = world
+    ports = iter([4100, 4200])
+    monkeypatch.setattr(opencode_module, "free_port", lambda: next(ports))
+    monkeypatch.setattr(opencode_module, "verify", lambda *a, **kw: False)
+    result = run_dispatch(
+        world,
+        reg=registry(),
+        request=oc_req(),
+        waiter=lambda *a, **kw: pytest.fail("no waiter without a server"),
+    )
+    assert result == {
+        "ok": False,
+        "pane": "w1:p6",
+        "agent_id": None,
+        "error": "opencode_no_server",
+    }
+    assert pane_lines(h_proc)[1:] == [serve_line(4100), KILL_JOB_LINE, serve_line(4200)]
+    assert not any(c[1:3] == ["agent", "start"] for c in h_proc.calls)
+
+
+def test_a_claude_worker_gets_no_server_and_no_password_file(world):
+    h_proc, _ = world
+    assert run_dispatch(world, reg=registry())["ok"] is True
+    assert not any(CONFIG_ENV in " ".join(c) for c in h_proc.calls)
+    assert pane_lines(h_proc) == []
+    assert not any("--server" in c for c in h_proc.calls)
+    assert not secret_path("builder").exists()
+
+
+def test_a_reused_opencode_worker_drops_its_session_file_and_gets_a_typed_clear(world):
+    h_proc, _ = world
+    h_proc.replies = {("agent", "list"): {"result": {"agents": [IDLE_WORKER]}}}
+    opencode_module.ensure_files_dir()
+    session_path("builder").write_text("ses_last_order", encoding="utf-8")
+    assert run_dispatch(world, reg=registry(), request=oc_req())["ok"] is True
+    assert not session_path("builder").exists()
+    typed = next(c for c in h_proc.calls if c[1:3] == ["agent", "prompt"])
+    assert typed[3:5] == ["builder", "/clear"] and "--wait" not in typed
+    assert pane_lines(h_proc) == [], "the worker lives on, its server with it"
+
+
+def test_a_blocked_opencode_worker_keeps_its_session_file_and_gets_no_clear(world):
+    h_proc, _ = world
+    h_proc.replies = {
+        ("agent", "list"): {"result": {"agents": [{**IDLE_WORKER, "agent_status": "blocked"}]}},
+        ("agent", "read"): "Allow this command?\n",
+    }
+    opencode_module.ensure_files_dir()
+    session_path("builder").write_text("ses_last_order", encoding="utf-8")
+    assert run_dispatch(world, reg=registry(), request=oc_req())["error"] == "agent_blocked"
+    assert session_path("builder").exists(), "nothing happens to a worker waiting in a dialog"
+    assert not h_proc.called_with("agent", "prompt")

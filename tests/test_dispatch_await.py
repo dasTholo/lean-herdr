@@ -1,8 +1,10 @@
 import json
+import time
 from pathlib import Path
 
 import pytest
 
+from lean_herdr import opencode as opencode_module
 from lean_herdr.dispatch import (
     DEFAULT_TIMEOUT_MS,
     ORCHESTRATOR_AGENT,
@@ -18,9 +20,10 @@ from lean_herdr.dispatch import (
 )
 from lean_herdr.herdr import Herdr
 from lean_herdr.leanctx import CtxResponse, LeanCtx
+from lean_herdr.opencode import ensure_files_dir, secret_path, session_path
 from lean_herdr.orderlog import append, read_events, state_dir, task_ids
 from lean_herdr.orders import fold, message_from
-from tests.doubles import FakeProc, ScriptedProc, which_stub
+from tests.doubles import FakeProc, ScriptedProc, process_info, tui_argv, which_stub
 
 ROOT = Path("/repo")
 WORKER = "builder-feat-x"
@@ -46,13 +49,22 @@ def herdr(monkeypatch):
     return Herdr(runner=proc), proc
 
 
-def wait(herdr, tmp_path, *events, timeout_ms=300_000, role="builder", worktree=None, **rest):
+def wait(
+    herdr,
+    tmp_path,
+    *events,
+    timeout_ms=300_000,
+    role="builder",
+    worktree=None,
+    kind="claude",
+    **rest,
+):
     log(tmp_path, *events)
     h, _ = herdr
     return await_task(
         AwaitRequest(
             role=role,
-            kind="claude",
+            kind=kind,
             task_id=TASK_ID,
             worktree=worktree,
             timeout_ms=timeout_ms,
@@ -341,6 +353,119 @@ def test_a_dialog_that_appears_while_working_ends_the_wait_in_that_round(monkeyp
     assert result["error"] == "agent_blocked"
     assert result["dialog"] == "Allow this command?"
     assert len([c for c in proc.calls if c[1:3] == ["agent", "prompt"]]) == 1
+
+
+# -- an opencode worker and its server ------------------------------------------------
+
+WORKING = {"name": WORKER, "pane_id": "w1:p6", "agent_status": "working"}
+
+
+@pytest.fixture
+def served(herdr, opencode_server, monkeypatch):
+    """WORKER's pane runs a TUI attached to `opencode_server`, working on its order.
+
+    Neither opencode.db nor its search is read unless a test says so.
+    """
+    h, proc = herdr
+    proc.replies = {
+        ("agent", "list"): {"result": {"agents": [WORKING]}},
+        ("pane", "process-info"): process_info(tui_argv(opencode_server.port)),
+    }
+    ensure_files_dir()
+    secret_path(WORKER).write_text("pw", encoding="utf-8")
+    monkeypatch.setattr(opencode_module, "find_session", lambda *a: None)
+    monkeypatch.setattr(opencode_module, "session_error", lambda *a: None)
+    return h, proc, opencode_server
+
+
+def open_order(h, proc, tmp_path, *, rounds=2, **rest):
+    """The order stays `working` for `rounds` rounds; then the deadline passes."""
+    clock = iter([0.0] * rounds + [99.0])
+    return wait(
+        (h, proc),
+        tmp_path,
+        created(),
+        ("working", WORKER, {}),
+        timeout_ms=1_000,
+        kind="opencode",
+        now=lambda: next(clock),
+        **rest,
+    )
+
+
+def test_an_opencode_worker_is_rung_by_keyboard_and_its_session_captured(served, tmp_path):
+    h, proc, server = served
+    server.routes[("GET", "/api/session/active")] = (200, {"data": {"ses_order": {}}})
+    assert open_order(h, proc, tmp_path)["error"] == "no_reply"
+    rings = [c for c in proc.calls if c[1:3] == ["agent", "prompt"]]
+    assert len(rings) == 1 and "--wait" not in rings[0], "the bell is typed, as before"
+    assert session_path(WORKER).read_text(encoding="utf-8") == "ses_order"
+
+
+def test_the_capture_stops_asking_once_it_has_the_session(served, tmp_path):
+    h, proc, server = served
+    server.routes[("GET", "/api/session/active")] = [
+        (200, {"data": {}}),
+        (200, {"data": {"ses_order": {}}}),
+    ]
+    open_order(h, proc, tmp_path, rounds=5)
+    asked = [p for _m, p, _pw, _b in server.seen if p == "/api/session/active"]
+    assert len(asked) == 2, "round 1 rings, rounds 2 and 3 ask, rounds 4 and 5 do not"
+
+
+def test_a_claude_worker_is_never_captured(herdr, tmp_path):
+    _, proc = herdr
+    clock = iter([0.0, 0.0, 0.0, 99.0])
+    wait(
+        herdr,
+        tmp_path,
+        created(),
+        ("working", WORKER, {}),
+        timeout_ms=1_000,
+        now=lambda: next(clock),
+    )
+    assert not proc.called_with("pane", "process-info"), proc.flat()
+
+
+def test_the_timeout_reads_the_error_of_the_captured_session_over_the_server(
+    served, tmp_path, monkeypatch
+):
+    h, proc, server = served
+    monkeypatch.setattr(opencode_module, "session_error", lambda *a: pytest.fail("server answered"))
+    server.routes[("GET", "/api/session/active")] = (200, {"data": {"ses_1": {}}})
+    failed = {"name": "APIError", "data": {"message": "No allowed providers", "statusCode": 404}}
+    history = {"data": [{"type": "assistant", "error": failed}]}
+    server.routes[("GET", "/api/session/ses_1/message")] = (200, history)
+    result = open_order(h, proc, tmp_path)
+    assert result["error"] == "agent_error: APIError: No allowed providers (404)"
+
+
+def test_an_order_no_round_saw_running_is_looked_up_since_the_bell(served, tmp_path, monkeypatch):
+    h, proc, _server = served
+    proc.replies[("pane", "process-info")] = process_info(["opencode"])
+    found: list[tuple] = []
+    monkeypatch.setattr(opencode_module, "find_session", lambda *a: (found.append(a), "ses_2")[1])
+    seen: list[tuple] = []
+    monkeypatch.setattr(
+        opencode_module, "session_error", lambda *a: (seen.append(a), "ProviderError: gone")[1]
+    )
+    before = time.time()
+    assert open_order(h, proc, tmp_path)["error"] == "agent_error: ProviderError: gone"
+    [(role, directory, rang_at)] = found
+    assert (role, directory) == ("builder", ROOT)
+    assert before <= rang_at <= time.time(), "the wall-clock time of the bell"
+    assert seen == [("opencode", "ses_2", ROOT)]
+
+
+def test_a_blocked_opencode_worker_is_neither_rung_nor_asked(served, tmp_path):
+    h, proc, server = served
+    proc.replies[("agent", "list")] = {
+        "result": {"agents": [{**WORKING, "agent_status": "blocked"}]}
+    }
+    proc.replies[("agent", "read")] = "Allow this command?\n"
+    assert open_order(h, proc, tmp_path)["error"] == "agent_blocked"
+    assert server.seen == []
+    assert not proc.called_with("agent", "prompt"), proc.flat()
 
 
 def test_timeout_for_a_gone_worktree_creates_nothing(herdr, tmp_path, monkeypatch):

@@ -1,6 +1,10 @@
 """Suite-wide fixtures."""
 
+from collections.abc import Iterator
+
 import pytest
+
+from tests.doubles import StubServer, serve
 
 
 @pytest.fixture(autouse=True)
@@ -23,3 +27,15 @@ def no_user_lean_ctx_data(monkeypatch, tmp_path_factory):
     itself overrides this one; a test that deletes it gets the XDG fallback it asked for.
     """
     monkeypatch.setenv("LEAN_CTX_DATA_DIR", str(tmp_path_factory.mktemp("lean-ctx-data")))
+
+
+@pytest.fixture
+def opencode_server(monkeypatch) -> Iterator[StubServer]:
+    """opencode 2.0's server for one test: every port `opencode.free_port` draws leads to it.
+
+    A start then types `serve_line(<its port>)` into the pane, and `verify` and the
+    first session reach this stub. It takes any password -- `prepare` draws its own.
+    """
+    with serve() as stub:
+        monkeypatch.setattr("lean_herdr.opencode.free_port", lambda: stub.port)
+        yield stub

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
 
-from lean_herdr import llm, openrouter
+from lean_herdr import llm, opencode, openrouter
 from lean_herdr.bus import (
     BusError,
     agents_in_registry,
@@ -27,11 +27,9 @@ from lean_herdr.bus import (
     read_registry,
 )
 from lean_herdr.dialogs import BLOCKED, blocked_dialog, dialog_text
-from lean_herdr.export import session_error, session_id_from_agent_list
 from lean_herdr.herdr import (
     FIRST_START_TIMEOUT_MS,
     Herdr,
-    start_agent,
     timeout_ms_for,
 )
 from lean_herdr.join import resolve_agent_id
@@ -192,9 +190,10 @@ def agent_args(kind: str, model: str, role_file: Path, role: str, *, root: Path)
             str(claude_settings_path(root, role)),
         ]
     if kind == "opencode":
-        # With opencode the role prompt hangs on agent.<role>.prompt in
-        # opencode.jsonc; here only the agent is picked.
-        return ["--model", model, "--agent", role]
+        # opencode 2.0's TUI refuses `--model` and `--agent`: the first session,
+        # created over the pane's server, carries both (`opencode.start`). The
+        # role prompt hangs on agent.<role>.prompt in opencode.jsonc.
+        return []
     raise ValueError(f"unknown kind: {kind}")
 
 
@@ -306,9 +305,14 @@ def dispatch(
                 False, pane, None, error="agent_blocked", dialog=dialog_text(herdr, pane)
             )
         # Reset between two tasks: /clear caps the context at the base load
-        # and triggers NO lifecycle change (H4).
-        herdr.agent_prompt(name, "/clear", wait=False)
+        # and triggers NO lifecycle change (H4). opencode drops its session file first.
+        opencode.clear(herdr, req.kind, name)
     else:
+        # opencode only: a password and a port for the pane's server. The config
+        # path rides on the split's env below; the password never does.
+        launch = opencode.NO_SERVER
+        if req.kind == "opencode":
+            launch = opencode.prepare(name, opencode.config_path(req.role))
         pane = (
             herdr.pane_split(
                 target_cwd,
@@ -326,6 +330,7 @@ def dispatch(
                     # `builder-feat-x`, and an order under the wrong name
                     # reaches nobody.
                     AGENT_ENV: name,
+                    **launch.env,
                 },
             )
             or ""
@@ -338,16 +343,23 @@ def dispatch(
         # zsh's startup files put their own directories in front of an inherited PATH,
         # and a line typed right after the split runs after them (measured 2026-09-15).
         # The agent and its lean-ctx server inherit the result. POSIX syntax: zsh, bash.
-        if bin_dir.is_dir() and not herdr.pane_run(
-            pane, f'export PATH={shlex.quote(str(bin_dir))}:"$PATH"'
-        ):
-            return _result(False, pane, None, error="pane_run_failed")
-        started = start_agent(
+        # The password line follows, both before the server; either failing starts nothing.
+        path_line = f'export PATH={shlex.quote(str(bin_dir))}:"$PATH"' if bin_dir.is_dir() else ""
+        for line in (path_line, launch.setup):
+            if line and not herdr.pane_run(pane, line):
+                return _result(False, pane, None, error="pane_run_failed")
+        started = opencode.start(
             herdr,
             name,
-            kind=req.kind,
+            launch,
             pane=pane,
             agent_args=agent_args(req.kind, req.model, req.role_file, req.role, root=root),
+            role=req.role,
+            model=req.model,
+            cwd=target_cwd,
+            retry=True,
+            verify_timeout_s=cfg.ready_timeout_s,
+            kind=req.kind,
             first_timeout_ms=FIRST_START_TIMEOUT_MS,
             retry_timeout_ms=timeout_ms_for(cfg.ready_timeout_s),
             blocked=lambda started_pane: blocked_dialog(herdr, pane=started_pane),
@@ -359,6 +371,8 @@ def dispatch(
             # is a new project to opencode, so a worker meets the very same
             # hang the orchestrator does. `agent_blocked` carries the `dialog`
             # a human has to answer; nothing here answers it.
+            # `opencode_no_server` / `opencode_no_session`: the pane's server
+            # stayed silent or made no first session, on two ports.
             rest = {key: value for key, value in started.items() if key != "ok"}
             return _result(False, pane, None, **rest)
 
@@ -508,7 +522,7 @@ def await_task(
     except OrderLogError as exc:
         return order_result(False, req.task_id, error=str(exc))
     deadline = now() + req.timeout_ms / 1000.0
-    has_rung = False
+    has_rung, captured, rang_at = False, False, 0.0
     state = ""
     while True:
         try:
@@ -576,8 +590,13 @@ def await_task(
             # Exactly once, and without --wait: whoever sleeps through the
             # first ring will not wake for the second. That is what the
             # timeout is for.
+            # Wall-clock seconds, taken BEFORE the bell: the session the typed prompt
+            # creates must not predate them (`last_error` compares with opencode.db).
+            has_rung, rang_at = True, time.time()
             herdr.agent_prompt(name, WAKE_PROMPT.format(task_id=req.task_id), wait=False)
-            has_rung = True
+        elif req.kind == "opencode" and not captured:
+            # The order's session, from the pane's server, once it runs -- only reads.
+            captured = opencode.capture_session(herdr, name) is not None
         if now() >= deadline:
             break
         sleep(interval_s)
@@ -585,10 +604,9 @@ def await_task(
     # No state change before the deadline. The truth lives in the session
     # store, not in the lifecycle (H1): a crashed worker leaves the task
     # sitting on `created` or `working`.
-    error = session_error(
-        req.kind,
-        session_id_from_agent_list(herdr.agent_list(), name),
-        _worker_root(req.worktree, herdr=herdr, root=root),
+    listing, worker = herdr.agent_list(), _worker_root(req.worktree, herdr=herdr, root=root)
+    error = opencode.last_error(
+        herdr, req.kind, name, listing, worker, role=req.role, rang_at=rang_at
     )
     if error:
         return order_result(False, req.task_id, state=state, error=f"agent_error: {error}")
