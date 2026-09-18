@@ -7,11 +7,16 @@ No network, no real binary.
 
 from __future__ import annotations
 
+import base64
+import http.server
 import json
-from collections.abc import Callable
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NoReturn, cast
 
 from lean_herdr.settings import claude_settings_path, role_prompt_path
 from lean_herdr.templating import DEFAULT_VALUES, render
@@ -191,4 +196,127 @@ def agent_started(name: str, pane: str, kind: str = "opencode") -> dict[str, Any
                 "interactive_ready": True,
             },
         },
+    }
+
+
+#: The id a StubServer hands out for `POST /api/session` unless a test says otherwise.
+STUB_SESSION = "ses_stub_first"
+
+#: What one route of a StubServer answers: (HTTP status, JSON body or None).
+Answer = tuple[int, Any]
+
+
+class StubServer(http.server.ThreadingHTTPServer):
+    """opencode 2.0's server as `opencode.Server` sees it -- on 127.0.0.1, in a thread of the test.
+
+    Basic auth as `opencode`: with `secret` only that password passes; without one
+    any password does, because a start draws its own. `routes` maps (method, path)
+    to (status, JSON body) and starts out with what a healthy server answers; a
+    LIST answers one entry per request, the last one repeating. `seen` records
+    (method, path, password, JSON body) of every request; `delay_s` holds every
+    answer back. Run it with `serve`.
+    """
+
+    daemon_threads = True
+
+    def __init__(self, secret: str | None = None) -> None:
+        super().__init__(("127.0.0.1", 0), _StubHandler)
+        self.secret = secret
+        self.routes: dict[tuple[str, str], Answer | list[Answer]] = {
+            ("GET", "/api/info"): (200, {"version": "2.0.6", "pid": 4242}),
+            ("POST", "/api/session"): (200, {"data": {"id": STUB_SESSION}}),
+            ("GET", "/api/session/active"): (200, {"data": {}}),
+            ("POST", "/api/location/reload"): (200, {"data": True}),
+        }
+        self.seen: list[tuple[str, str, str | None, Any]] = []
+        self.delay_s = 0.0
+
+    @property
+    def port(self) -> int:
+        return int(self.server_address[1])
+
+    def answer(self, method: str, path: str) -> Answer:
+        route = self.routes.get((method, path), (404, None))
+        if isinstance(route, list):
+            return route.pop(0) if len(route) > 1 else route[0]
+        return route
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        """A client that gave up first -- a test's short timeout -- is no error here."""
+
+
+class _StubHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        self._serve()
+
+    def do_POST(self) -> None:
+        self._serve()
+
+    def _serve(self) -> None:
+        server = cast(StubServer, self.server)
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        password = _password(self.headers.get("Authorization"))
+        server.seen.append((self.command, self.path, password, json.loads(raw) if raw else None))
+        time.sleep(server.delay_s)
+        if password is None or server.secret not in (None, password):
+            status, body = 401, {"error": "unauthorized"}
+        else:
+            status, body = server.answer(self.command, self.path)
+        payload = b"" if body is None else json.dumps(body).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, format: str, *args: Any) -> None:
+        """No access log in the test output."""
+
+
+def _password(header: str | None) -> str | None:
+    """The password out of `Basic <base64 of opencode:password>`, None for anything else."""
+    try:
+        token = base64.b64decode((header or "").removeprefix("Basic ")).decode("utf-8")
+    except ValueError:
+        return None
+    user, _, password = token.partition(":")
+    return password if user == "opencode" and password else None
+
+
+@contextmanager
+def serve(stub: StubServer | None = None) -> Iterator[StubServer]:
+    """Run `stub` -- by default a fresh one without a password of its own -- for one with-block.
+
+    A short poll interval: `shutdown()` waits one, and the default half second
+    per test would add up across the suite.
+    """
+    server = stub if stub is not None else StubServer()
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def tui_argv(port: int, session: str = STUB_SESSION) -> list[str]:
+    """The argv of an opencode 2.0 TUI that `opencode.start` attached to its pane's server."""
+    return ["opencode", "--server", f"http://127.0.0.1:{port}", "--session", session]
+
+
+def process_info(*argvs: list[str], pane: str = "w1:p6") -> dict[str, Any]:
+    """`herdr pane process-info` in the shape `opencode.server_for` reads: an argv per process."""
+    return {
+        "result": {
+            "type": "pane_process_info",
+            "process_info": {
+                "pane_id": pane,
+                "shell_pid": 42,
+                "foreground_processes": [
+                    {"pid": 43 + n, "name": argv[0], "argv": argv} for n, argv in enumerate(argvs)
+                ],
+            },
+        }
     }

@@ -1,0 +1,357 @@
+"""opencode 2.0's server per pane: files, password, port, client and verify -- against a StubServer."""
+
+import inspect
+import json
+import shlex
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from lean_herdr.opencode import (
+    CONFIG_ENV,
+    NO_SERVER,
+    PASSWORD_ENV,
+    SESSION_TIMEOUT_S,
+    VERIFY_INTERVAL_S,
+    Launch,
+    Server,
+    config_path,
+    ensure_files_dir,
+    files_dir,
+    free_port,
+    model_ref,
+    prepare,
+    secret_path,
+    serve_line,
+    session_path,
+    verify,
+)
+from tests.doubles import STUB_SESSION, Clock, StubServer, serve
+
+SECRET = "s3cret-for-tests"
+GLM = {"providerID": "openrouter", "id": "z-ai/glm-5.3"}
+
+
+@pytest.fixture
+def stub() -> Iterator[StubServer]:
+    """A server that takes exactly one password, SECRET."""
+    with serve(StubServer(secret=SECRET)) as server:
+        yield server
+
+
+def dead_port() -> int:
+    """A port nothing listens on: bound, read, released."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+# -- files, port, lines --------------------------------------------------------
+
+
+def test_the_files_live_under_the_lean_ctx_data_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("LEAN_CTX_DATA_DIR", str(tmp_path / "data"))
+    base = tmp_path / "data" / "lean-herdr" / "opencode"
+    assert files_dir() == base
+    assert config_path("builder") == base / "builder.json"
+    assert secret_path("builder-feat-x") == base / "builder-feat-x.secret"
+    assert session_path("builder-feat-x") == base / "builder-feat-x.session"
+    assert not base.exists(), "resolving a path creates nothing"
+
+
+def test_the_files_dir_is_0700_even_when_it_existed():
+    files_dir().mkdir(parents=True)
+    files_dir().chmod(0o755)
+    assert ensure_files_dir() == files_dir()
+    assert files_dir().stat().st_mode & 0o777 == 0o700
+
+
+def test_free_port_is_a_port_nobody_listens_on():
+    port = free_port()
+    assert 0 < port < 65536
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", port))
+
+
+def test_the_server_runs_as_a_silent_background_job_on_localhost():
+    assert serve_line(4100) == "opencode serve --hostname 127.0.0.1 --port 4100 > /dev/null 2>&1 &"
+
+
+@pytest.mark.parametrize(
+    ("model", "ref"),
+    [
+        ("openrouter/z-ai/glm-5.3", GLM),
+        ("openrouter/z-ai/glm-5.3#high", {**GLM, "variant": "high"}),
+        ("anthropic/claude-sonnet-4-5", {"providerID": "anthropic", "id": "claude-sonnet-4-5"}),
+        ("", None),
+        ("sonnet", None),
+        ("openrouter/", None),
+    ],
+    ids=["first slash", "variant", "other provider", "empty", "no slash", "no model"],
+)
+def test_model_ref_splits_at_the_first_slash(model, ref):
+    assert model_ref(model) == ref
+
+
+# -- prepare -------------------------------------------------------------------
+
+
+def test_prepare_draws_a_0600_password_and_a_free_port():
+    config = config_path("builder")
+    launch = prepare("builder", config)
+    path = secret_path("builder")
+    assert path.read_text(encoding="utf-8") == launch.secret
+    assert len(launch.secret) >= 32
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert files_dir().stat().st_mode & 0o777 == 0o700
+    assert launch.env == {CONFIG_ENV: str(config)}
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", launch.port))  # still free: the server takes it, not prepare
+
+
+def test_the_setup_line_names_the_file_never_the_password():
+    launch = prepare("builder", config_path("builder"))
+    quoted = shlex.quote(str(secret_path("builder")))
+    assert launch.setup == f'export {PASSWORD_ENV}="$(cat {quoted})"'
+    assert launch.secret not in launch.setup
+    assert all(launch.secret not in value for value in launch.env.values())
+    assert PASSWORD_ENV not in launch.env
+
+
+def test_the_setup_line_exports_the_password_in_a_posix_shell(tmp_path, monkeypatch):
+    """A data dir with a space in it: the quoting holds in the shell the pane runs."""
+    monkeypatch.setenv("LEAN_CTX_DATA_DIR", str(tmp_path / "lean ctx data"))
+    launch = prepare("builder", config_path("builder"))
+    shell = subprocess.run(
+        ["sh", "-c", f'{launch.setup}; printf %s "${PASSWORD_ENV}"'],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    assert shell.stdout == launch.secret
+
+
+def test_every_prepare_draws_a_new_password_and_leaves_no_temp_file():
+    first = prepare("builder", config_path("builder"))
+    second = prepare("builder", config_path("builder"))
+    assert first.secret != second.secret
+    assert secret_path("builder").read_text(encoding="utf-8") == second.secret
+    assert sorted(p.name for p in files_dir().iterdir()) == ["builder.secret"]
+
+
+def test_a_data_dir_that_refuses_starts_the_pane_without_a_server(tmp_path, monkeypatch):
+    blocker = tmp_path / "not-a-directory"
+    blocker.write_text("", encoding="utf-8")
+    monkeypatch.setenv("LEAN_CTX_DATA_DIR", str(blocker))
+    config = tmp_path / "builder.json"
+    assert prepare("builder", config) == Launch(
+        env={CONFIG_ENV: str(config)}, setup="", port=0, secret=""
+    )
+
+
+def test_a_pane_without_a_server_of_ours_launches_with_nothing():
+    assert NO_SERVER == Launch(env={}, setup="", port=0, secret="")
+
+
+# -- the client ----------------------------------------------------------------
+
+
+def test_the_url_is_the_one_the_tui_is_given():
+    assert Server(4100, SECRET).url == "http://127.0.0.1:4100"
+
+
+def test_info_needs_our_password(stub):
+    assert Server(stub.port, SECRET).info() == {"version": "2.0.6", "pid": 4242}
+    assert Server(stub.port, SECRET).health() is True
+    assert Server(stub.port, "wrong").info() is None
+    assert Server(stub.port, "").health() is False
+    assert stub.seen[0][:3] == ("GET", "/api/info", SECRET), "Basic auth as `opencode`"
+
+
+def test_an_answer_that_is_no_json_object_is_no_server_of_ours(stub):
+    """2.0 answers `/global/health` with its web UI: a 200 alone proves nothing."""
+    stub.routes[("GET", "/api/info")] = (200, None)
+    assert Server(stub.port, SECRET).health() is False
+
+
+def test_the_first_session_carries_agent_model_and_directory(stub):
+    server = Server(stub.port, SECRET)
+    assert (
+        server.create_session(agent="builder", model=GLM, directory=Path("/repo")) == STUB_SESSION
+    )
+    method, path, _password, body = stub.seen[-1]
+    assert (method, path) == ("POST", "/api/session")
+    assert body == {"agent": "builder", "model": GLM, "location": {"directory": "/repo"}}
+
+
+def test_a_session_without_a_model_leaves_the_key_out(stub):
+    Server(stub.port, SECRET).create_session(agent="orchestrator", model=None, directory="/repo")
+    assert stub.seen[-1][3] == {"agent": "orchestrator", "location": {"directory": "/repo"}}
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [(500, None), (200, {"data": {}}), (200, {"id": "ses_flat"}), (200, {"data": {"id": ""}})],
+    ids=["server error", "no id", "not under data", "empty id"],
+)
+def test_a_session_the_server_did_not_create_is_none(stub, answer):
+    stub.routes[("POST", "/api/session")] = answer
+    assert Server(stub.port, SECRET).create_session(agent="b", model=None, directory="/r") is None
+
+
+def test_the_first_session_has_a_deadline_of_its_own(stub):
+    """The server loads the project and its plugin here -- slower than any other call."""
+    default = inspect.signature(Server.create_session).parameters["timeout_s"].default
+    assert default == SESSION_TIMEOUT_S
+    stub.delay_s = 0.3
+    quick = Server(stub.port, SECRET, timeout_s=0.05)
+    assert (
+        quick.create_session(agent="b", model=None, directory="/r", timeout_s=5.0) == STUB_SESSION
+    )
+    started = time.monotonic()
+    assert quick.create_session(agent="b", model=None, directory="/r", timeout_s=0.1) is None
+    assert time.monotonic() - started < 0.3
+
+
+@pytest.mark.parametrize(
+    ("body", "running"),
+    [
+        ({"data": {"ses_a": {"status": "busy"}}}, ["ses_a"]),
+        ({"data": {"0": {"id": "ses_a"}}}, ["ses_a"]),
+        ({"data": {}}, []),
+        ({"data": ["ses_a", "ses_b"]}, ["ses_a", "ses_b"]),
+        ({"data": [{"id": "ses_a"}, {"no": "id"}]}, ["ses_a"]),
+    ],
+    ids=["object by id", "sessions keyed otherwise", "none", "list of ids", "list of sessions"],
+)
+def test_active_names_the_running_sessions(stub, body, running):
+    stub.routes[("GET", "/api/session/active")] = (200, body)
+    assert Server(stub.port, SECRET).active() == running
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [(500, None), (200, {"data": "ses_a"}), (200, ["ses_a"])],
+    ids=["server error", "data no collection", "no data key"],
+)
+def test_an_active_list_of_another_shape_is_none(stub, answer):
+    stub.routes[("GET", "/api/session/active")] = answer
+    assert Server(stub.port, SECRET).active() is None
+
+
+def test_messages_are_the_data_of_the_servers_session(stub):
+    failed = {"type": "assistant", "error": {"name": "APIError", "data": {"message": "gone"}}}
+    stub.routes[("GET", "/api/session/ses_1/message")] = (200, {"data": [failed], "cursor": None})
+    assert Server(stub.port, SECRET, session="ses_1").messages() == [failed]
+
+
+def test_messages_without_a_session_ask_nothing(stub):
+    assert Server(stub.port, SECRET).messages() is None
+    assert stub.seen == []
+
+
+@pytest.mark.parametrize(
+    "answer", [(404, None), (200, {"data": {"not": "a list"}})], ids=["missing", "wrong shape"]
+)
+def test_messages_of_another_shape_are_none(stub, answer):
+    stub.routes[("GET", "/api/session/ses_1/message")] = answer
+    assert Server(stub.port, SECRET, session="ses_1").messages() is None
+
+
+def test_reload_posts_location_reload(stub):
+    assert Server(stub.port, SECRET).reload() is True
+    assert stub.seen[-1][:2] == ("POST", "/api/location/reload")
+    stub.routes[("POST", "/api/location/reload")] = (500, None)
+    assert Server(stub.port, SECRET).reload() is False
+
+
+def test_a_dead_port_is_false_and_none_never_an_exception():
+    server = Server(dead_port(), SECRET, session="ses_1")
+    assert server.info() is None
+    assert server.health() is False
+    assert server.create_session(agent="b", model=None, directory="/r") is None
+    assert server.active() is None
+    assert server.messages() is None
+    assert server.reload() is False
+
+
+def test_a_server_that_does_not_answer_in_time_is_false(stub):
+    stub.delay_s = 1.0
+    started = time.monotonic()
+    assert Server(stub.port, SECRET, timeout_s=0.2).health() is False
+    assert time.monotonic() - started < 1.0
+
+
+def test_a_proxy_in_the_environment_is_not_asked_for_a_local_port(stub, monkeypatch):
+    for name in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(name, f"http://127.0.0.1:{dead_port()}")
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    assert Server(stub.port, SECRET).health() is True
+
+
+# -- verify ----------------------------------------------------------------------
+
+
+def test_verify_asks_until_the_server_answers(stub):
+    stub.routes[("GET", "/api/info")] = [(503, None), (503, None), (200, {"version": "2.0.6"})]
+    clock = Clock()
+    assert verify(stub.port, SECRET, 10.0, sleep=clock.sleep, now=clock.now) is True
+    assert clock.t == pytest.approx(2 * VERIFY_INTERVAL_S)
+
+
+def test_verify_gives_up_at_its_deadline(stub):
+    stub.routes[("GET", "/api/info")] = (503, None)
+    clock = Clock()
+    assert verify(stub.port, SECRET, 1.0, sleep=clock.sleep, now=clock.now) is False
+    assert 1.0 <= clock.t <= 1.0 + VERIFY_INTERVAL_S
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"), [((200, {"version": "2.0.6"}), True), ((503, None), False)]
+)
+def test_verify_asks_once_even_without_budget(stub, answer, expected):
+    stub.routes[("GET", "/api/info")] = answer
+    clock = Clock()
+    assert verify(stub.port, SECRET, -3.0, sleep=clock.sleep, now=clock.now) is expected
+    assert len(stub.seen) == 1
+
+
+def test_verify_against_a_server_with_another_password_is_false(stub):
+    clock = Clock()
+    assert verify(stub.port, "not ours", 0.5, sleep=clock.sleep, now=clock.now) is False
+
+
+# -- imports ---------------------------------------------------------------------
+
+
+def test_opencode_pulls_in_no_provider_choice():
+    """`lean_herdr.providers` imports this module, never the other way round.
+
+    A subset, not an exact list: `orderlog` already brings `bus` along, and the
+    adapter's own imports grow from task to task. What must never appear is
+    anything outside the flat adapters -- `providers` above all.
+    """
+    code = (
+        "import json, sys, lean_herdr.opencode; "
+        "print(json.dumps(sorted(m for m in sys.modules if m.startswith('lean_herdr'))))"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=True
+    )
+    loaded = set(json.loads(proc.stdout))
+    assert not any(m.startswith("lean_herdr.providers") for m in loaded)
+    assert loaded <= {
+        "lean_herdr",
+        "lean_herdr.bus",
+        "lean_herdr.export",
+        "lean_herdr.herdr",
+        "lean_herdr.opencode",
+        "lean_herdr.orderlog",
+    }
