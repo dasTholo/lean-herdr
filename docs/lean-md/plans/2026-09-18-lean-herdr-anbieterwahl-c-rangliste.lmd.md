@@ -7,21 +7,43 @@ crp: compact
 @import .lean-ctx/lean-md/plan-recipes /
 
 @define py_gate(paths)
-<!-- Python pre-commit bar: ruff format on the paths, ruff check, ty check, full test suite -->
+<!-- Python pre-commit bar: ruff format on the paths, ruff check, ty check, new files into the index, full test suite -->
 1. Run: `uv run ruff check --select I --fix {{ paths }}` — sortiert die Importe (I001).
 2. Run: `uv run ruff format {{ paths }}`
 3. Run: `uv run ruff check .` — Expected: keine Befunde.
 4. Run: `uv run ty check` — Expected: keine Befunde.
-5. Run: `uv run pytest -q` — Expected: PASS.
+5. Run: `git add --intent-to-add {{ paths }}` — trägt neue Dateien ohne Inhalt in den Index ein:
+   `tests/test_language.py` liest nur `git ls-files` und prüft eine neue Datei so schon in diesem Gate,
+   nicht erst in der nächsten Task. Versionierte Dateien bleiben, wie sie sind; ein Verzeichnis wie
+   `lean_herdr/providers` nimmt seine neuen, nicht ignorierten Dateien mit.
+6. Run: `uv run pytest -q` — Expected: PASS.
 @define-end
 
 @define copies()
-<!-- Re-render this repo's checked-in copies and the template lock after a template change -->
-1. Run: `uv run lean-herdr workspace init --update`
-2. Expected: eine JSON-Zeile mit `"ok": true`; in `templates` steht kein Eintrag `edited`, `diverged`
-   oder `unknown`. Sonst: den Eintrag im Bericht nennen und mit BLOCKED enden — eine Handänderung
-   an einer Kopie wird nicht überschrieben.
-3. Run: `uv run pytest -q tests/test_templates.py` — Expected: PASS.
+<!-- Re-render the checked-in template copies and the lock in THIS worktree, without the opencode warm-up -->
+Nicht `uv run lean-herdr workspace init --update`: es findet seine Wurzel über
+`git rev-parse --git-common-dir` und schriebe aus einem verknüpften Worktree in den Haupt-Checkout, und
+sein Aufwärmen kann unter opencode 2.0 den geteilten Hintergrund-Service starten (Spec D28, §12).
+
+1. Die Datei `/tmp/lh-copies.py` anlegen (eine vorhandene überschreiben) — mit dem Werkzeug zum Anlegen
+   von Dateien, weder Heredoc noch `python -c` (die Shell-Allowlist lässt beides nicht durch):
+
+       """Re-render this worktree's template copies and lock -- no warm-up, no main checkout."""
+
+       import json
+       from pathlib import Path
+
+       from lean_herdr import initcmd
+
+       initcmd._warm_opencode = lambda root, **_: False
+       print(json.dumps(initcmd.workspace_init(root=Path.cwd(), update=True)))
+
+2. Run (im Root des Worktrees dieses Plans): `uv run python /tmp/lh-copies.py`
+3. Expected: eine JSON-Zeile mit `"ok": true` und `"root"` = `git rev-parse --show-toplevel` (dieser
+   Worktree, nicht der Haupt-Checkout); in `templates` steht kein Eintrag `edited`, `diverged` oder
+   `unknown`. Sonst: den Eintrag im Bericht nennen und mit BLOCKED enden — eine Handänderung an einer
+   Kopie wird nicht überschrieben.
+4. Run: `uv run pytest -q tests/test_templates.py` — Expected: PASS.
 @define-end
 
 @define loc(names)
@@ -417,10 +439,11 @@ Render je Task: `lean-md render docs/lean-md/plans/2026-09-18-lean-herdr-anbiete
 
 **Hinweis an den Controller:** Task 1 und Task 14 brauchen eine laufende Herdr-Sitzung, einen
 OpenRouter-Key, opencode ≥ 2.0.6 und den Betreiber. Sie führt der Controller selbst aus, nicht ein
-Implementer-Subagent. `lean-herdr workspace init --update` (`@call copies()`) schreibt in den Haupt-Checkout
-des Repositorys (`bus.canonical_root` folgt `git rev-parse --git-common-dir`), auch aus einem verknüpften
-Worktree heraus: eine Task mit Template-Änderung läuft im Haupt-Checkout oder übernimmt Kopie und Lock von
-dort.
+Implementer-Subagent. Kopie und Lock eines Templates schreibt `@call copies()` über ein Hilfsskript, das
+`initcmd.workspace_init(root=Path.cwd(), update=True)` ohne Aufwärmen ruft — in den Worktree, in dem die
+Task läuft. `lean-herdr workspace init --update` selbst läuft in keiner Task: `bus.canonical_root` folgt
+`git rev-parse --git-common-dir` und schriebe aus einem verknüpften Worktree in den Haupt-Checkout, und
+sein Aufwärmen kann unter opencode 2.0 den geteilten Hintergrund-Service starten.
 
 ## Goal
 
@@ -508,7 +531,8 @@ Wiederverwendet: `openrouter.request`/`api_key`/`BASE_URL`, `orderlog.lean_ctx_d
 (wie `catalog.py`), das Schreibmuster von `catalog.write_overlay` (`mkstemp` + `os.replace`), aus Plan AB
 `opencode.prepare`/`config_path`/`secret_path`/`ensure_files_dir`/`server_for`/`Server.reload`/`clear`/`Launch`.
 Test-Doubles: `tests/doubles.py` (`FakeProc`, `agent_started`, `which_stub`, `write_role_fixture`).
-Kopien und Lock: `lean-herdr workspace init --update` (`@call copies()`).
+Kopien und Lock: `initcmd.workspace_init(root=Path.cwd(), update=True)` über ein Hilfsskript, ohne Aufwärmen
+(`@call copies()`).
 
 ## Global Constraints
 
@@ -613,15 +637,18 @@ Reload). `stays` → Task 8, Schritt 5 und Task 9, Schritt 3 (kein `exclude`).
 7. Run (in WT): `uv run python /tmp/lh-c-probe/registry.py` → Anzahl VORHER und die drei letzten IDs.
 8. Run: `/usr/bin/python3 /tmp/lh-c-probe/reload.py PORT m6 10` — mit dem Body `'{}'` als viertem Argument,
    wenn Schritt 4 das so festhielt. Expected: zehnmal ein Status 2xx.
-9. Run: `/usr/bin/python3 /tmp/lh-c-probe/delay.py 5`; Schritt 7 wiederholen → Anzahl NACHHER. Run:
+9. Run: `/usr/bin/python3 /tmp/lh-c-probe/delay.py 5`; Schritt 7 wiederholen → Anzahl NACHHER und die drei
+   letzten IDs danach. Run:
    `herdr agent list | jq -c '.result.agents[] | select(.name == "m6") | .agent_status'` — Expected: `"idle"`.
 10. Run: `herdr pane close --help` — die Syntax ablesen; P schließen. Run: `/usr/bin/python3 /tmp/lh-c-probe/serves.py`
     — Expected: kein `serve` auf PORT; sonst `/usr/bin/python3 /tmp/lh-c-probe/stop.py <pid>`.
 
-Im Bericht: VORHER, NACHHER, die IDs. Keine Entscheidung hängt allein daran (§10, „nur beobachten“): wächst
-die Zahl um etwa zehn, startet lean-ctx bei jedem Reload neu, und alte Einträge bleiben — das passt zu
-`changes` aus Schritt 4; bleibt sie gleich, passt es zu `stays`. Widerspricht das Ergebnis Schritt 4: beide
-Werte im Bericht nennen und mit BLOCKED enden — Task 8 und Task 9 hängen daran.
+Im Bericht: VORHER, NACHHER, die IDs vorher und nachher. Keine Entscheidung hängt allein daran (§10, „nur
+beobachten“). Stehen unter den drei letzten IDs nachher welche, die vorher fehlten, startet lean-ctx beim
+Reload neu — das passt zu `changes` aus Schritt 4, auch wenn die Anzahl gleich bleibt: lean-ctx kann tote
+Einträge wegräumen. Wächst die Zahl dazu um etwa zehn, bleiben die alten Einträge liegen. Dieselben drei
+IDs und dieselbe Zahl passen zu `stays`. Widerspricht das Ergebnis Schritt 4: beide Werte im Bericht nennen
+und mit BLOCKED enden — Task 8 und Task 9 hängen daran.
 
 ### Schritt 6 — Mess-Task 7: `discount` und `overrides`, `max_price`
 
@@ -646,12 +673,16 @@ Regel:
   Override-Preise an (Task 4, Schritt 3, markierte Stelle).
 - `max_price`: kein Code hängt daran — `rank` nimmt Override-Preise in den Deckel ohnehin auf (§6.3
   Schritt 7). Ergebnis nur festhalten.
+- Sind die Override-Preise Listenpreise (zweiter Fall), rechnet `ceiling` nach Task 4, Schritt 3 mit dem
+  rabattierten Override-Preis. Prüft OpenRouter `max_price` zugleich gegen den Listenpreis (4.), kann
+  `max_price_factor = 1.0` genau die rabattierten Endpoints ausschließen, deren Listenpreis über dem Deckel
+  liegt. Kein Code hängt daran; im Bericht nennen, damit der Betreiber einen Faktor über 1 wählt.
 
 ### Schritt 7 — Festhalten und Aufräumen
 
 Run: `rm -rf /tmp/lh-c-probe`
 
-@call remember_decision("lean-herdr providers plan C, task 1: <M1: production LOC after plan AB, dispatch N> <M3: mode=rw without c opens a WAL db without -wal/-shm and reads during an open writer; an insert then fails after ~200 ms with database is locked> <M16 (plan AB): location/reload re-reads OPENCODE_CONFIG <without body | with {}>; lean-ctx agent_id changes | stays -- plan C tasks 8/9 with | without exclude> <M6: registry entries before/after ten location/reload: X -> Y> <M7: override prices are already discounted | override prices get x (1 - discount); max_price is | is not checked against the override price>")
+@call remember_decision("lean-herdr providers plan C, task 1: <M1: production LOC after plan AB, dispatch N> <M3: mode=rw without c opens a WAL db without -wal/-shm and reads during an open writer; an insert then fails after ~200 ms with database is locked> <M16 (plan AB): location/reload re-reads OPENCODE_CONFIG <without body | with {}>; lean-ctx agent_id changes | stays -- plan C tasks 8/9 with | without exclude> <M6: registry entries before/after ten location/reload: X -> Y; the last three ids are new | the same> <M7: override prices are already discounted | override prices get x (1 - discount); max_price is | is not checked against the override price; max_price_factor 1.0 can | cannot drop a discounted endpoint>")
 
 Die Platzhalter in spitzen Klammern durch die gemessenen Aussagen ersetzen, bevor der Aufruf läuft.
 @phase-end
@@ -4111,6 +4142,9 @@ neu startet). Spec §6.2, §6.5, §8, D10, D16, D27, D31.
   lädt erneut, weil Soll ≠ Ist bleibt).
 - `reuse` bindet keine Session und tippt nichts: `/clear` tippt `dispatch` danach (`opencode.clear`, Task 9);
   die Bindung setzt Plan D in `dispatch.await_task`.
+- `launch` öffnet die `load_log`-Zeile auch, wenn `prepare` auf Port 0 zurückfällt und der Start danach
+  `opencode_no_server` meldet: eine Zeile für einen Pane, der nie lief. Hingenommen — die Aufräumung
+  aus Teil D beendet sie; der Docstring von `launch` sagt es.
 - `wait_for_agent_id(..., exclude: str | None = None)` — nimmt nur eine andere `agent_id`
 - Plan D hängt `observe.collect(..., with_activity=True)` an `refresh_llm` an (Markierung
   `# part D: collect with /activity here`).
@@ -4709,7 +4743,9 @@ Run: `uv run pytest -q tests/test_dispatch_uncovered_paths.py` — Expected: FAI
 
         Without an `openrouter/` model: `prepare` alone -- no refresh, no load row, no feedback.
         `refresh=False` is the keystroke: it loads the target order there is and ranks nothing.
-        `root` names the project whose pane this is.
+        `root` names the project whose pane this is. The load row opens even when `prepare`
+        fell back to port 0 and the start then answers `opencode_no_server`: a row for a pane
+        that never ran, which part D's cleanup ends.
         """
         cfg = providers_cfg or ProvidersSettings()
         slug = model_slug(model)
@@ -6544,7 +6580,9 @@ Run (in WT): `uv run python /tmp/lh-c-accept/datadir.py` — die Ausgabe ist DAT
 ### Schritt 6 — direkter Request und `llm generate`
 
 1. Run (in WT): `uv run python /tmp/lh-c-accept/direct.py SLUG` — Expected: die zweite und dritte Angabe
-   sind derselbe Anbieter.
+   nennen denselben Anbieter, nicht unbedingt dieselbe Zeichenkette: `provider_name` der Endpoints und
+   `provider` der Chat-Antwort können ihn verschieden schreiben (die Zuordnung legt Mess-Task 11 in Plan D
+   fest). Weichen sie nur in der Schreibweise ab: beide im Bericht nennen.
 2. Run (in WT): `uv run python /tmp/lh-c-accept/llmsent.py ~/Scripts/lh-providers-probe` — Expected: die zweite
    Zeile nennt das Modell und ein `provider`-Objekt mit `order` und `allow_fallbacks: true`, gleich
    `lean-herdr providers list` für `llm:<model>`.
@@ -6560,7 +6598,10 @@ Run (in WT): `uv run python /tmp/lh-c-accept/datadir.py` — die Ausgabe ist DAT
 
 2. Im Terminal des Orchestrators: `Plan spec docs/specs/2026-09-18-probe-providers-design.md as probe and run it`.
 3. Sobald `lean-herdr plan show probe` die erste Task als `done` zeigt: die Schwelle aus Schritt 5.1 so ändern,
-   dass wieder eine andere Spitze gilt, und `lean-herdr providers apply` — Expected: `builder` `written`.
+   dass die aktuelle Spitze (die aus 5.4) ausdrücklich ausfällt und ein anderer Endpoint besteht — etwa
+   `min_uptime` knapp über ihrer Uptime oder `quantizations` ohne ihre Quantisierung. Besteht die aktuelle
+   Spitze weiter, kann die Wechselregel (Spec §6.4) sie halten, und `apply` antwortet `unchanged`. Dann
+   `lean-herdr providers apply` — Expected: `builder` `written`.
 4. Den Lauf bis `done` beobachten, ohne einzugreifen.
 
 Expected:

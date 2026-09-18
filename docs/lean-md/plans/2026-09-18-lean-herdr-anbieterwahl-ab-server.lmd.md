@@ -7,22 +7,44 @@ crp: compact
 @import .lean-ctx/lean-md/plan-recipes /
 
 @define py_gate(paths)
-<!-- Python pre-commit bar: ruff format on the paths, ruff check, ty check, full test suite -->
+<!-- Python pre-commit bar: ruff format on the paths, ruff check, ty check, new files into the index, full test suite -->
 1. Run: `uv run ruff check --select I --fix {{ paths }}` — sortiert die Importe (I001).
 2. Run: `uv run ruff format {{ paths }}` — Expected: höchstens Leerzeilen an den Stellen, an denen ein
    Block eingefügt wurde; formatiert es mehr um, weicht der Code vom Plan ab: die Stelle im Bericht nennen.
 3. Run: `uv run ruff check .` — Expected: keine Befunde.
 4. Run: `uv run ty check` — Expected: keine Befunde.
-5. Run: `uv run pytest -q` — Expected: PASS.
+5. Run: `git add --intent-to-add {{ paths }}` — trägt neue Dateien ohne Inhalt in den Index ein:
+   `tests/test_language.py` liest nur `git ls-files` und prüft eine neue Datei so schon in diesem Gate,
+   nicht erst in der nächsten Task. Versionierte Dateien bleiben, wie sie sind; ein Verzeichnis nimmt
+   seine neuen, nicht ignorierten Dateien mit.
+6. Run: `uv run pytest -q` — Expected: PASS.
 @define-end
 
 @define copies()
-<!-- Re-render this repo's checked-in copies and the template lock after a template change -->
-1. Run: `uv run lean-herdr workspace init --update`
-2. Expected: eine JSON-Zeile mit `"ok": true`; in `templates` steht kein Eintrag `edited`, `diverged`
-   oder `unknown`. Sonst: den Eintrag im Bericht nennen und mit BLOCKED enden — eine Handänderung
-   an einer Kopie wird nicht überschrieben.
-3. Run: `uv run pytest -q tests/test_templates.py` — Expected: PASS.
+<!-- Re-render the checked-in template copies and the lock in THIS worktree, without the opencode warm-up -->
+Nicht `uv run lean-herdr workspace init --update`: es findet seine Wurzel über
+`git rev-parse --git-common-dir` und schriebe aus einem verknüpften Worktree in den Haupt-Checkout, und
+sein Aufwärmen kann unter opencode 2.0 den geteilten Hintergrund-Service starten (Spec D28, §12).
+
+1. Die Datei `/tmp/lh-copies.py` anlegen (eine vorhandene überschreiben) — mit dem Werkzeug zum Anlegen
+   von Dateien, weder Heredoc noch `python -c` (die Shell-Allowlist lässt beides nicht durch):
+
+       """Re-render this worktree's template copies and lock -- no warm-up, no main checkout."""
+
+       import json
+       from pathlib import Path
+
+       from lean_herdr import initcmd
+
+       initcmd._warm_opencode = lambda root, **_: False
+       print(json.dumps(initcmd.workspace_init(root=Path.cwd(), update=True)))
+
+2. Run (im Root des Worktrees dieses Plans): `uv run python /tmp/lh-copies.py`
+3. Expected: eine JSON-Zeile mit `"ok": true` und `"root"` = `git rev-parse --show-toplevel` (dieser
+   Worktree, nicht der Haupt-Checkout); in `templates` steht kein Eintrag `edited`, `diverged` oder
+   `unknown`. Sonst: den Eintrag im Bericht nennen und mit BLOCKED enden — eine Handänderung an einer
+   Kopie wird nicht überschrieben.
+4. Run: `uv run pytest -q tests/test_templates.py` — Expected: PASS.
 @define-end
 
 @define loc(names)
@@ -479,12 +501,12 @@ beim Server des Panes (`/api/session/active`) und sucht nach der Frist den Fehle
 `opencode.db`. claude-Panes starten unverändert, über denselben Startweg.
 
 - **Task 1** — Messungen M1, M2, M5, M17, M4, M13, M9, M14, M16, M15, M12 (Controller); vor jedem Code.
-- **Task 2** — `opencode.py`: Konstanten, Dateien, `free_port`, `serve_line`, `model_ref`, `Launch`, `prepare`, Client `Server`, `verify`; `StubServer`/`serve`; Datenverzeichnis je Test.
-- **Task 3** — `server_for`, `capture_session`, `find_session`, `clear`, `last_error`.
-- **Task 4** — `herdr.free_pane` öffentlich mit `INTERRUPT_KEY = "ctrl+c"`; `opencode.start` (Server, erste Session, Oberfläche; zweiter Versuch).
+- **Task 2** — `opencode.py`: Konstanten, Dateien, `free_port`, `serve_line`, `model_ref`, `Launch`, `prepare`, Client `Server`, `verify`; `StubServer`/`serve`; Datenverzeichnis je Test. Bedingt (M15): `serve_line` mit `trap`.
+- **Task 3** — `server_for`, `capture_session`, `find_session`, `clear`, `last_error`; `export.opencode_messages` liest `opencode.db` ohne `immutable` (Spec §5).
+- **Task 4** — `herdr.free_pane` öffentlich mit `INTERRUPT_KEY = "ctrl+c"`, `min_herdr_version` 0.9.1; `opencode.start` (Server, erste Session, Oberfläche; zweiter Versuch).
 - **Task 5** — `dispatch`: `agent_args` für opencode leer, Start über `opencode.start`, `opencode.clear`, Session erfassen, `last_error` mit `role`/`rang_at`.
-- **Task 6** — `workspace.start_orchestrator` über `opencode.start`; Tastendruck ohne zweiten Versuch (`handlers`).
-- **Task 7** — README, INSTALL, Abschlussmessung LOC und Importe.
+- **Task 6** — `workspace.start_orchestrator` über `opencode.start`; Tastendruck ohne zweiten Versuch (`handlers`). Bedingt (M17): `workspace init` wärmt über einen eigenen Server (Spec §4.6).
+- **Task 7** — README, INSTALL, Kommentar zu leerem `model` im Config-Template, Abschlussmessung LOC und Importe.
 - **Task 8** — Abnahme in einem Wegwerf-Repository (Controller).
 
 ## Architecture
@@ -497,16 +519,20 @@ lean_herdr/opencode.py     neu: CONFIG_ENV, PASSWORD_ENV, USER, HOST, CALL_TIMEO
                            NO_SERVER, prepare, Server (info, health, create_session, active,
                            messages, reload), verify (Task 2); server_for, capture_session,
                            find_session, clear, last_error (Task 3); start (Task 4)
+lean_herdr/export.py       ~ opencode_messages: mode=ro ohne immutable (Task 3)
 lean_herdr/herdr.py        ~ INTERRUPT_KEY, _free_pane -> free_pane (Task 4)
+lean_herdr/plugin/herdr-plugin.toml  ~ min_herdr_version 0.9.1 (Task 4)
 lean_herdr/dispatch.py     ~ agent_args, dispatch(): prepare, pane_run, opencode.start, opencode.clear;
                            await_task(): rang_at, capture_session, last_error (Task 5)
 lean_herdr/workspace.py    ~ start_orchestrator(): prepare, pane_run(setup), opencode.start (Task 6)
 lean_herdr/handlers.py     ~ nur bedingt: KEYSTROKE_READY_TIMEOUT_S (Task 6, Mess-Task 13)
+lean_herdr/initcmd.py      ~ nur bedingt: _warm_opencode über einen eigenen serve (Task 6, Mess-Task 17)
+lean_herdr/templates/config.toml  ~ Kommentar zu leerem model; Kopie + Lock (Task 7)
 tests/conftest.py          + no_user_lean_ctx_data (Task 2), opencode_server (Task 5)
 tests/doubles.py           + STUB_SESSION, StubServer, serve, tui_argv, process_info (Task 2)
 tests/test_opencode.py     neu (Tasks 2-4)
-tests: test_herdr (Task 4); test_dispatch, test_dispatch_await (Task 5);
-       test_workspace, test_handlers (Task 6)
+tests: test_export (Task 3); test_herdr (Task 4); test_dispatch, test_dispatch_await (Task 5);
+       test_workspace, test_handlers, nur bedingt test_initcmd (Task 6)
 README.md, INSTALL.md (Task 7)
 ```
 
@@ -526,7 +552,7 @@ Wiederverwendet: `herdr.start_agent`, `Herdr.pane_run`/`pane_process_info`/`agen
 ## Global Constraints
 
 - Task 1 läuft vor jedem Code. Ihre BLOCKED-Bedingungen (M4, M5, M9, M12, M14, M15, M16, M17) halten
-  den Plan an; die bedingten Schritte in Task 2, 3 und 6 setzen ihre Messwerte ein.
+  den Plan an; die bedingten Schritte in Task 2 und 6 setzen ihre Messwerte ein.
 - Die Übergabe AB → C des Index gilt wörtlich: `herdr.INTERRUPT_KEY`, `herdr.free_pane`,
   `dispatch.agent_args` (opencode → `[]`), die Konstanten, Funktionen und Klassen von `opencode.py`
   samt Signaturen. Wörtlich im Code stehen danach (Plan C ersetzt genau diese Aufrufstellen):
@@ -554,11 +580,14 @@ Wiederverwendet: `herdr.start_agent`, `Herdr.pane_run`/`pane_process_info`/`agen
   Test-Thread ist erlaubt. Kein Test schreibt ins echte lean-ctx-Datenverzeichnis (`tests/conftest.py`,
   Task 2) oder liest das echte `opencode.db` (Tests patchen `find_session`/`session_error` oder geben
   `db_path`). Ausnahmen: Task 1 und Task 8.
+- Kein Schritt außer Task 1 und Task 8 ruft `lean-herdr workspace init`: Kopie und Lock eines Templates
+  schreibt `@call copies()` in den Worktree dieses Plans, ohne Aufwärmen.
 - Reihenfolge: Task 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8.
 - Nicht-Ziele (§12, §15): keine Anbieterwahl, keine `load_log`-Zeile, keine Datenbank, kein
   `location/reload`-Aufruf im Ablauf (nur der Client `Server.reload` für Plan C); kein Schreiben in
   `opencode.db`, kein `PATCH /config`; weder der geteilte Hintergrund-Service noch `--standalone`;
-  keine Aufräumung von `.secret`/`.session` (Plan D); `initcmd` (Aufwärmen) bleibt, wie es ist.
+  keine Aufräumung von `.secret`/`.session` (Plan D); `initcmd` (Aufwärmen) ändert sich nur im
+  bedingten Schritt von Task 6 (M17, Spec §4.6).
 
 @phase "task-1"
 ## Task 1: Messungen M1, M2, M5, M17, M4, M13, M9, M14, M16, M15, M12
@@ -625,9 +654,9 @@ Run: `/usr/bin/python3 /tmp/lh-ab-probe/imports.py WT` — Expected: `modules 18
    `git -C ~/Scripts/lh-ab-m17 commit -q --allow-empty -m "chore: probe"`.
 2. Run: `opencode service status` — S1 festhalten. Run: `cd ~/Scripts/lh-ab-m17 && lean-herdr workspace init`
    — Expected: `"ok": true`; `warmed` festhalten (`true`: `init` hat opencode einmal abgebrochen
-   gebootstrappt). Run: `opencode service status` — S2 festhalten. S1 `stopped` und S2 läuft: im
-   Bericht als Befund nennen (das Aufwärmen von `init` startet unter 2.0 den geteilten Service; nicht
-   Teil dieses Plans).
+   gebootstrappt). Run: `opencode service status` — S2 festhalten. S1 `stopped` und S2 läuft: das
+   Aufwärmen von `init` startet unter 2.0 den geteilten Service — im Bericht nennen; Task 6 wendet dann
+   ihren bedingten Schritt 4 an (Spec §4.6).
 3. Run: `/usr/bin/python3 /tmp/lh-ab-probe/secret.py m17`; Run: `/usr/bin/python3 /tmp/lh-ab-probe/port.py` → PORT1.
 4. Run: `herdr pane split --current --direction right --cwd R --no-focus --env OPENCODE_CONFIG=/tmp/lh-ab-probe/none.json` → P1
    (die Datei gibt es nicht — wie bei einer Rolle ohne Soll-Rangfolge).
@@ -665,10 +694,17 @@ Hänger in 9 erst der vollständige Neustart: BLOCKED (D32 — der zweite Versuc
 Stelle, etwa nach `opencode.start`). T_session_kalt ohne Hänger festhalten — Schritt 6 legt damit
 `SESSION_TIMEOUT_S` fest; lag T_session_kalt nahe an 12 s, im Bericht nennen.
 
+Hing einer der Schritte 7–9, obwohl 4.2 `warmed: true` meldete, oder startete das Aufwärmen in 4.2 den
+geteilten Service (S1 `stopped`, S2 läuft): Task 6 wendet ihren bedingten Schritt 4 an — `init` wärmt
+dann über einen eigenen `serve` statt über `opencode debug` (Spec §4.6). Sonst bleibt `initcmd`, wie es
+ist.
+
 ### Schritt 5 — M4: Passwort, Server und Oberfläche an P1
 
 Am Pane mit dem laufenden Agent `m17` (hing in 4.11 Schritt 7 oder 8, dann der zweite Server auf PORT2
-statt PORT1 und dessen Session statt S17).
+statt PORT1 und dessen Session statt S17). Die Probe hat vor dem `export` (4.5) nicht die `PATH`-Zeile
+aus TP2 getippt, die Spec §10.4 nennt: sie ändert nur `PATH`, und gemessen wird hier, ob das Passwort
+aus der Datei den Server erreicht und weder im Scrollback noch in `process-info` steht.
 
 1. Run: `curl -s -o /dev/null -w '%{http_code}\n' --netrc-file /tmp/lh-ab-probe/m17.netrc http://127.0.0.1:PORT1/api/info`
    — Expected: `200`. Ohne `--netrc-file …` — Expected: `401`. Mit `-u opencode:wrong` — Expected: `401`.
@@ -754,9 +790,9 @@ Form, S2 = S1, eine laufende Session, die `active` nicht nennt, oder S2 mit ande
    Expected: `api find_error` nennt den Fehler; `db find_error, immutable` und
    `db find_error, without immutable` festhalten, ebenso die ausgegebenen Einträge und `api cursor`.
    `api find_error` ist `None`: BLOCKED — die Form in den Bericht, `last_error` liest sie nicht.
-   `db … immutable` ist `None`, `db … without immutable` nicht: Task 3 hat dafür einen bedingten
-   Schritt. Beide `db`-Werte `None`: im Bericht nennen (der Weg ohne Server fände den Fehler nicht;
-   kein BLOCKED). Danach Run: `herdr pane close P4` — jeder offene Split halbiert den Pane des
+   Beide `db`-Werte nur festhalten: Task 3 liest `opencode.db` in jedem Fall ohne `immutable` (Spec §5).
+   Ist auch `db … without immutable` `None`: im Bericht nennen (der Weg ohne Server fände den Fehler
+   nicht; kein BLOCKED). Danach Run: `herdr pane close P4` — jeder offene Split halbiert den Pane des
    Controllers.
 6. Run: `/usr/bin/python3 /tmp/lh-ab-probe/secret.py m16`; PORT6 aus `port.py`;
    Run: `herdr pane split --current --direction right --cwd R --no-focus --env OPENCODE_CONFIG=/tmp/lh-ab-probe/m16-config.json` → P5
@@ -794,8 +830,9 @@ Am Pane P3 (Agent `m9`, Server auf PORT4).
    und 2 (→ A') wiederholen. Expected: T2 = T1 und A' = A.
 4. Run: `herdr pane close --help` — die Syntax ablesen; P3 schließen; `delay.py 3`; Run:
    `test -d /proc/SERVE && echo alive || echo gone` — Expected: `gone`. Bei `alive`:
-   `/usr/bin/python3 /tmp/lh-ab-probe/stop.py SERVE` und den Befund in den Bericht (die Spec nimmt an,
-   dass `serve` mit der Shell endet; kein BLOCKED für diesen Plan).
+   `/usr/bin/python3 /tmp/lh-ab-probe/stop.py SERVE` und den Befund in den Bericht; Task 2 wendet dann
+   ihren bedingten Schritt 5 an — `serve_line` hängt ein `trap` an, das den Server mit der Shell beendet
+   (Spec §4).
 
 `agent_id` in 2 `None`, oder T2 ≠ T1, oder A' ≠ A: BLOCKED (Waiter und Lebensdauer eines Arbeiters
 hängen daran).
@@ -833,7 +870,7 @@ Läuft ein hängender `serve` nach `kill %%` weiter, oder antwortet der zweite `
 
 Die Messwerte in den folgenden Text setzen (jede spitze Klammer), dann festhalten:
 
-@call remember_decision("lean-herdr AB measurements (opencode 2.0): BASE <commit>; dispatch.py 662 production LOC and 5624 in sum at BASE; import lean_herdr.report <µs> cumulative, 188 modules. opencode <version>, herdr <version>. M17: first bootstrap after workspace init <hangs in serve | in POST /api/session | in the TUI | does not hang>; second attempt <carries>; T_session_cold <s>; plugin footer <meaning>. M4: password via typed export from a 0600 file reaches serve (200, 401 without or with a wrong password), not in scrollback or process-info; the TUI argv carries --server URL --session S as separate elements; agent_session null. M13 warm: serve <s>, POST /api/session <s>, TUI <s>, agent_id <s>; SESSION_TIMEOUT_S <value>; KEYSTROKE_READY_TIMEOUT_S <value>. M9: /api/session/active <shape>; after a typed /clear the next prompt runs in a new session with the same agent, model and directory. M14: error in GET /api/session/S/message <shape>, find_error finds it; opencode.db immutable <finds | misses>, without immutable <finds | misses>. M16: serve loads OPENCODE_CONFIG; POST /api/location/reload <without body | with {}> re-reads it, TUI stays idle, lean-ctx agent_id <changes | stays>. M15: lean-ctx runs under serve; PID and agent_id survive a typed /clear; serve <ends | survives> with pane close. M12: serve on a taken port <exits | hangs>; kill %% ends it; a second serve on a new port answers.")
+@call remember_decision("lean-herdr AB measurements (opencode 2.0): BASE <commit>; dispatch.py 662 production LOC and 5624 in sum at BASE; import lean_herdr.report <µs> cumulative, 188 modules. opencode <version>, herdr <version>. M17: workspace init warmed <true | false> and <started | left alone> the shared service (before <state>, after <state>); first bootstrap after workspace init <hangs in serve | in POST /api/session | in the TUI | does not hang>; second attempt <carries>; T_serve_cold <s>, T_session_cold <s>; plugin footer <meaning>; init warm-up over a private serve (task 6 step 4) <needed | not needed>. M4: password via typed export from a 0600 file reaches serve (200, 401 without or with a wrong password), not in scrollback or process-info; the TUI argv carries --server URL --session S as separate elements; agent_session null. M13 warm: serve <s>, POST /api/session <s>, TUI <s>, agent_id <s>; SESSION_TIMEOUT_S <value>; KEYSTROKE_READY_TIMEOUT_S <value>. M9: /api/session/active <shape>; after a typed /clear the next prompt runs in a new session with the same agent, model and directory. M14: error in GET /api/session/S/message <shape>, find_error finds it; opencode.db immutable <finds | misses>, without immutable <finds | misses>. M16: serve loads OPENCODE_CONFIG; POST /api/location/reload <without body | with {}> re-reads it, TUI stays idle, lean-ctx agent_id <changes | stays>. M15: lean-ctx runs under serve; PID and agent_id survive a typed /clear; serve <ends | survives> with pane close (<no trap | trap in serve_line>). M12: serve on a taken port <exits | hangs>; kill %% ends it; a second serve on a new port answers.")
 @phase-end
 
 @phase "task-2"
@@ -843,7 +880,8 @@ Die Messwerte in den folgenden Text setzen (jede spitze Klammer), dann festhalte
 `tests/doubles.py`.
 
 **Consumes:** Task 1 (M4: Basic-Auth als `opencode`, `GET /api/info`; M9: Form von
-`/api/session/active`; M13: `SESSION_TIMEOUT_S`; M16: Form von `POST /api/location/reload`).
+`/api/session/active`; M13: `SESSION_TIMEOUT_S`; M15: ob ein Hintergrund-`serve` `herdr pane close`
+überlebt; M16: Form von `POST /api/location/reload`).
 
 @call recall_context("lean-herdr AB measurements")
 
@@ -1765,7 +1803,41 @@ ersetzen (die Werte aus Task 1 eingesetzt).
 `test_reload_posts_location_reload` nach `assert stub.seen[-1][:2] == ("POST", "/api/location/reload")`
 die Zeile `assert stub.seen[-1][3] == {}` einfügen.
 
-Sonst diesen Schritt überspringen und das im Bericht sagen.
+**Nur wenn Task 1 (M15, Schritt 9.4) `alive` festgehalten hat — ein Hintergrund-`serve` überlebt
+`herdr pane close`:** `serve_line` hängt ein `trap` an, das den Server mit der Shell beendet (Spec §4).
+zsh expandiert `$!` in den doppelten Anführungszeichen, wenn der `trap`-Befehl läuft — direkt nach dem
+`&`, also zur PID dieses Servers; nach `KILL_JOB_LINE` setzt die zweite `serve_line` des zweiten
+Versuchs den `trap` neu, auf ihren eigenen Server.
+
+1. `lean_herdr/opencode.py`, in `serve_line`: vor dem schließenden `"""` des Docstrings, hinter einer
+   Leerzeile, einfügen
+
+           A background `serve` outlived `herdr pane close` (measured before this
+           shipped, provider-choice spec §4), so the line also sets a trap that
+           ends it with the shell. `$!` is expanded when the trap is set, right
+           after the `&`: a retry's second line, after KILL_JOB_LINE, points the
+           trap at its own server.
+
+   und die Zeile `return f"opencode serve --hostname {HOST} --port {port} > /dev/null 2>&1 &"` ersetzen
+   durch
+
+           return (
+               f"opencode serve --hostname {HOST} --port {port} > /dev/null 2>&1 &"
+               ' trap "kill $! 2>/dev/null" EXIT HUP'
+           )
+
+2. `tests/test_opencode.py`, in `test_the_server_runs_as_a_silent_background_job_on_localhost`: die
+   Zeile `assert serve_line(4100) == "opencode serve --hostname 127.0.0.1 --port 4100 > /dev/null 2>&1 &"`
+   ersetzen durch
+
+           assert serve_line(4100) == (
+               "opencode serve --hostname 127.0.0.1 --port 4100 > /dev/null 2>&1 &"
+               ' trap "kill $! 2>/dev/null" EXIT HUP'
+           )
+
+   Die übrigen Tests vergleichen mit `serve_line(…)` selbst und bleiben, wie sie sind.
+
+Trifft keine der drei Bedingungen zu: diesen Schritt überspringen und das im Bericht sagen.
 
 Run: `uv run pytest -q tests/test_opencode.py` — Expected: PASS.
 
@@ -1780,8 +1852,8 @@ Run: `uv run pytest -q tests/test_opencode.py` — Expected: PASS.
 @phase "task-3"
 ## Task 3: `server_for`, `capture_session`, `find_session`, `clear`, `last_error`
 
-**Files:** Modify `lean_herdr/opencode.py`, `tests/test_opencode.py`; nur bedingt (Schritt 3)
-`lean_herdr/export.py`, `tests/test_export.py`.
+**Files:** Modify `lean_herdr/opencode.py`, `tests/test_opencode.py`, `lean_herdr/export.py`,
+`tests/test_export.py`.
 
 **Consumes:** Task 2 (`Server`, `secret_path`, `session_path`, `ensure_files_dir`, `_write_private`;
 `StubServer`, `serve`, `tui_argv`, `process_info`); Task 1 (M4: `argv` unter
@@ -2364,10 +2436,11 @@ und ans Dateiende (nach `verify`) anhängen:
 
 Run: `uv run pytest -q tests/test_opencode.py` — Expected: PASS.
 
-### Schritt 3 — bedingt: `opencode.db` samt WAL lesen (M14)
+### Schritt 3 — `opencode.db` samt WAL lesen (Spec §5)
 
-**Nur wenn Task 1 (M14) festgehalten hat: `db find_error, immutable` ist `None`,
-`db find_error, without immutable` nennt den Fehler.** Sonst überspringen und das im Bericht sagen.
+Ohne Bedingung (Task 1, M14, hält die Wirkung nur fest): mit `immutable=1` liest SQLite die WAL-Datei nicht und
+sieht die jüngsten Nachrichten nicht — genau die des abgestürzten Auftrags, dessen Fehler `last_error`
+ohne Server in `opencode.db` sucht.
 
 1. `tests/test_export.py` (importiert `json`, `sqlite3` und `session_error` schon), ans Dateiende
    anhängen:
@@ -2375,7 +2448,8 @@ Run: `uv run pytest -q tests/test_opencode.py` — Expected: PASS.
        def test_the_opencode_store_is_read_with_what_still_sits_in_the_wal(tmp_path):
            """A session that failed a moment ago lives in the WAL until opencode checkpoints.
 
-           `immutable=1` reads the main file only and misses it (measured 2026-09-18).
+           `immutable=1` reads the main file only and misses it (reproduced on a WAL database,
+           2026-09-18).
            """
            path = tmp_path / "opencode.db"
            writer = sqlite3.connect(path)
@@ -2397,28 +2471,25 @@ Run: `uv run pytest -q tests/test_opencode.py` — Expected: PASS.
 
        Read-only, without `immutable`: opencode keeps its newest writes in the
        WAL, and `immutable=1` would hide exactly the session that just failed
-       (measured 2026-09-18). In WAL mode a reader never blocks the writer.
+       (reproduced 2026-09-18). In WAL mode a reader never blocks the writer.
 
    und `f"file:{path}?mode=ro&immutable=1"` durch `f"file:{path}?mode=ro"` ersetzen.
 
    Run: `uv run pytest -q tests/test_export.py` — Expected: PASS.
 
-In Schritt 4 dann `lean_herdr/export.py tests/test_export.py` zu den Pfaden von `verify`, `py_gate`
-und `commit` nehmen.
-
 ### Schritt 4 — Messen, prüfen, committen
 
-@call loc(opencode)
-@call verify(lean_herdr/opencode.py tests/test_opencode.py)
-@call py_gate(lean_herdr/opencode.py tests/test_opencode.py)
-@call commit("lean_herdr/opencode.py tests/test_opencode.py", "feat(opencode): find a pane's server, capture an order's session, and read its error")
+@call loc(opencode export)
+@call verify(lean_herdr/opencode.py lean_herdr/export.py tests/test_opencode.py tests/test_export.py)
+@call py_gate(lean_herdr/opencode.py lean_herdr/export.py tests/test_opencode.py tests/test_export.py)
+@call commit("lean_herdr/opencode.py lean_herdr/export.py tests/test_opencode.py tests/test_export.py", "feat(opencode): find a pane's server, capture an order's session, and read its error -- the WAL included")
 @phase-end
 
 @phase "task-4"
 ## Task 4: `herdr.free_pane` öffentlich, `INTERRUPT_KEY`; `opencode.start`
 
-**Files:** Modify `lean_herdr/herdr.py`, `lean_herdr/opencode.py`, `tests/test_herdr.py`,
-`tests/test_opencode.py`.
+**Files:** Modify `lean_herdr/herdr.py`, `lean_herdr/opencode.py`, `lean_herdr/plugin/herdr-plugin.toml`,
+`tests/test_herdr.py`, `tests/test_opencode.py`.
 
 **Consumes:** Task 2 (`Launch`, `NO_SERVER`, `verify`, `free_port`, `serve_line`, `model_ref`,
 `Server`, `KILL_JOB_LINE`, `SESSION_TIMEOUT_S`, `VERIFY_CALL_TIMEOUT_S`); Task 3 (`_remember`,
@@ -2434,7 +2505,7 @@ und `commit` nehmen.
   — Antworten: die von `start_agent` unverändert, bei Erfolg zusätzlich `"session": S`; dazu
   `{"ok": False, "error": "opencode_no_server" | "opencode_no_session" | "pane_run_failed"}`
 
-### Schritt 1 — `free_pane` und `INTERRUPT_KEY`
+### Schritt 1 — `free_pane`, `INTERRUPT_KEY` und `min_herdr_version`
 
 `lean_herdr/herdr.py`:
 
@@ -2478,6 +2549,11 @@ und `commit` nehmen.
    `_free_pane(` → `free_pane(`; nach der Zeile `assert len(keys) == 2, …` einfügen:
 
            assert [key[3:] for key in keys] == [["w8:p5", INTERRUPT_KEY]] * 2
+
+`lean_herdr/plugin/herdr-plugin.toml`: `min_herdr_version = "0.8.0"` (Zeile 4) →
+`min_herdr_version = "0.9.1"`. `ctrl+c` ist nur auf 0.9.1 gemessen (Spec §2.6), und die Spec setzt
+0.9.1 voraus (Kopf, „Betrifft“). Kein Test liest den Wert: `tests/test_manifest.py` prüft Events und
+Aktionen.
 
 Run: `uv run pytest -q tests/test_herdr.py` — Expected: PASS.
 
@@ -2846,9 +2922,9 @@ erste Session hier, die Oberfläche in `start_agent` (`opencode_stuck`).
 ### Schritt 4 — Messen, prüfen, committen
 
 @call loc(opencode herdr)
-@call verify(lean_herdr/herdr.py lean_herdr/opencode.py tests/test_herdr.py tests/test_opencode.py)
+@call verify(lean_herdr/herdr.py lean_herdr/opencode.py lean_herdr/plugin/herdr-plugin.toml tests/test_herdr.py tests/test_opencode.py)
 @call py_gate(lean_herdr/herdr.py lean_herdr/opencode.py tests/test_herdr.py tests/test_opencode.py)
-@call commit("lean_herdr/herdr.py lean_herdr/opencode.py tests/test_herdr.py tests/test_opencode.py", "feat(opencode): one start path -- a server per pane, the first session over the API, then the TUI")
+@call commit("lean_herdr/herdr.py lean_herdr/opencode.py lean_herdr/plugin/herdr-plugin.toml tests/test_herdr.py tests/test_opencode.py", "feat(opencode): one start path -- a server per pane, the first session over the API, then the TUI")
 @phase-end
 
 @phase "task-5"
@@ -3331,13 +3407,16 @@ Commit Logik nach `opencode.py` ziehen.
 ## Task 6: `workspace.start_orchestrator` über `opencode.start`; der Tastendruck
 
 **Files:** Modify `lean_herdr/workspace.py`, `tests/test_workspace.py`, `tests/test_handlers.py`; nur
-bedingt (Schritt 3) `lean_herdr/handlers.py`.
+bedingt (Schritt 3) `lean_herdr/handlers.py`; nur bedingt (Schritt 4) `lean_herdr/initcmd.py`,
+`tests/test_initcmd.py`.
 
 **Consumes:** Tasks 2–5 (`NO_SERVER`, `prepare`, `config_path`, `start`, `serve_line`,
 `KILL_JOB_LINE`, `secret_path`; `STUB_SESSION`, Fixture `opencode_server`); Task 1 (M13:
-`KEYSTROKE_READY_TIMEOUT_S`).
+`KEYSTROKE_READY_TIMEOUT_S`; M17: ob das Aufwärmen von `workspace init` den geteilten Service startet
+oder der erste Start trotz `warmed: true` hängt); für Schritt 4 aus Task 2 `verify`, `free_port`,
+`Server`, `HOST`, `PASSWORD_ENV`, `SECRET_BYTES`, `StubServer`, `serve`.
 
-@call recall_context("lean-herdr AB measurements M13")
+@call recall_context("lean-herdr AB measurements M13 M17")
 
 **Interfaces — Produces:**
 - `start_orchestrator` (damit `workspace up` und der Tastendruck): opencode-Orchestrator mit
@@ -3351,6 +3430,9 @@ bedingt (Schritt 3) `lean_herdr/handlers.py`.
   `launch = opencode.prepare(ORCHESTRATOR_AGENT, opencode.config_path("orchestrator"))`.
 - Tastendruck bei stillem Server: ein Server, kein zweiter, Notification `lean-herdr: opencode_no_server`.
   Inject bleibt getippt (`handle_inject` unverändert).
+- Nur bedingt (Schritt 4): `initcmd.WARM_STOP_S = 3.0`;
+  `initcmd._warm_opencode(root, *, spawn=subprocess.Popen, verify=opencode.verify) -> bool` —
+  ein eigener `opencode serve`, nie ein `debug`-Befehl; `workspace_init` ruft `_warm_opencode(base)`.
 
 ### Schritt 1 — Tests zuerst
 
@@ -3690,21 +3772,326 @@ und über der Zeile, als letzten Absatz des Kommentars, einfügen (die Werte aus
 `tests/test_handlers.py` braucht keine Änderung: `test_the_keystroke_waits_longer_than_the_agent_takes_to_register`
 prüft weiter, dass der Wert über der warmen Messung und unter `ready_timeout_s` liegt.
 
-Run: `uv run pytest -q tests/test_handlers.py` — Expected: PASS. In Schritt 4 dann
+Run: `uv run pytest -q tests/test_handlers.py` — Expected: PASS. In Schritt 5 dann
 `lean_herdr/handlers.py` zu den Pfaden von `verify`, `py_gate` und `commit` nehmen.
 
-### Schritt 4 — Messen, prüfen, committen
+### Schritt 4 — bedingt: `workspace init` wärmt über einen eigenen Server (M17, Spec §4.6)
 
-@call loc(workspace handlers)
+**Nur wenn Task 1 (M17) festgehalten hat: das Aufwärmen von `workspace init` startete den geteilten
+Service (Schritt 4.2: S1 `stopped`, S2 läuft), oder der erste Start hing, obwohl 4.2 `warmed: true`
+meldete (einer der Schritte 4.7–4.9).** Sonst überspringen und das im Bericht sagen.
+
+`initcmd._warm_opencode` bricht dann kein `opencode debug agent` mehr ab — `debug`-Befehle laufen unter
+2.0 über den geteilten Service und starten ihn —, sondern wärmt wie ein Pane: ein Kindprozess
+`opencode serve --hostname 127.0.0.1 --port <frei>` mit `cwd` = Wurzel und einem Zufallspasswort nur in
+seiner Umgebung (`opencode.PASSWORD_ENV`, nie in `argv`), `opencode.verify`, dann
+`opencode.Server(port, secret).create_session(agent=OPENCODE_ORCHESTRATOR, model=None, directory=root,
+timeout_s=WARM_TIMEOUT_S)` — der Abbruch ist wie in 1.x das Aufwärmen —, zuletzt SIGTERM und nach
+`WARM_STOP_S` = 3 s SIGKILL. Wirft nie; `warmed` meldet, ob der Server antwortete. `spawn`
+(`subprocess.Popen`) und `verify` (`opencode.verify`) sind Parameter wie `runner`, und in
+`tests/test_initcmd.py` ersetzt eine autouse-Fixture das ganze Aufwärmen: kein Test startet opencode.
+Die Zeilenangaben gelten für die unveränderte Datei (`b12dc40`; Tasks 2–6 berühren beide Dateien
+nicht).
+
+Tests zuerst, `tests/test_initcmd.py`:
+
+1. Die Importzeilen von `import json` bis `from tests.doubles import Completed, FakeProc, undecodable, which_stub`
+   (`test_initcmd.py:3-16`) ersetzen durch:
+
+       import json
+       import os
+       import subprocess
+       import tomllib
+       from pathlib import Path
+       from typing import Any
+
+       import pytest
+
+       from lean_herdr import initcmd, opencode
+       from lean_herdr.checkcmd import TEMP_IGNORE
+       from lean_herdr.initcmd import WARM_STOP_S, _warm_opencode, workspace_init
+       from lean_herdr.settings import OVERLAY_PATH, SETTINGS_PATH
+       from lean_herdr.templating import DEFAULT_VALUES, LAYOUT, LOCK_PATH, digest
+       from lean_herdr.workspace import OPENCODE_ORCHESTRATOR
+       from tests.doubles import Completed, FakeProc, StubServer, serve, undecodable, which_stub
+
+2. Vor `def quiet(monkeypatch):` (`test_initcmd.py:45`) einfügen:
+
+       class WarmUp:
+           """`initcmd._warm_opencode` in every test here: no test starts `opencode serve`.
+
+           It records the roots it was asked to warm and answers `warmed` -- False
+           unless a test says otherwise. The tests of the real warm-up call the
+           function imported above, with seams of their own.
+           """
+
+           def __init__(self) -> None:
+               self.roots: list[Path] = []
+               self.warmed = False
+
+           def __call__(self, root: Path, **_kwargs: Any) -> bool:
+               self.roots.append(root)
+               return self.warmed
+
+
+       @pytest.fixture(autouse=True)
+       def warm_up(monkeypatch) -> WarmUp:
+           fake = WarmUp()
+           monkeypatch.setattr(initcmd, "_warm_opencode", fake)
+           return fake
+
+3. Die drei Tests `test_init_warms_the_project_once_and_says_so`,
+   `test_the_warm_up_budget_is_hard_and_the_abort_is_the_point` und
+   `test_without_opencode_on_path_nothing_is_warmed_and_nothing_is_said` (`test_initcmd.py:374-416`)
+   ersetzen durch:
+
+       def test_init_warms_the_project_once_and_says_so(monkeypatch, repo, warm_up):
+           """The first opencode bootstrap here would hang -- so `init` spends it.
+
+           Measured 2026-09-04: a bootstrap that got far enough and was then
+           aborted warms the project, and the next start takes 3.4 s instead of
+           hanging. `init` is where that cost is visible and harmless. No `debug`
+           command runs for it: under opencode 2.0 those start the shared service.
+           """
+           monkeypatch.setattr("shutil.which", which_stub(True))
+           warm_up.warmed = True
+           proc = FakeProc(default="")
+           answer = workspace_init(root=repo, runner=proc)
+           assert answer["warmed"] is True
+           assert warm_up.roots == [repo]
+           assert not any(c[0] == "opencode" for c in proc.calls), proc.flat()
+
+
+       class Child:
+           """A spawned `opencode serve` as `_warm_opencode` sees it: how it started, how it ended.
+
+           A `stubborn` one ignores SIGTERM: its first `wait` runs out.
+           """
+
+           def __init__(self, argv: list[str], *, stubborn: bool = False, **kwargs: Any) -> None:
+               self.argv = argv
+               self.kwargs = kwargs
+               self.stubborn = stubborn
+               self.signals: list[str] = []
+               self.waits: list[float] = []
+
+           def terminate(self) -> None:
+               self.signals.append("TERM")
+
+           def kill(self) -> None:
+               self.signals.append("KILL")
+
+           def wait(self, timeout: float) -> int:
+               self.waits.append(timeout)
+               if self.stubborn and self.signals == ["TERM"]:
+                   raise subprocess.TimeoutExpired(cmd=self.argv, timeout=timeout)
+               return 0
+
+
+       def spawner(children: list[Child], *, stubborn: bool = False):
+           """A `spawn` for `_warm_opencode` that starts nothing and keeps each Child."""
+
+           def spawn(argv: list[str], **kwargs: Any) -> Child:
+               children.append(Child(argv, stubborn=stubborn, **kwargs))
+               return children[-1]
+
+           return spawn
+
+
+       def test_the_warm_up_is_a_private_server_that_ends_with_it(monkeypatch, repo):
+           """Never `opencode debug`: under 2.0 it starts the service shared by the whole user.
+
+           The password lies in the child's environment alone, never in its argv;
+           the first session asks for the orchestrator in this project and leaves
+           the model to the server.
+           """
+           monkeypatch.setattr("shutil.which", which_stub(True))
+           children: list[Child] = []
+           with serve() as stub:
+               monkeypatch.setattr(opencode, "free_port", lambda: stub.port)
+               assert _warm_opencode(repo, spawn=spawner(children)) is True
+           [child] = children
+           assert child.argv == ["opencode", "serve", "--hostname", "127.0.0.1", "--port", str(stub.port)]
+           assert child.kwargs["cwd"] == str(repo), "the project is what gets warmed"
+           secret = child.kwargs["env"][opencode.PASSWORD_ENV]
+           assert secret and not any(secret in arg for arg in child.argv)
+           method, path, password, body = stub.seen[-1]
+           assert (method, path, password) == ("POST", "/api/session", secret)
+           assert body == {"agent": OPENCODE_ORCHESTRATOR, "location": {"directory": str(repo)}}
+           assert child.signals == ["TERM"], "the server ends with the warm-up"
+
+
+       def test_the_warm_up_budget_is_hard_and_the_abort_is_the_point(monkeypatch, repo):
+           """The first session is cut short at WARM_TIMEOUT_S, and the abort counts as warmed."""
+           monkeypatch.setattr("shutil.which", which_stub(True))
+           monkeypatch.setattr(initcmd, "WARM_TIMEOUT_S", 0.2)
+           budgets: list[float] = []
+           children: list[Child] = []
+
+           def verify(port: int, secret: str, timeout_s: float) -> bool:
+               budgets.append(timeout_s)
+               return True
+
+           stub = StubServer()
+           stub.delay_s = 1.0
+           with serve(stub):
+               monkeypatch.setattr(opencode, "free_port", lambda: stub.port)
+               assert _warm_opencode(repo, spawn=spawner(children), verify=verify) is True
+           assert budgets == [0.2]
+           assert [seen[:2] for seen in stub.seen] == [("POST", "/api/session")]
+           assert children[0].signals == ["TERM"]
+
+
+       def test_a_silent_server_gets_no_session_and_a_stubborn_one_sigkill(monkeypatch, repo):
+           """Not warmed without an answer; SIGTERM first, SIGKILL after WARM_STOP_S."""
+           monkeypatch.setattr("shutil.which", which_stub(True))
+           children: list[Child] = []
+           with serve() as stub:
+               monkeypatch.setattr(opencode, "free_port", lambda: stub.port)
+               spawn = spawner(children, stubborn=True)
+               assert _warm_opencode(repo, spawn=spawn, verify=lambda *_args: False) is False
+           assert stub.seen == [], "no session asked of a server that never answered"
+           assert children[0].signals == ["TERM", "KILL"]
+           assert children[0].waits == [WARM_STOP_S, WARM_STOP_S]
+
+
+       def test_without_opencode_on_path_nothing_is_warmed_and_nothing_is_said(monkeypatch, repo):
+           """Silent, like every other check that cannot run."""
+           quiet(monkeypatch)
+           children: list[Child] = []
+           assert _warm_opencode(repo, spawn=spawner(children)) is False
+           assert children == []
+
+4. `test_a_claude_project_is_not_warmed` (`test_initcmd.py:419`): `(monkeypatch, repo)` →
+   `(monkeypatch, repo, warm_up)`; nach `assert answer["warmed"] is False` (`test_initcmd.py:433`)
+   einfügen:
+
+           assert warm_up.roots == [], "not even asked"
+
+5. `test_a_warm_up_that_cannot_run_at_all_is_not_reported_as_success` (`test_initcmd.py:558-571`)
+   ersetzen durch:
+
+       def test_a_warm_up_that_cannot_run_at_all_is_not_reported_as_success(monkeypatch, repo):
+           """A spawn failure is not warmed -- and no exception leaves `_warm_opencode`."""
+           monkeypatch.setattr("shutil.which", which_stub(True))
+
+           def spawn(argv: list[str], **kwargs: Any) -> Child:
+               raise OSError("cannot execute")
+
+           assert _warm_opencode(repo, spawn=spawn) is False
+
+Run: `uv run pytest -q tests/test_initcmd.py` — Expected: FAIL
+(`ImportError: cannot import name 'WARM_STOP_S'`).
+
+Dann `lean_herdr/initcmd.py`:
+
+1. Die Importzeilen von `import shutil` bis `from typing import Any` (`initcmd.py:30-33`) ersetzen
+   durch
+
+       import contextlib
+       import os
+       import secrets
+       import shutil
+       import subprocess
+       from collections.abc import Callable
+       from pathlib import Path
+       from typing import Any
+
+   und vor `from lean_herdr.bus import BusError, GitUnusable, canonical_root` (`initcmd.py:35`) die
+   Zeile `from lean_herdr import opencode` einfügen.
+2. Nach `WARM_TIMEOUT_S = 8.0` (`initcmd.py:74`), hinter einer Leerzeile, einfügen:
+
+       #: opencode 2.0: WARM_TIMEOUT_S bounds the private server's `verify` and its
+       #: first session alike. The server then gets SIGTERM, and SIGKILL once it has
+       #: outlived this (provider-choice spec, §4.6).
+       WARM_STOP_S = 3.0
+
+3. Die Funktion `_warm_opencode` (`initcmd.py:87-114`, von `def _warm_opencode(` bis zu ihrem
+   letzten `return True`) ersetzen durch:
+
+       def _warm_opencode(
+           root: Path,
+           *,
+           spawn: Callable[..., Any] = subprocess.Popen,
+           verify: Callable[[int, str, float], bool] = opencode.verify,
+       ) -> bool:
+           """A private `opencode serve` in `root`, its first session cut short. True when it answered.
+
+           opencode 2.0 runs every `debug` command through the background service
+           shared by the whole user, and starts it -- a service lean-herdr never
+           uses (provider-choice spec, D28). So the warm-up goes the way a pane
+           does: a child `opencode serve` on a free port, a random password in its
+           environment alone and never in `argv`, `verify`, then the first session
+           in `root`, where the server loads the project and its plugin. As under
+           1.x the abort at WARM_TIMEOUT_S is the warm-up, so the session's answer
+           is not read. The child always ends: SIGTERM, SIGKILL after WARM_STOP_S.
+
+           The only foreign command in this module that is not a pure read -- and
+           it still changes nothing on the operator's machine, only inside
+           opencode's own cache for this project. Silent on every failure: a
+           warm-up that did not happen costs the next `workspace up` its second
+           attempt and nothing else, while an exception here would take the
+           written/skipped report with it. `spawn` and `verify` are the seams a
+           test replaces, as `runner` is for the reads.
+           """
+           if shutil.which("opencode") is None:
+               return False
+           secret = secrets.token_urlsafe(opencode.SECRET_BYTES)
+           try:
+               port = opencode.free_port()
+               child = spawn(
+                   ["opencode", "serve", "--hostname", opencode.HOST, "--port", str(port)],
+                   cwd=str(root),
+                   env={**os.environ, opencode.PASSWORD_ENV: secret},
+                   stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL,
+               )
+           except OSError, ValueError, subprocess.SubprocessError:
+               return False
+           try:
+               if not verify(port, secret, WARM_TIMEOUT_S):
+                   return False
+               opencode.Server(port, secret).create_session(
+                   agent=OPENCODE_ORCHESTRATOR, model=None, directory=root, timeout_s=WARM_TIMEOUT_S
+               )
+               return True
+           finally:
+               _stop(child)
+
+
+       def _stop(child: Any) -> None:
+           """End a warm-up server: SIGTERM, then SIGKILL after WARM_STOP_S. Never raises."""
+           with contextlib.suppress(OSError, subprocess.SubprocessError):
+               child.terminate()
+               try:
+                   child.wait(timeout=WARM_STOP_S)
+               except subprocess.TimeoutExpired:
+                   child.kill()
+                   child.wait(timeout=WARM_STOP_S)
+
+4. In `workspace_init`: `warmed = _warm_opencode(base, runner=runner) if kind == "opencode" else False`
+   (`initcmd.py:369`) → `warmed = _warm_opencode(base) if kind == "opencode" else False`.
+
+Run: `uv run pytest -q tests/test_initcmd.py tests/test_checkcmd.py` — Expected: PASS. `test_checkcmd.py`
+ruft `workspace_init` nur ohne Binaries auf dem `PATH` auf und erreicht so kein Aufwärmen. In Schritt 5
+dann `lean_herdr/initcmd.py` und `tests/test_initcmd.py` zu den Pfaden von `verify`, `py_gate` und
+`commit` nehmen.
+
+### Schritt 5 — Messen, prüfen, committen
+
+@call loc(workspace handlers initcmd)
 @call verify(lean_herdr/workspace.py tests/test_workspace.py tests/test_handlers.py)
 @call py_gate(lean_herdr/workspace.py tests/test_workspace.py tests/test_handlers.py)
 @call commit("lean_herdr/workspace.py tests/test_workspace.py tests/test_handlers.py", "feat(workspace): start the orchestrator on a server of its own, its first session over the API")
 @phase-end
 
 @phase "task-7"
-## Task 7: README, INSTALL, Abschlussmessung
+## Task 7: README, INSTALL, Config-Template, Abschlussmessung
 
-**Files:** Modify `README.md`, `INSTALL.md`.
+**Files:** Modify `README.md`, `INSTALL.md`, `lean_herdr/templates/config.toml`, dazu über `copies()`
+(Schritt 3) die eingecheckte Kopie `.lean-ctx/lean-herdr/config.toml` und den Lock
+`.lean-ctx/lean-herdr/templates.lock.json`.
 
 **Consumes:** Tasks 2–6 auf dem Branch dieses Plans; BASE aus Task 1; WT = `git rev-parse --show-toplevel`.
 
@@ -3782,19 +4169,33 @@ Run: `uv run pytest -q tests/test_handlers.py` — Expected: PASS. In Schritt 4 
        bell are typed as always, and after a timeout the order's error is read out of opencode's own
        `opencode.db`.
 
-### Schritt 3 — Abschlussmessung
+### Schritt 3 — Config-Template: leeres `model` des Orchestrators
 
-@call loc(dispatch workspace handlers herdr opencode)
+`lean_herdr/templates/config.toml`, unter `# [roles.orchestrator]`: die Zeile
+``# model = ""           # empty: no --model on `workspace up` or the keystroke;`` (`config.toml:20`)
+ersetzen durch
+
+    # model = ""           # empty: the first session takes the server's default model;
+
+Die Folgezeile ``#                      # `dispatch orchestrator` still needs --model or this key``
+(`config.toml:21`) bleibt. Die Datei behält ihre Zeilenzahl; Plan C hängt seinen Block ans Dateiende.
+
+@call copies()
+
+### Schritt 4 — Abschlussmessung
+
+@call loc(dispatch workspace handlers herdr opencode export initcmd)
 
 Expected zusätzlich: `dispatch` ≤ 672 (gemessen 671; bzw. Ausgangswert + 10, Task 1), `opencode` ≤ 600
-(gemessen 368).
+(gemessen 368), `initcmd` ≤ 800 (gemessen 224, mit Task 6 Schritt 4 251).
 
 Run: `git worktree add --detach /tmp/lh-ab-base BASE` — existiert `/tmp/lh-ab-base` oder
 `/tmp/lh-ab-imports` schon: BLOCKED.
 
 @call import_kit(/tmp/lh-ab-imports)
 
-1. Run: `/usr/bin/python3 /tmp/lh-ab-imports/imports.py WT /tmp/lh-ab-base` — Expected: `modules 189`,
+1. Run: `/usr/bin/python3 /tmp/lh-ab-imports/imports.py WT /tmp/lh-ab-base` — Expected: `modules` =
+   der M2-Wert aus Task 1 plus 1 (gemessen 188 + 1 = 189); das Kriterium selbst ist
    `added ['lean_herdr.opencode']`, `removed []` (Mess-Task 2: die Importe von `report` wachsen höchstens
    um `opencode`).
 2. Run, je dreimal im Wechsel: `/usr/bin/python3 -X importtime /tmp/lh-ab-imports/importtime.py WT 2>&1 | grep -E '\| lean_herdr\.report$'`
@@ -3803,11 +4204,11 @@ Run: `git worktree add --detach /tmp/lh-ab-base BASE` — existiert `/tmp/lh-ab-
    `build_opener` auf Modulebene kostete 7 000 µs mehr, weil er den TLS-Trust-Store lädt).
 3. Run: `git worktree remove /tmp/lh-ab-base`; Run: `rm -rf /tmp/lh-ab-imports`
 
-### Schritt 4 — prüfen, committen
+### Schritt 5 — prüfen, committen
 
-@call verify(README.md INSTALL.md)
+@call verify(README.md INSTALL.md lean_herdr/templates/config.toml .lean-ctx/lean-herdr/config.toml)
 Run: `uv run pytest -q` — Expected: PASS.
-@call commit("README.md INSTALL.md", "docs: a server in each opencode pane, and where its password and session live")
+@call commit("README.md INSTALL.md lean_herdr/templates/config.toml .lean-ctx/lean-herdr/config.toml .lean-ctx/lean-herdr/templates.lock.json", "docs: a server in each opencode pane, and where its password and session live")
 @phase-end
 
 @phase "task-8"
@@ -3819,7 +4220,10 @@ Run: `uv run pytest -q` — Expected: PASS.
 **Consumes:** Tasks 1–7 auf dem Branch dieses Plans (BRANCH = `git branch --show-current`, WT =
 `git rev-parse --show-toplevel`, beide im Worktree dieses Plans); eine laufende Herdr-Sitzung; für
 `orchestrator` und `builder` je `kind = "opencode"` und ein `model` nach Vorgabe des Betreibers, der
-Builder mit einem `openrouter/`-Modell (BMODEL).
+Builder mit einem `openrouter/`-Modell (BMODEL); aus Task 1 M13 (T_serve_warm, T_session_warm,
+T_tui_warm, T_reg, `SESSION_TIMEOUT_S`) und M17 (ob Task 6 Schritt 4 angewandt wurde).
+
+@call recall_context("lean-herdr AB measurements M13 M17")
 
 Fehlt eine Voraussetzung: mit BLOCKED enden und sie nennen. Die Abnahme wird nicht simuliert.
 Existiert R oder `/tmp/lh-ab-accept` schon: BLOCKED — nichts löschen. Abgedeckt sind die ersten zwei
@@ -3846,7 +4250,10 @@ Run (in WT): `uv run python /tmp/lh-ab-accept/datadir.py` — die Ausgabe ist DA
 1. Run: `mkdir -p ~/Scripts/lh-ab-accept`; darin (`cd ~/Scripts/lh-ab-accept && …`):
    `uv init --package --name probe`, `git init -q`, `uv add --dev pytest ruff ty`, `git add -A`,
    `git commit -q -m "chore: empty probe project"`, `git branch -M main`.
-2. Darin: `lean-herdr workspace init --trust-claude` — Expected: `"ok": true`. In
+2. Run: `opencode service status` — V1 festhalten. Darin: `lean-herdr workspace init --trust-claude` —
+   Expected: `"ok": true`; `warmed` festhalten. Run: `opencode service status` — V2 festhalten. Nur wenn
+   Task 6 Schritt 4 angewandt wurde, zusätzlich Expected: V2 = V1 (das Aufwärmen über einen eigenen
+   `serve` lässt den geteilten Service, wie er war) und `warmed: true`. In
    `.lean-ctx/lean-herdr/config.toml` unter `[roles.orchestrator]` `kind = "opencode"` und `model`, unter
    `[roles.builder]` `kind = "opencode"` und `model = "BMODEL"` eintragen.
 3. Darin: `wt config approvals add --yes`; `git add -A`; `git commit -q -m "chore: lean-herdr workspace"`.
@@ -3854,7 +4261,12 @@ Run (in WT): `uv run python /tmp/lh-ab-accept/datadir.py` — die Ausgabe ist DA
 
 ### Schritt 4 — der Orchestrator
 
-1. Darin: `lean-herdr workspace up` — Expected: `"ok": true`, `pane` P0, `agent_id` festhalten.
+1. Darin: `/usr/bin/python3 /tmp/lh-ab-accept/timed.py lean-herdr workspace up` — Expected: `"ok": true`,
+   `pane` P0, `agent_id` festhalten, ebenso die Sekunden T_up. Nur wenn Task 6 Schritt 4 angewandt wurde,
+   zusätzlich Expected: der erste Start hängt nicht — T_up < T_warm + `SESSION_TIMEOUT_S` mit
+   T_warm = T_serve_warm + T_session_warm + T_tui_warm + T_reg aus M13; ein Hänger kostet vor dem
+   zweiten Versuch mindestens `SESSION_TIMEOUT_S` (Server oder erste Session) bzw. die erste Frist von
+   `start_agent` (Oberfläche). Sonst: T_up und die Zerlegung im Bericht nennen.
 2. Run: `/usr/bin/python3 /tmp/lh-ab-accept/mode.py OC OC/orch.secret OC/orch.session` — Expected:
    `0o700`, `0o600`, `0o600`.
 3. Run: `herdr pane process-info --pane P0 | jq -c '.result.process_info.foreground_processes[].argv'`
@@ -3900,9 +4312,12 @@ Alle Befehle in R, ohne den Orchestrator zu bemühen:
 2. Den Worktree-Workspace mit `herdr workspace close <id>` schließen, danach `wt remove ab-accept --yes`.
    Run: `/usr/bin/python3 /tmp/lh-ab-accept/serves.py` — Expected: kein `serve` mehr auf N1. Das
    Wegwerf-Repository und der Orchestrator bleiben stehen; der Betreiber räumt sie ab.
-3. Run: `rm -rf /tmp/lh-ab-accept`
+3. Run: `opencode service status` — stand V1 auf `stopped` und läuft der Service jetzt: Run:
+   `opencode service stop` und im Bericht nennen.
+4. Run: `rm -rf /tmp/lh-ab-accept`
 
-Im Bericht: N0, N1, S0, S1, S2, die Modi der Dateien, jede Abweichung, die Warnungen aus Schritt 1.2.
+Im Bericht: N0, N1, S0, S1, S2, V1, V2, `warmed`, T_up, die Modi der Dateien, jede Abweichung, die
+Warnungen aus Schritt 1.2.
 
 @call remember_decision("lean-herdr plan AB acceptance (opencode 2.0): in ~/Scripts/lh-ab-accept workspace up and dispatch started the orchestrator and an opencode worker each on a server of its own -- password file 0600 in a 0700 directory under the lean-ctx data dir, the TUI attached with --server and --session and neither --agent nor --model, the password neither in argv nor in the scrollback nor in the workspace env; each first session carried the role, the model and the directory. A second dispatch to the same worker typed /clear, dropped its session file and kept PID and agent_id; after the next order the session file named that order's session, with the same agent and model.")
 @phase-end
