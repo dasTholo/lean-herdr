@@ -1,10 +1,10 @@
-# lean-herdr: Anbieterwahl und opencode-Server — Teilprojekt „Anbieterwahl“ — Design v1.2
+# lean-herdr: Anbieterwahl und opencode-Server — Teilprojekt „Anbieterwahl“ — Design v1.3
 
-**Stand:** 2026-09-15, v1.2 2026-09-18 · **Status:** beschlossen, nicht implementiert
+**Stand:** 2026-09-15, v1.2 2026-09-18, v1.3 2026-09-18 · **Status:** beschlossen, nicht implementiert
 **Anlass:** Welcher OpenRouter-Anbieter ein Modell bedient, entscheidet heute OpenRouter allein.
 Das Teilprojekt fragt die Endpoints je Modell ab, bildet eine Rangliste aus Preis nach Rabatt,
 Durchsatz, Latenz und Uptime und richtet sie mit Fallback für opencode-Agents und `llm.py` ein.
-Damit eine neue Rangliste in einem laufenden Pane wirkt, bekommt jede opencode-Instanz einen
+Damit eine neue Rangliste in einem laufenden Pane wirkt, bekommt jeder opencode-Pane einen eigenen
 erreichbaren Server; dieselbe Schnittstelle ersetzt die Tastendruck-Wege von `/clear`, Klingel
 und Inject.
 **Änderung v1.1:** Die Rangregel rechnet bedingte Preise (`pricing.overrides`) je Request nach und
@@ -16,17 +16,26 @@ je (Rolle, Modell) statt je Agentenname; die Tabelle `server` entfällt, der gel
 offene `load_log`-Zeile. Die Anbieterwahl liegt im Unterpaket `lean_herdr/providers/`, der
 opencode-Server im Adapter `lean_herdr/opencode.py` (§1.3). Die Blockade-Prüfung der Härtung bleibt
 vor jedem Server-Weg.
+**Änderung v1.3:** opencode 2.0 (§2.6). Die Oberfläche kennt weder `--port` noch `--model` oder
+`--agent`, die Server-API hat keine `/tui/*`-Wege mehr, und Herdr liefert für opencode keine
+`agent_session`. Damit startet schon `main` keinen opencode-Worker mehr; Teil A übernimmt diese
+Umstellung. Je Pane läuft `opencode serve` als Hintergrundjob der Pane-Shell, die Oberfläche hängt
+sich mit `--server` an; die Session legt lean-herdr über die API an (Agent, Modell, Verzeichnis) und
+startet die Oberfläche mit `--session` darauf. Zwischen zwei Aufträgen gibt es eine neue Session und
+einen Neustart der Oberfläche statt `/clear`; nachgeladen wird über einen neuen Server auf neuem Port
+statt `dispose`. Klingel, Inject und Fehlersuche gehen über die Session-API; gebunden wird eine
+Session beim Anlegen (Teil D).
 **Bezug:** `2026-09-14-lean-herdr-plan-design.md` (§1.1, §13, §16: Teilprojekt Anbieterwahl; §5.5
 `PATH`; §7 Plan-Modus); `2026-09-15-lean-herdr-abnahme-haerten-design.md` (`agent_blocked`, Dialoge);
 `2026-09-04-lean-herdr-rollenmodelle-und-katalog-design.md` (`openrouter.py`, Katalog, Overlay);
 `2026-09-01-lean-herdr-design.md` (Lebensdauer eines Arbeiters, H4, H9);
 `2026-09-03-lean-herdr-auftragslog-design.md` §4 (Datenverzeichnis, `agent_id` als Bereitschaftsbeleg)
 **Voraussetzung:** TP2 und die Abnahme-Härtung sind auf `main` (`90945ab`); die Mess-Tasks aus §10
-laufen vor dem ersten Code-Task.
+laufen vor dem ersten Code-Task. opencode ≥ 2.0.6 (§2.6).
 **Betrifft:** neu `lean_herdr/opencode.py` und das Unterpaket `lean_herdr/providers/` (`__init__.py`,
-`store.py`, `pricing.py`, `rank.py`, `observe.py`, `hooks.py`, `cli.py`); geändert `dispatch.py`,
-`workspace.py`, `handlers.py`, `herdr.py` (`free_pane` öffentlich), `llm.py`, `settings.py`, `cli.py`,
-`checkcmd.py`;
+`store.py`, `pricing.py`, `rank.py`, `observe.py`, `hooks.py`, `cli.py`); geändert `dispatch.py`
+(auch `agent_args`), `workspace.py`, `handlers.py`, `herdr.py` (`free_pane` öffentlich, Taste
+`ctrl+c`), `llm.py`, `settings.py`, `cli.py`, `checkcmd.py`;
 `lean_herdr/templates/config.toml` samt eingecheckter Kopie und Lock; `README.md`, `INSTALL.md`; Tests
 (`tests/test_opencode.py`, `tests/providers/`).
 
@@ -38,19 +47,20 @@ laufen vor dem ersten Code-Task.
 
 | Teil | Inhalt | Reihenfolge |
 |---|---|---|
-| A | opencode-Server als gemeinsame Schnittstelle: Passwort je Pane, Port je Start, ein Startweg für alle opencode-Panes, Client | 1 |
-| B | `/clear`, Klingel, `session_error` und Inject gehen über den Server; Herdr-Weg und `opencode.db` bleiben Fallback | 2 |
+| A | opencode-Server als gemeinsame Schnittstelle: je Pane ein `opencode serve` mit Passwort je Pane und Port je Server, Sessions über die API, ein Startweg für alle opencode-Panes, Client | 1 |
+| B | Reset zwischen zwei Aufträgen (neue Session statt `/clear`), Klingel, `session_error` und Inject gehen über die Session-API; Tastendruck und `opencode.db` bleiben Fallback | 2 |
 | C | Anbieterwahl: Rangliste, Soll-Rangfolge für opencode-Agents und `llm.py`, Nachladen bei Wiederverwendung | 3 |
 | D | Preisverlauf, Ist-Werte je Request, Abgleich mit der Vorhersage, Rückkopplung in die Rangliste | 4 |
 
 B nutzt den Server bei jedem Dispatch, bevor C das Nachladen darauf setzt; Fehler der Grundlage
 fallen so früh auf. D setzt auf den Spitzen aus C auf; ohne Messwerte rankt C mit den Werten von
-OpenRouter. A und B brauchen keine Datenbank, nur die Passwort-Dateien (§3); C und D teilen den
-Speicher aus §3. Für den Plan-Schnitt: Das Schema mit allen Tabellen (§3, §7.1) entsteht mit C, und C
-öffnet `load_log` schon beim Start (§6.5), weil der geladene Stand die offene Zeile ist. Bis C gebaut
-ist, rufen `dispatch` und `start_orchestrator` `opencode.prepare(agent, opencode.config_path(role))`
-direkt; C ersetzt das durch `hooks.launch`. Bis D gebaut ist, liefert `observe.measures` neutrale Werte (Faktor 1, kein `tps_own`), `refresh` ruft kein
-`collect`, und `llm:`-Verbraucher rechnen mit dem Default-Request.
+OpenRouter. A und B brauchen keine Datenbank, nur die Passwort- und Session-Dateien (§3); C und D
+teilen den Speicher aus §3. Für den Plan-Schnitt: Das Schema mit allen Tabellen (§3, §7.1) entsteht
+mit C, und C öffnet `load_log` schon beim Start (§6.5), weil der geladene Stand die offene Zeile ist.
+Bis C gebaut ist, rufen `dispatch` und `start_orchestrator` `opencode.prepare(agent,
+opencode.config_path(role))` direkt; C ersetzt das durch `hooks.launch`. Bis D gebaut ist, liefert
+`observe.measures` neutrale Werte (Faktor 1, kein `tps_own`), `refresh` ruft kein `collect`, und
+`llm:`-Verbraucher rechnen mit dem Default-Request.
 
 ### 1.2 Entscheidungen
 
@@ -65,24 +75,27 @@ direkt; C ersetzt das durch `hooks.launch`. Bis D gebaut ist, liefert `observe.m
 | D7 | `provider.order` wird festgeschrieben, für Agents und `llm.py`, mit `allow_fallbacks: true`. Auto Exacto ist für diese Requests damit bewusst aus. |
 | D8 | Neu gerankt wird beim Start eines opencode-Panes über `dispatch` oder `workspace up`, bei seiner Wiederverwendung, bei `workspace up` für die `llm:`-Verbraucher und über `lean-herdr providers apply` — außer bei `apply` nur mit `[providers].auto = true`. Der **Abruf** der Endpoints geschieht je Modell frühestens nach `max_age_min`; die Rangliste selbst entsteht bei jedem Anlass aus dem Bestand. Kein Neu-Ranken bei `no_reply`, `agent_error` oder dem Tastendruck. |
 | D9 | Die Soll-Rangfolge wechselt nur, wenn die bisherige Spitze eine Schwelle verfehlt oder der Kandidat billiger und höchstens `switch_tolerance` langsamer ist. |
-| D10 | Soll und Ist sind getrennt: `consumer_provider` hält die Soll-Rangfolge je (Rolle, Modell), die offene `load_log`-Zeile eines Agents die Spitze, die seine laufende Instanz geladen hat. Weichen sie bei einer Wiederverwendung ab, lädt die Instanz über `POST /instance/dispose` nach — unabhängig von `auto`. Kein Neustart. |
-| D11 | Jeder opencode-Pane bekommt ein zufälliges Passwort je Pane und einen Port je Start. Das Passwort liegt in einer Datei mit Modus 0600 und erreicht die Shell über `pane_run`, nie über `argv`. `dispatch`, `workspace up` und der Tastendruck nutzen denselben Startweg (`opencode.start`). |
-| D12 | Teil B stellt `/clear`, Klingel, `session_error` und Inject auf den Server um; ohne Server gilt der heutige Weg. |
+| D10 | Soll und Ist sind getrennt: `consumer_provider` hält die Soll-Rangfolge je (Rolle, Modell), die offene `load_log`-Zeile eines Agents die Spitze, die sein laufender Server geladen hat. Weichen sie bei einer Wiederverwendung ab, bekommt der Pane einen neuen Server auf neuem Port, der die Datei neu liest; der alte endet erst, wenn der neue antwortet — unabhängig von `auto`. Der Pane bleibt. |
+| D11 | Jeder opencode-Pane bekommt ein zufälliges Passwort je Pane und einen Port je Server. Das Passwort liegt in einer Datei mit Modus 0600 und erreicht die Shell über `pane_run`, nie über `argv`; Server und Oberfläche lesen es aus der Umgebung. `dispatch`, `workspace up` und der Tastendruck nutzen denselben Startweg (`opencode.start`). |
+| D12 | Teil B stellt den Reset zwischen zwei Aufträgen, Klingel, `session_error` und Inject auf die Session-API um; ohne Server (`server_for` gibt `None`) gilt der Tastendruck-Weg bzw. `opencode.db`. |
 | D13 | Speicher ist eine eigene SQLite-Datenbank unter `lean_ctx_data_dir()/lean-herdr/`. In `opencode.db` und in lean-ctx-Speicher schreibt lean-herdr nicht. |
 | D14 | Je opencode-Rolle eine erzeugte `OPENCODE_CONFIG`, außerhalb des Repos, nur mit `provider`-Blöcken, einem je Modell der Rolle; sie enthält immer die Soll-Rangfolgen. Das ersetzt das Pinning über `opencode.jsonc` aus Plan-Spec §16. |
 | D15 | `sqlite3` und `json` aus der stdlib. Kein `orjson`, kein Turso, kein asyncio. |
-| D16 | Kein Grund der Anbieterwahl lässt einen Start, `dispatch` oder `workspace up` scheitern. Fatal ist nur `opencode_no_server` nach dem zweiten Versuch: eine Instanz auf belegtem Port hängt (§2.2). |
+| D16 | Kein Grund der Anbieterwahl lässt einen Start, `dispatch` oder `workspace up` scheitern. Fatal sind nur `opencode_no_server` (kein Server antwortet, auch nicht nach dem zweiten Versuch auf neuem Port) und `opencode_no_session` (der Server legt keine Session an): ohne beide kann die Oberfläche weder Agent noch Modell wählen (D29). |
 | D17 | `pricing.overrides` (Staffeln nach `min_prompt_tokens`, UTC-Zeitfenster) zählen je Request; Latenz und Durchsatz kommen bevorzugt aus `perf_last_30m_by_workload.text_generation`. |
 | D18 | `max_price` ist opt-in (`max_price_factor`, Default aus): der Deckel verhindert teures Ausweichen, lässt aber Requests scheitern, wenn nur teure Anbieter übrig sind. |
 | D19 | Teil D schreibt einen Preisverlauf als Änderungsprotokoll. Wie lange ein Rabatt noch gilt, liefert OpenRouter nicht; festgehalten wird, seit wann er gilt und wann er endet. |
-| D20 | Ist-Werte eines opencode-Agents zählen für die Spitze, die sein Pane beim Request geladen hatte (Soll-Zuordnung); die Session wird über `agent_session` aus `herdr agent list` an den Agent gebunden. `opencode.db` kennt weder den bedienenden Anbieter noch echte Kosten (§2.4). |
+| D20 | Ist-Werte eines opencode-Agents zählen für die Spitze, die sein Pane beim Request geladen hatte (Soll-Zuordnung); jede Session wird beim Anlegen an den Agent gebunden (D29, D30). `opencode.db` kennt weder den bedienenden Anbieter noch echte Kosten (§2.4). |
 | D21 | Ist-Kosten kommen exakt aus der OpenRouter-Antwort in `llm.py` und, nur mit `$OPENROUTER_MANAGEMENT_KEY`, tageweise aus `GET /activity` an sauberen Tagen (§7.4). |
 | D22 | Die Rückkopplung korrigiert nur Endpoints, die Spitze waren: effektiver Mischpreis = Mischpreis × gekappter Kostenfaktor; eigene tok/s ersetzen den OpenRouter-p50 ab `min_samples`. Ausweichen steckt im Faktor, einen eigenen Aufschlag gibt es nicht. |
 | D23 | Warnungen (`cost_drift`, `tps_drift`, `fallback_share`, `discount_ended`) stehen nur in `providers list` und `check` und ändern weder Rangfolge noch `ok`. |
 | D24 | Eine Soll-Rangfolge gilt je (Verbraucher, Modell), Verbraucher = opencode-Rolle oder `llm:<slug>`. Plan-Worker heißen je Plan anders (`<rolle>-plan-<slug>`), und dieselbe Rolle kann in zwei Projekten verschiedene Modelle fahren; der Mix wird ohnehin je Rolle nachgerechnet (§6.2). |
-| D25 | Keine Tabelle `server`: Pane, Port und Passwort kommen aus `agent list`, `argv` und der Passwort-Datei (§4.2); der geladene Stand ist die offene `load_log`-Zeile des Agents. |
+| D25 | Keine Tabelle `server`: Pane, Port, Session und Passwort kommen aus `agent list`, dem `argv` der Oberfläche (`--server`, `--session`) und der Passwort-Datei (§4.2); der geladene Stand ist die offene `load_log`-Zeile des Agents. |
 | D26 | Paketschnitt (§1.3): `opencode.py` ist ein flacher Adapter ohne Datenbank und importiert nie `providers`; die Anbieterwahl liegt im Unterpaket `lean_herdr/providers/`; Top-Level-Module importieren es nur im Aufruf, `llm.py` nur `providers.store`. Bestehende Module ziehen nicht um. |
-| D27 | Die Blockade-Prüfung der Härtung bleibt vor jedem Server-Weg: ein blockierter Agent bekommt weder `refresh` noch `session_new`, `dispose`, `/clear` oder Klingel. `bind_session` liest nur das Listing und läuft am Ende von `await_task` auch dann (§7.2). |
+| D27 | Die Blockade-Prüfung der Härtung bleibt vor jedem Server-Weg: ein blockierter Agent bekommt weder `refresh` noch eine neue Session, einen neuen Server, `/clear` oder Klingel. |
+| D28 | opencode ≥ 2.0 (§2.6): je Pane ein `opencode serve --hostname 127.0.0.1 --port N` als Hintergrundjob der Pane-Shell, gestartet über `pane_run` nach `PATH` und Passwort; er erbt die Umgebung des Panes (`OPENCODE_CONFIG`, Profil, Rolle, Agentenname, `PATH`) und reicht sie an lean-ctx und die Werkzeuge weiter. Die Oberfläche ist nur Client: `opencode --server http://127.0.0.1:N --session S`. Der geteilte Hintergrund-Service von opencode und `--standalone` werden nicht benutzt. |
+| D29 | Agent und Modell wählt die Session, nicht die Kommandozeile: lean-herdr legt jede Session über `POST /api/session` an (`agent` = Rolle, `model` aus `[roles.<role>].model`, `location` = Verzeichnis des Panes) und startet die Oberfläche darauf. Zwischen zwei Aufträgen: neue Session, Oberfläche neu starten, der Server läuft weiter (`renew`, §4.4). |
+| D30 | Die Session-ID eines Panes steht im `argv` seiner Oberfläche und in `<agent>.session` (0600); Herdrs `agent_session` wird für opencode nicht mehr gelesen. |
 
 ### 1.3 Paketschnitt
 
@@ -91,11 +104,11 @@ bestehende Module ziehen nicht um (§12, §15).
 
 | Datei | Aufgabe | importiert |
 |---|---|---|
-| `lean_herdr/opencode.py` | Teil A und B: `files_dir`, `config_path`, `prepare`, `start`, `verify`, `server_for`, Client `Server`, die Einzeiler `clear`, `prompt_or_type`, `last_error` (§4, §5); ein Adapter wie `herdr.py` | stdlib, `herdr`, `export`, `orderlog`; nie `providers` |
+| `lean_herdr/opencode.py` | Teil A und B: `files_dir`, `config_path`, `secret_path`, `session_path`, `model_ref`, `serve_line`, `prepare`, `verify`, `start`, `server_for`, `renew`, Client `Server`, die Einzeiler `clear`, `prompt_or_type`, `last_error` (§4, §5); ein Adapter wie `herdr.py` | stdlib, `herdr`, `export`, `orderlog`; nie `providers` |
 | `lean_herdr/providers/__init__.py` | leer | – |
 | `providers/store.py` | Pfad der Datenbank, Schema, Verbindungen, Lese- und Schreibfunktionen (§3, §7.1) | stdlib, `orderlog` |
 | `providers/pricing.py` | geltende Preise, Kosten eines Requests, Mischpreis; ohne Ein- und Ausgabe (§6.3 Schritt 5) | stdlib |
-| `providers/observe.py` | Lesen von `opencode.db`, `collect` samt Aufräumen der `.secret`-Dateien, `/activity`, `measures`, Warnungen (§7) | `store`, `pricing`, `openrouter`, `opencode` (nur `files_dir`) |
+| `providers/observe.py` | Lesen von `opencode.db`, `collect` samt Aufräumen der `.secret`- und `.session`-Dateien, `/activity`, `measures`, Warnungen (§7) | `store`, `pricing`, `openrouter`, `opencode` (nur `files_dir`) |
 | `providers/rank.py` | Abruf, Filter, Schwellen, Nachrechnung, Rangliste, `should_switch`, `refresh`, Schreiben von `<role>.json` (§6.3–§6.5) | `store`, `pricing`, `observe`, `openrouter`, `opencode`, `settings` |
 | `providers/hooks.py` | Fassade für `dispatch`, `workspace` und `checkcmd`: `launch`, `reuse`, `bind`, `refresh_llm`, `check` (§6.5); jede liefert den Rückmeldeschlüssel `providers` bzw. Warnungen und wirft nie | `rank`, `observe`, `store`, `opencode`, `join`, `bus` |
 | `providers/cli.py` | Verb `providers` (§6.6) | `hooks`, `rank`, `observe`, `store`, `settings` |
@@ -138,7 +151,7 @@ opencode 1.18.29, OpenRouter-API, lean-ctx im Addon-Betrieb, Branch `feat/tp2-pl
 | Cache-Preise | streuen stärker als Prompt-Preise: deepseek-v3.2 `input_cache_read` 0,022 $/M (gmicloud) bis 0,135 $/M (novita), google-vertex ohne Cache-Preis |
 | Server-Tool `search_models` | liefert nur `id`, Name, Beschreibung, Kontext, Modalitäten, Serie; `experimental__`, Umbenennung angekündigt |
 
-### 2.2 opencode
+### 2.2 opencode (1.18.29; für 2.0 gilt §2.6)
 
 | Messung | Ergebnis |
 |---|---|
@@ -213,6 +226,37 @@ opencode 1.18.29, OpenRouter-API, lean-ctx im Addon-Betrieb, Branch `feat/tp2-pl
 | `opencode.jsonc`-Template | kein `provider`-Block, also nichts, was `OPENCODE_CONFIG` überdeckt (§2.2) |
 | Datenverzeichnis | die Auftragslogs liegen je Repo unter `lean-herdr/<repo>/orders` (`orderlog.state_dir`) |
 
+### 2.6 Nachmessung v1.3, 2026-09-18: opencode 2.0
+
+opencode 2.0.6 (2.0.8 verfügbar), herdr 0.9.1. Die Tabellen §2.2 und §2.4 beschreiben 1.18.29; wo sie
+dieser Tabelle widersprechen, gilt diese.
+
+| Messung | Ergebnis |
+|---|---|
+| Oberfläche `opencode` | kennt nur `--standalone`, `--server`, `--auto`, `--continue`, `--session`, `--prompt`; `--port`, `--model` und `--agent` enden mit „Unrecognized flag“, bevor etwas startet, und `herdr agent start` läuft in seine Frist. Das trifft `dispatch.agent_args` (`--model`, `--agent`) und `start_orchestrator` auf `main`: kein opencode-Worker startet |
+| Standardbetrieb | ohne Flag verbindet sich jede Oberfläche mit einem geteilten Hintergrund-Service je Benutzer (`opencode serve --service`, `127.0.0.1:49374`); dessen Umgebung sieht keine Pane. `opencode debug config` startet ihn |
+| `--standalone` | startet als Kind `opencode serve --stdio --port 0` (Zufallsport, nur über `/proc` sichtbar) mit eigenem Zufallspasswort in `OPENCODE_PASSWORD`; ein vorgegebenes `OPENCODE_SERVER_PASSWORD` oder `OPENCODE_PASSWORD` gilt dort nicht (401) |
+| `opencode serve --hostname 127.0.0.1 --port N` | lauscht auf N; mit `OPENCODE_SERVER_PASSWORD` Basic-Auth, Nutzer `opencode`: ohne und mit falschem Passwort 401, mit richtigem 200 |
+| `opencode --server http://127.0.0.1:N` | Oberfläche als Client, mit dem Passwort aus der Umgebung verbunden; Herdr meldet `agent_started` samt `interactive_ready`, danach `idle`, `working`, `done` |
+| Server-API | `GET /api/info` → `{"version", "pid", "urls", "paths"}`. Kein `/tui/*` mehr (`/tui/append-prompt` → 405, im Programm nicht vorhanden); `/global/health` liefert die Web-Oberfläche (HTML); `/instance/dispose` gibt es nicht. OpenAPI: `https://opencode.ai/v2/openapi.json` |
+| `POST /api/session` | `{"title", "agent", "model": {"id", "providerID"}, "location": {"directory"}}` → `{"data": {"id": "ses_…", …}}`. Eine laufende Oberfläche zeigt die neue Session nicht |
+| `opencode --server URL --session S` | die Oberfläche öffnet S |
+| `POST /api/session/{S}/prompt` | `{"text"}` → 200 mit der Eingabe (`delivery: "steer"`); läuft im Server, die Oberfläche auf S zeigt Frage und Antwort; Herdr sieht `working`, dann `done` |
+| `GET /api/session/{S}/message` | `{"data": [...], "cursor"}`; Einträge mit `type` `user`, `assistant` (`content`, `finish`, `cost`, `tokens`, `model`, `agent`) und `idle` (`outcome`) |
+| `GET /api/session`, `/api/session/active` | die Liste enthält alle Sessions der geteilten `opencode.db`, auch anderer Server und Projekte; `active` nur die gerade laufenden dieses Prozesses |
+| `/clear` getippt | Alias von `/new`: die Oberfläche geht auf den Startbildschirm, die neue Session entsteht beim nächsten Prompt, Agent und Modell bleiben |
+| `agent_session` in `herdr agent list` | für opencode 2.0 `null`, vor und nach einem Prompt |
+| `opencode.db` | Pfad unverändert (`opencode debug paths db`); Tabellen `session`, `message`, `part`; `session.model` ist JSON mit `id` und `providerID`; `step-finish` trägt `tokens` (`input`, `output`, `reasoning`, `cache.read`, `cache.write`), `text` und `reasoning` tragen `time.start`/`time.end` |
+| Umgebung | gelesen werden `OPENCODE_CONFIG` und `OPENCODE_SERVER_PASSWORD` (Alias `OPENCODE_PASSWORD`, der Vorrang hat); die Oberfläche nimmt beide Passwort-Variablen aus der Umgebung ihrer Kinder |
+| `herdr pane send-keys P ctrl-c` | `invalid_key: unsupported key ctrl-c`; `ctrl+c` und `C-c` gehen. `herdr._free_pane` auf `main` sendet `ctrl-c` |
+| Oberfläche beenden | zweimal `ctrl+c` beendet sie; Herdr trägt den Agent danach aus `agent list` aus |
+| Pane schließen | beendet einen `serve` im Vordergrund des Panes |
+
+Offen und in §10 gemessen: ob `serve` `OPENCODE_CONFIG` samt `options.provider` lädt, wie er auf einen
+belegten Port reagiert, ob ein Hintergrund-`serve` mit dem Pane endet, wo lean-ctx läuft und ob seine
+`agent_id` über den Ahnenbaum des Panes auflösbar bleibt, wie lange `serve` bis 200 und die Oberfläche
+bis `idle` brauchen, und welche Form ein Fehler in `GET /api/session/{S}/message` hat.
+
 ## 3. Speicher (`providers/store.py`)
 
 **Ort:** `lean_ctx_data_dir()/lean-herdr/lean-herdr.db`. Die einzige Auflösung ist `store.path()`,
@@ -267,101 +311,178 @@ einander also nicht. Die Tabellen von Teil D stehen in §7.1.
   Block je `consumer_provider`-Zeile der Rolle. Jede geänderte Zeile schreibt die ganze Datei aus allen
   Zeilen der Rolle neu (`rank.refresh`), in derselben Schreibtransaktion (`BEGIN IMMEDIATE`: Zeile
   schreiben, alle Zeilen der Rolle lesen, Datei ersetzen, `COMMIT`) — zwei gleichzeitige `refresh`
-  verlieren so keinen Block; opencode liest nur den Block seines `--model`. `permission` und
+  verlieren so keinen Block; eine Session nutzt nur den Block ihres Modells. `permission` und
   `mcp` verwaltet lean-ctx in den opencode-Configs; die Datei berührt sie nie. Ohne Zeile existiert sie
-  nicht (unschädlich, §2.2).
-- `<agent>.secret` — das Passwort des Panes. `observe.collect` löscht Dateien, deren mtime älter als
-  `history_days` ist (§7.2 Schritt 5); fehlt die Datei eines noch laufenden Panes, gilt der Weg ohne
-  Server (§5).
+  nicht (unschädlich, §2.2). Gelesen wird sie vom Server des Panes beim Start (D28).
+- `<agent>.secret` — das Passwort des Panes.
+- `<agent>.session` — die ID der Session, die der Pane zuletzt bekommen hat (§4.2, §4.4), ganz
+  geschrieben, 0600; der Fallback von `last_error` liest sie, wenn kein Server antwortet (§5).
+
+`observe.collect` löscht `.secret`- und `.session`-Dateien, deren mtime älter als `history_days` ist
+(§7.2 Schritt 5); fehlt die Passwort-Datei eines noch laufenden Panes, gilt der Weg ohne Server (§5).
 
 Die Auftragslogs liegen je Repo unter `lean-herdr/<repo>/orders` (§2.5); ein Repo namens `opencode`
 teilte sich den Ordner mit diesen Dateien. Das wird hingenommen: die Namen kollidieren nicht
-(`orders/` gegen `*.secret`, `*.json`), und jede Datei trägt 0600.
+(`orders/` gegen `*.secret`, `*.session`, `*.json`), und jede Datei trägt 0600.
 
 **Eine neuere Schema-Version** als der Code kennt, macht die Datenbank unbenutzbar: jeder Leser nimmt
 den Fallback, `workspace check` meldet `store_version`.
 
 ## 4. Teil A: opencode-Server
 
-### 4.1 Startweg
+Je opencode-Pane ein eigener `opencode serve` als Hintergrundjob der Pane-Shell; die Oberfläche hängt
+sich als Client an und zeigt die Session, die lean-herdr über die API angelegt hat (D28, D29). Der
+Server erbt die Umgebung des Panes: `OPENCODE_CONFIG` (§3), Profil, Rolle und Agentenname aus
+`pane_split`, `PATH` aus TP2 und das Passwort. Werkzeuge und lean-ctx laufen im Server, nicht in der
+Oberfläche. Schließt der Pane, endet mit der Shell auch der Server (§10, Mess-Task 15).
 
-`opencode.prepare(agent, config) -> Launch` mit `env`, `setup`, `args`, `port`, `secret`:
+### 4.1 Vorbereitung
+
+`opencode.prepare(agent, config) -> Launch` mit `env`, `setup`, `port`, `secret`:
 
 1. Passwort über `secrets.token_urlsafe(24)` in `<agent>.secret` (0600).
-2. Freier Port über `bind(("127.0.0.1", 0))`.
+2. Freier Port über `bind(("127.0.0.1", 0))` (`opencode.free_port()`).
 3. `env = {"OPENCODE_CONFIG": str(config)}` für `pane_split`; `config` = `opencode.config_path(role)`,
    den `hooks.launch` übergibt (§6.5).
 4. `setup = 'export OPENCODE_SERVER_PASSWORD="$(cat <shlex-quotierter Pfad von <agent>.secret>)"'`
    für `pane_run` nach dem Split — derselbe Weg wie TP2s `PATH`-Zusatz, als eigene Zeile nach ihr,
-   beide vor dem Start. Scheitert eine der Zeilen: `pane_run_failed` wie in TP2. Das Passwort steht nie
-   in `argv`, nie im `env` von `create_workspace` und nie im Scrollback.
-5. `args = ["--port", str(port)]`, angehängt an die opencode-Argumente.
+   beide vor dem Server. Scheitert eine der Zeilen: `pane_run_failed` wie in TP2. Das Passwort steht nie
+   in `argv`, nie im `env` von `create_workspace` oder `pane_split` und nie im Scrollback.
 
-`prepare` schreibt nichts in die Datenbank; die `load_log`-Zeile öffnet `hooks.launch` (§6.5).
+`prepare` wirft nie: scheitert das Schreiben (`OSError`), kommt
+`Launch(env={CONFIG_ENV: …}, setup="", port=0, secret="")`, und `start` meldet für opencode
+`opencode_no_server`, ohne etwas zu starten — ohne Server kann die Oberfläche weder Agent noch Modell
+wählen (D16, D29). `opencode.NO_SERVER = Launch(env={}, setup="", port=0, secret="")` ist die
+Vorbelegung für claude. `prepare` schreibt nichts in die Datenbank; die `load_log`-Zeile öffnet
+`hooks.launch` (§6.5).
 
-`opencode.start(herdr, name, launch, *, retry, verify_timeout_s, **start_kwargs)` ersetzt für
-`kind = "opencode"` den Aufruf von `herdr.start_agent` in `dispatch()` (neuer Pane) und in
-`workspace.start_orchestrator()` (damit `workspace up` und `handle_bootstrap`): `start_agent` mit den
-Argumenten des Aufrufers plus `launch.args` und demselben `blocked`-Callback, danach
-`opencode.verify(port, secret, timeout_s)` = `GET /global/health` bis HTTP 200, höchstens bis zur
-Frist des Aufrufers. Die Fehler von `start_agent` (`agent_blocked` samt `dialog`,
-`agent_start_failed`, `opencode_stuck` mit eigenem zweiten Versuch) kommen davor und gehen unverändert
-zurück. `start_orchestrator` gibt `launch.env` nur an `pane_split`, nicht an `create_workspace`; das
-bisherige `env` (Profil, Rolle) geht wie heute an beide.
+### 4.2 Startweg
 
-| Aufrufer | `verify` scheitert |
+`opencode.start(herdr, name, launch, *, pane, role, model, cwd, retry, verify_timeout_s,
+**start_kwargs) -> dict` ersetzt den Aufruf von `herdr.start_agent` in `dispatch()` (neuer Pane) und in
+`workspace.start_orchestrator()` (damit `workspace up` und `handle_bootstrap`); `start_kwargs` sind die
+heutigen Argumente von `start_agent` (`kind`, Fristen, `blocked`), `name` ist der Herdr-Agentenname,
+`role` der opencode-Agent.
+
+- `kind = "claude"`: `start_agent` mit den Argumenten des Aufrufers, Antwort unverändert.
+- `kind = "opencode"`:
+  1. `launch.port == 0` → `{"ok": False, "error": "opencode_no_server"}`, nichts gestartet.
+  2. `pane_run(pane, serve_line(port))` mit
+     `serve_line(port) = "opencode serve --hostname 127.0.0.1 --port <port> > /dev/null 2>&1 &"`.
+     Scheitert `pane_run`: `pane_run_failed`.
+  3. `verify(port, secret, timeout_s)` = `GET /api/info` mit Basic-Auth bis HTTP 200, höchstens bis
+     `verify_timeout_s` nach dem Tippen; mindestens ein Versuch, auch bei einer Frist ≤ 0.
+  4. Scheitert `verify` und `retry=True`: `pane_run(pane, "kill %% 2>/dev/null")` beendet einen
+     hängenden Server dieses Versuchs (ohne Job wirkungslos), dann neuer freier Port und Schritt 2 und
+     3 noch einmal. Scheitert auch das, oder bei `retry=False` schon der erste Versuch:
+     `{"ok": False, "error": "opencode_no_server"}`. Die Oberfläche läuft zu diesem Zeitpunkt noch
+     nicht; der Pane ist frei, ein `free_pane` braucht es nicht.
+  5. `session = Server(port, secret).create_session(agent=role, model=model_ref(model),
+     directory=cwd)`; `None` → `{"ok": False, "error": "opencode_no_session"}`.
+  6. `<name>.session` schreiben (§3), dann `start_agent(herdr, name, pane=pane,
+     agent_args=["--server", "http://127.0.0.1:<port>", "--session", session], **start_kwargs)`. Die
+     Fehler von `start_agent` (`agent_blocked` samt `dialog`, `agent_start_failed`, `opencode_stuck` mit
+     eigenem zweiten Versuch) gehen unverändert zurück; bei Erfolg trägt die Antwort zusätzlich
+     `session`.
+
+`opencode.model_ref(model)`: `"openrouter/z-ai/glm-5.3"` → `{"providerID": "openrouter",
+"id": "z-ai/glm-5.3"}` (am ersten `/` geteilt, ein `#<variante>` am Ende wird `"variant"`); leer oder
+ohne `/` → `None`, die Session nimmt dann das Standardmodell des Servers (ein Orchestrator mit leerem
+`model`). `dispatch.agent_args` liefert für opencode `[]`; `start_orchestrator` setzt weder `--agent`
+noch `--model`.
+
+`start_orchestrator` gibt `launch.env` nur an `pane_split`, nicht an `create_workspace`; das bisherige
+`env` (Profil, Rolle) geht wie heute an beide.
+
+| Aufrufer | Server antwortet nicht |
 |---|---|
-| `dispatch()`, `workspace up` (`retry=True`) | erst `blocked(pane)` (Dialog → `agent_blocked` samt `dialog`, kein `ctrl-c`, D27), dann `herdr.free_pane` (heute `_free_pane`, wird öffentlich), zweiter `start_agent` im selben Pane mit neuem Port (gleiches Passwort, das die Shell schon exportiert hat; `blocked` wie beim ersten), erneut `verify`; scheitert auch das: `ok: false`, `error: "opencode_no_server"` |
+| `dispatch()`, `workspace up` (`retry=True`) | zweiter Server auf neuem Port im selben Pane; antwortet auch er nicht: `ok: false`, `error: "opencode_no_server"` |
 | Tastendruck (`handle_bootstrap`, `retry=False`) | kein zweiter Versuch; `verify` nur im Restbudget von `KEYSTROKE_READY_TIMEOUT_S`; Notification `lean-herdr: opencode_no_server` |
 
-### 4.2 Wiederfinden
+Reicht `KEYSTROKE_READY_TIMEOUT_S` für Server, Session und Oberfläche nicht (§10, Mess-Task 13), hebt
+der Plan den Wert an, bevor er `handle_bootstrap` umstellt.
+
+### 4.3 Wiederfinden
 
 `opencode.server_for(herdr, agent, entry=None) -> Server | None`: Pane aus `entry` (dem Eintrag aus
-`agent_list`, den der Aufrufer schon hat) oder aus einem eigenen `agent_list`, `--port` aus dem `argv`
-von `pane_process_info`, Passwort aus `<agent>.secret`. Fehlt eins davon, ist die Antwort `None`. Eine
-von Hand gestartete Instanz mit `--port`, aber ohne unser Passwort, antwortet 401: jede Methode liefert
-dann `False` bzw. `None`, und §5 nimmt den Weg ohne Server.
+`agent_list`, den der Aufrufer schon hat) oder aus einem eigenen `agent_list`; aus
+`pane_process_info` der Vordergrundprozess, dessen `argv` `--server http://127.0.0.1:<port>` trägt,
+daraus der Port und daneben `--session <S>`; das Passwort aus `<agent>.secret`. Fehlt eins davon, ist
+die Antwort `None`, sonst `Server(port, secret, session=S)`. Eine Oberfläche an einem Server ohne
+unser Passwort bekommt 401: jede Methode liefert dann `False` bzw. `None`, und §5 nimmt den Weg ohne
+Server.
 
-### 4.3 Client
+### 4.4 Neue Session (`renew`)
 
-`Server` spricht über `urllib` mit Basic-Auth (`opencode:<passwort>`), Frist je Aufruf 5 s, wirft nie.
+`opencode.renew(herdr, name, entry, *, role, model, cwd, restart_server, verify_timeout_s,
+**start_kwargs) -> dict`:
+
+1. `srv = server_for(herdr, name, entry)`; `None` → `{"ok": False, "error": "opencode_no_server"}`,
+   ohne den Pane anzufassen.
+2. `herdr.free_pane(pane)` beendet die Oberfläche; der Server läuft als Hintergrundjob weiter, die
+   Shell steht wieder am Prompt.
+3. Nur mit `restart_server` (Nachladen, §6.5): neuer freier Port, `pane_run(serve_line(neu))`,
+   `verify`. Antwortet der neue Server, beendet `srv.stop()` den alten (SIGTERM an die `pid` aus
+   seinem `/api/info`), und es geht mit dem neuen weiter (`restarted = True`). Antwortet er nicht:
+   `pane_run("kill %% 2>/dev/null")`, weiter mit dem alten (`restarted = False`). Der Pane verliert so
+   nie seinen Server.
+4. `create_session` auf dem Server aus Schritt 3 mit `role`, `model_ref(model)` und `cwd`; `None` →
+   `{"ok": False, "error": "opencode_no_session"}`.
+5. `<name>.session` schreiben, `start_agent` mit `--server` und `--session` wie §4.2 Schritt 6; Fehler
+   gehen unverändert zurück.
+
+Antwort bei Erfolg: `{"ok": True, "session": S, "restarted": <bool>, "reply": …}`. `cwd` ist das
+Verzeichnis, das `dispatch` für den Pane ohnehin bestimmt (Worktree oder Repo-Root). Nach Schritt 2
+steht keine Oberfläche mehr im Pane: scheitert Schritt 4 oder 5, meldet der Aufrufer den Fehler, und
+der nächste Dispatch unter diesem Namen baut einen neuen Pane.
+
+### 4.5 Client
+
+`Server(port, secret, *, session=None, timeout_s=CALL_TIMEOUT_S)` spricht über `urllib` mit
+Basic-Auth (`opencode:<passwort>`) mit `http://127.0.0.1:<port>`, Frist je Aufruf 5 s, wirft nie.
 
 | Methode | Aufruf | Antwort |
 |---|---|---|
-| `health()` | `GET /global/health` | `bool` |
-| `execute(command)` | `POST /tui/execute-command {"command"}` | `bool` |
-| `prompt(text)` | `POST /tui/append-prompt {"text"}`, dann `POST /tui/submit-prompt` | `"sent"`, `"appended"` (Absenden gescheitert) oder `None` (Anhängen gescheitert) |
-| `messages(session_id)` | `GET /session/{id}/message` | Liste oder `None` |
-| `dispose()` | `POST /instance/dispose` | `bool` |
+| `info()` | `GET /api/info` | das JSON-Objekt oder `None` |
+| `health()` | `info()` | `bool` |
+| `create_session(*, agent, model, directory)` | `POST /api/session {"agent", "model" (nur wenn nicht `None`), "location": {"directory"}}` | `data.id` oder `None` |
+| `prompt(text)` | `POST /api/session/{session}/prompt {"text"}` | `bool`; ohne `session` `False` |
+| `messages()` | `GET /api/session/{session}/message` | `data` als Liste oder `None` |
+| `stop()` | `pid` aus `info()`, dann `SIGTERM` | `bool` |
 
-`SESSION_NEW = "session_new"` ist eine Konstante; ein Test schreibt den Wert fest, weil die API jeden
-Namen mit `true` beantwortet.
+`stop` beendet nur eine `pid`, die der Server selbst über die authentifizierte API genannt hat.
 
 ## 5. Teil B: bestehende Stellen
 
-Nur `kind = "opencode"`. Ohne Server (`server_for` gibt `None`) gilt der heutige Weg. Server-Weg und
-Fallback liegen zusammen in `opencode.py`; jede Stelle ruft eine Funktion. Für `kind = "claude"`
-gehen die Funktionen ohne `server_for` direkt den heutigen Weg; `kind = None` (Inject: dort steht die
-Art des Ziels nicht fest) lässt `server_for` entscheiden — ein claude-Pane hat kein `--port` und
-bekommt `None`.
+Nur `kind = "opencode"`. Ohne Server (`server_for` gibt `None`) gilt der Tastendruck-Weg bzw.
+`opencode.db`. Server-Weg und Fallback liegen zusammen in `opencode.py`; jede Stelle ruft eine
+Funktion. Für `kind = "claude"` gehen die Funktionen ohne `server_for` direkt den heutigen Weg;
+`kind = None` (Inject: dort steht die Art des Ziels nicht fest) lässt `server_for` entscheiden — eine
+claude-Oberfläche hat kein `--server` im `argv` und bekommt `None`.
 
-| Stelle | Funktion | Neu | Fallback |
+| Stelle | Funktion | Server-Weg | Fallback |
 |---|---|---|---|
-| `dispatch()`, Zweig „vorhandener Agent“ | `clear(herdr, kind, name, entry)` | `execute(SESSION_NEW)` | bei `None`-Server oder `False`: `agent_prompt(name, "/clear", wait=False)` (H4) |
+| `dispatch()`, Zweig „vorhandener Agent“ | `clear(herdr, kind, name, entry, *, role, model, cwd, verify_timeout_s, **start_kwargs)` | `renew(…, restart_server=False)` (§4.4) | nur bei `None`-Server: `agent_prompt(name, "/clear", wait=False)` (H4; `/clear` ist in 2.0 ein Alias von `/new`, Agent und Modell bleiben) |
 | `await_task()`, Klingel | `prompt_or_type(herdr, kind, name, text)` | `prompt(WAKE_PROMPT…)` | nur bei `None`: `agent_prompt(…, wait=False)` |
-| `await_task()`, Frist abgelaufen | `last_error(herdr, kind, name, listing, root)` | `messages(session_id)` → `export.find_error` | bei `None`: `export.session_error` über `opencode.db` |
+| `await_task()`, Frist abgelaufen | `last_error(herdr, kind, name, listing, root)` | `messages()` → `export.find_error` | bei `None`-Server oder `messages() is None`: `export.session_error` über `opencode.db` mit der Session aus `<name>.session` |
 | `handlers.handle_inject` | `prompt_or_type(herdr, None, name, text)` | `prompt(digest)` | nur bei `None`: `agent_prompt(…, wait=False)` |
 
-Liefert `prompt` `"appended"`, gibt es keinen Fallback: der Text steht schon im Prompt und stünde
-sonst doppelt dort. Der Worker wacht dann nicht auf, und `await_task` endet wie heute mit
-`no_reply`.
+`clear` antwortet mit einem Dict: für claude und für den getippten Fallback `{"ok": True}`, sonst die
+Antwort von `renew`; `ok: false` gibt `dispatch` mit ihrem `error` zurück.
 
-Der Fallback von `session_error` bleibt nötig: ein abgestürzter Worker hat keinen Server mehr, und
-genau dann wird nach dem Fehler gesucht. `WAKE_PROMPT` und `find_error` bleiben unverändert.
+Liefert `prompt` `False`, gibt es keinen Fallback: ob die Eingabe angekommen ist, ist offen, und
+getippt stünde sie womöglich doppelt da. Der Worker wacht dann nicht auf, und `await_task` endet wie
+heute mit `no_reply`.
+
+Der Fallback von `session_error` bleibt nötig: ein abgestürzter Server antwortet nicht mehr, und genau
+dann wird nach dem Fehler gesucht; die Session-ID kommt dann aus `<name>.session`, weil Herdrs
+`agent_session` für opencode leer ist (§2.6). `WAKE_PROMPT` und `find_error` bleiben unverändert; ob
+`find_error` den Fehler in der Form von 2.0 findet, misst §10 (Mess-Task 14). Für claude liest
+`last_error` die Session wie heute aus dem Listing.
 
 Die Blockade-Prüfung der Härtung bleibt, wo sie ist: vor `clear` im Zweig „vorhandener Agent“ und in
 jeder Runde von `await_task` vor der Klingel. Ein blockierter Agent bekommt weder den Server- noch den
-Tastendruck-Weg (D27).
+Tastendruck-Weg (D27); `renew` beendet eine Oberfläche erst nach dieser Prüfung.
 
 ## 6. Teil C: Anbieterwahl
 
@@ -488,41 +609,45 @@ wechseln. Ergebnis ein Grund (§8). `refresh` berührt keine laufende Instanz.
 providers_cfg)` — bei `auto` `refresh(role, model)`, dann `opencode.prepare(agent,
 opencode.config_path(role))`, dann schließt `load_log` die offene Zeile des Agents und öffnet eine
 neue mit `role`, `model` und der Soll-Spitze zu diesem Zeitpunkt (oder `NULL`). Ohne
-`openrouter/`-Modell nur `prepare`, kein `refresh`, keine `load_log`-Zeile. Danach §4.1: Split mit
-`launch.env`, `pane_run` mit `PATH` (nur `dispatch`, falls `bin`, wie in TP2) und `launch.setup`,
-`opencode.start`. Die Instanz lädt die Soll-Rangfolge beim Start.
+`openrouter/`-Modell nur `prepare`, kein `refresh`, keine `load_log`-Zeile. Danach §4.1 und §4.2:
+Split mit `launch.env`, `pane_run` mit `PATH` (nur `dispatch`, falls `bin`, wie in TP2) und
+`launch.setup`, `opencode.start` (Server, Session, Oberfläche). Der Server lädt die Soll-Rangfolge
+beim Start. `dispatch` bindet die Session aus der Antwort (§7.2).
 
-**Tastendruck:** `hooks.launch` ohne `refresh`; §4.1 mit der vorhandenen Soll-Rangfolge.
+**Tastendruck:** `hooks.launch` ohne `refresh`; §4.1 und §4.2 mit der vorhandenen Soll-Rangfolge.
 
 **Wiederverwendeter Pane** (`dispatch()`, Zweig „vorhandener Agent“, nur `kind = "opencode"`):
 
 1. Blockade-Prüfung der Härtung wie heute. Bei `agent_blocked` endet `dispatch` sofort, ohne einen
    der folgenden Schritte (D27).
-2. `hooks.reuse(herdr, entry, role, model, providers_cfg, *, registry_path)` mit `entry` = Eintrag aus
-   dem `agent_list`, den `dispatch` schon hat, und dem `registry_path`, den `dispatch()` wie heute für
-   den Waiter auflöst (in Tests injiziert, sonst `default_registry_path()`) und durchreicht:
-   1. `store.bind_session` mit der `agent_session` aus `entry` (§7.2) — vor jedem `session_new`, damit
-      die Session des letzten Auftrags gebunden ist; kein weiterer `agent list`.
-   2. Bei `auto`: `refresh(role, model)`.
-   3. `soll` = Zeile (`role`, `model`) in `consumer_provider`, `ist` = offene `load_log`-Zeile des
-      Agents. Fehlt `ist`, gilt `ist.top_tag` als `NULL`, und der Modellvergleich unten entfällt.
-   4. Nachladen ist nötig, wenn `soll` existiert und `soll.top_tag ≠ ist.top_tag` — unabhängig von
-      `auto`, auch nach `providers apply`.
-      - `srv = opencode.server_for(herdr, agent, entry)` ist `None` → Grund `no_server`; kein
-        Nachladen.
-      - `ist.model ≠ model` → Grund `model_changed`; kein Nachladen (die Instanz läuft mit einem
-        anderen `--model`); die Soll-Rangfolge wirkt beim nächsten Start.
+2. `hooks.reuse(herdr, entry, role, model, providers_cfg, *, registry_path, renew)` mit `entry` =
+   Eintrag aus dem `agent_list`, den `dispatch` schon hat, dem `registry_path`, den `dispatch()` wie
+   heute für den Waiter auflöst (in Tests injiziert, sonst `default_registry_path()`), und
+   `renew(restart_server: bool) -> dict` = `opencode.renew` mit den Argumenten, die `dispatch` für
+   diesen Pane hat (§4.4):
+   1. Bei `auto`: `refresh(role, model)`.
+   2. `soll` = Zeile (`role`, `model`) in `consumer_provider`, `ist` = offene `load_log`-Zeile des
+      Agents.
+   3. Nachladen ist nötig, wenn `soll` existiert und `ist` fehlt oder `(ist.model, ist.top_tag) ≠
+      (model, soll.top_tag)` — unabhängig von `auto`, auch nach `providers apply`. Ein anderes Modell
+      braucht kein eigenes Verbot mehr: die Session wählt es ohnehin, und der neue Server liest die
+      Datei mit den Blöcken aller Modelle der Rolle.
+      - `opencode.server_for(herdr, agent, entry)` ist `None` → Grund `no_server`; kein Nachladen.
       - sonst: aktuelle `agent_id` einmal über `join.resolve_agent_id` auflösen (Registry aus
-        `registry_path` über `bus`), `execute(SESSION_NEW)`, `dispose()`. Gelingt `dispose`: `load_log` wechselt die Zeile auf `soll.top_tag`, Grund
-        `reloaded`, Rückgabe `exclude = <vorherige agent_id>` für den Waiter
-        (`wait_for_agent_id(…, exclude=…)`, neuer Parameter), der nur eine andere `agent_id` nimmt.
-        Scheitert `dispose`: Grund `reload_failed`, `load_log` unverändert, beim nächsten Dispatch
-        neuer Versuch.
-3. Ohne `reloaded`, oder mit `reloaded`, wenn `execute(SESSION_NEW)` `False` lieferte:
-   `opencode.clear(…)` (§5).
+        `registry_path` über `bus`), dann `renew(True)`. `ok` und `restarted`: `load_log` wechselt die
+        Zeile auf `model` und `soll.top_tag`, Grund `reloaded`, Rückgabe `exclude = <vorherige
+        agent_id>` für den Waiter (`wait_for_agent_id(…, exclude=…)`, neuer Parameter), der nur eine
+        andere `agent_id` nimmt. `ok` ohne `restarted` (der neue Server antwortete nicht, der alte
+        läuft mit neuer Session weiter) oder nicht `ok`: Grund `reload_failed`, `load_log`
+        unverändert, beim nächsten Dispatch neuer Versuch.
+   4. Die Antwort von `renew(True)` steht in `Reuse.renewed`; ohne Nachladen ist das Feld `None`.
+3. Ohne `renewed`: `opencode.clear(…)` (§5), also `renew(False)` oder der getippte Fallback. Eine
+   Antwort mit `ok: false` — aus `renewed` oder `clear` — gibt `dispatch` mit ihrem `error` zurück.
+4. `dispatch` bindet die Session aus der Antwort (§7.2), dann wartet der Waiter wie heute.
 
-`exclude` sichert das Fenster, bevor der alte MCP-Prozess endet; danach verwirft
-`join.resolve_agent_id` dessen Eintrag ohnehin.
+`exclude` sichert das Fenster, bevor der alte MCP-Prozess mit dem alten Server endet; danach verwirft
+`join.resolve_agent_id` dessen Eintrag ohnehin. Ohne neuen Server bleibt lean-ctx derselbe Prozess und
+die `agent_id` gleich.
 
 **`workspace up`:** bei `[providers].auto` `hooks.refresh_llm` = `refresh` für die `llm:`-Verbraucher — unabhängig von
 `[models].auto`, also nicht hinter dessen frühem Rücksprung — und danach `observe.collect` mit
@@ -551,7 +676,7 @@ Verbraucher dieses Projekts durch (§6.2). Nur der Betreiber ruft sie: die Allow
 |---|---|
 | `list` | `observe.collect` mit `/activity`; je Verbraucher die Rangliste mit Mischpreis, effektivem Mischpreis, Messwerten, `status` und Ausschlussgrund, dazu Kennzahlen und Warnungen (§7.3, §7.4); schreibt keine Soll-Rangfolge |
 | `check` | `observe.collect` mit `/activity`; je Verbraucher, ob `should_switch` wechseln würde, ob Soll und Ist eines laufenden Panes abweichen, `consumer_provider.predicted_price` gegen den effektiven Mischpreis der Spitze jetzt, und die Warnungen aus §7.4; schreibt keine Soll-Rangfolge |
-| `apply` | `observe.collect` mit `/activity`, dann je Verbraucher `refresh` mit erzwungenem Abruf, unabhängig von `auto` und `max_age_min` — samt `should_switch` und `load_log`-Wechsel für `llm:`-Verbraucher; schreibt Soll-Rangfolgen und Config-Dateien; laufende Panes laden bei ihrer nächsten Wiederverwendung nach (§6.5 Schritt 2.4) |
+| `apply` | `observe.collect` mit `/activity`, dann je Verbraucher `refresh` mit erzwungenem Abruf, unabhängig von `auto` und `max_age_min` — samt `should_switch` und `load_log`-Wechsel für `llm:`-Verbraucher; schreibt Soll-Rangfolgen und Config-Dateien; laufende Panes laden bei ihrer nächsten Wiederverwendung nach (§6.5 Schritt 2.3) |
 
 ## 7. Teil D: Verlauf, Ist-Abgleich und Rückkopplung
 
@@ -616,8 +741,7 @@ CREATE TABLE activity_day (         -- nur mit $OPENROUTER_MANAGEMENT_KEY
 |---|---|---|
 | Endpoint-Abruf (§6.3 Schritt 1) | `rank` → `store` | je Tag: Preise, `discount` und `overrides_json` gleich der jüngsten `price_log`-Zeile → deren `last_seen` fortschreiben; sonst neue Zeile |
 | Start (`hooks.launch`, §6.5), `reloaded` (§6.5), Wechsel eines `llm:`-Verbrauchers in `refresh` | `hooks` bzw. `rank` → `store` | offene `load_log`-Zeile des Laders schließen (`ended_at`), neue öffnen |
-| `await_task` endet (jeder Ausgang, `hooks.bind` in einem `finally`), nur `kind = "opencode"` | `dispatch` → `hooks.bind` → `store.bind_session` | `agent_session` aus einem `herdr.agent_list()`-Aufruf (nach abgelaufener Frist derselbe Aufruf wie für `session_error`); Upsert; ohne Session-ID nichts |
-| wiederverwendeter Pane vor `session_new` (§6.5 Schritt 2.1), nur `kind = "opencode"` | `hooks.reuse` → `store.bind_session` | `agent_session` aus dem Listing-Eintrag, den `dispatch` schon hat; Upsert; ohne Session-ID nichts |
+| eine Session entsteht: `opencode.start` (neuer Pane) oder `renew` (wiederverwendeter Pane, §6.5), nur `kind = "opencode"` und nur in `dispatch` | `dispatch` → `hooks.bind` → `store.bind_session` | die `session` aus der Antwort von `start` bzw. `renew`, an den Agentennamen gebunden; Upsert; ohne Session-ID nichts. Kein `agent list`, keine Herdr-`agent_session` (§2.6) |
 | Antwort in `llm.complete` | `llm` → `store.record_llm_request` | `request_obs` mit `source = 'llm'`, `ref` = Antwort-`id`, `loader = 'llm:<model>'`, `model` = Slug, `at` = Zeitpunkt der Antwort, `provider_name` = `provider`, `cache_read` = `usage.prompt_tokens_details.cached_tokens` (fehlt es: 0), `input` = `usage.prompt_tokens` − `cache_read`, `cache_write` = 0, `output` = `usage.completion_tokens`, `actual_cost` = `usage.cost`; `tps`, `tag` und `predicted_cost` bleiben leer. `tps` bleibt leer, weil die messbare Dauer die Wartezeit bis zum ersten Token enthält. Rückgabe von `complete` unverändert |
 | `refresh`, `workspace up`, `providers list`, `check`, `apply` | `observe.collect` | siehe unten |
 
@@ -646,10 +770,10 @@ CREATE TABLE activity_day (         -- nur mit $OPENROUTER_MANAGEMENT_KEY
    gesetzt) mit `loaded_at` älter als `history_days` und ohne `request_obs` seit `history_days` (Agents
    beendeter Pläne) — offene Zeilen von `llm:<slug>` bleiben, weil nur ein Wechsel sie neu öffnet;
    aus `price_log` Zeilen mit `last_seen` älter als `history_days`, außer der jüngsten je (Modell, Tag);
-   `<agent>.secret`-Dateien mit mtime älter als `history_days` (§3).
+   `<agent>.secret`- und `<agent>.session`-Dateien mit mtime älter als `history_days` (§3).
 
-Ungebundene Sessions (interaktives opencode, Arbeit ohne `await_task` und ohne spätere
-Wiederverwendung) werden nicht erfasst. Eine Latenz wird nicht gemessen (§2.4).
+Ungebundene Sessions (interaktives opencode, der Orchestrator, Sessions, die in einer Oberfläche per
+getipptem `/clear` entstanden sind) werden nicht erfasst. Eine Latenz wird nicht gemessen (§2.4).
 
 ### 7.3 Kennzahlen und Rückkopplung
 
@@ -713,14 +837,16 @@ letzten `history_days` aus den `load_log`-Zeilen seiner Lader (bei einer Rolle: 
 | Netz-, HTTP- oder Parsefehler beim Abruf | `no_endpoints` | Bestand bleibt; Rangliste aus dem Bestand, falls vorhanden |
 | kein Endpoint besteht | `no_candidate` | Soll bleibt |
 | Datenbank nach `busy_timeout` belegt | `store_busy` | Soll bleibt, Start läuft weiter |
-| Nachladen ohne Server | `no_server` | Soll bleibt, wirkt beim nächsten Start |
-| Modell der Instanz weicht ab | `model_changed` | kein Nachladen |
-| `dispose` scheitert | `reload_failed` | `load_log` unverändert, Versuch beim nächsten Dispatch |
-| Agent blockiert (Härtung) | `agent_blocked` | wie heute; kein `refresh`, kein Nachladen, weder Server- noch Tastendruck-Weg (D27) |
-| `pane_run` für das Passwort scheitert | `pane_run_failed` | wie TP2: kein Agent im Pane |
-| Passwort-Datei fehlt (aufgeräumt) oder Server antwortet 401 | — | Weg ohne Server (§5); beim Nachladen `no_server` |
-| `verify` scheitert zweimal (`dispatch`, `workspace up`) | `opencode_no_server` | `ok: false` |
-| `verify` scheitert (Tastendruck) | `opencode_no_server` | Notification, Agent läuft ohne Server weiter |
+| Nachladen ohne Server | `no_server` | Soll bleibt, wirkt beim nächsten Start; der Reset geht den getippten Weg |
+| neuer Server antwortet beim Nachladen nicht | `reload_failed` | alter Server läuft mit neuer Session weiter, `load_log` unverändert, Versuch beim nächsten Dispatch |
+| Agent blockiert (Härtung) | `agent_blocked` | wie heute; kein `refresh`, kein Nachladen, keine neue Session, weder Server- noch Tastendruck-Weg (D27) |
+| `pane_run` für Passwort oder Server scheitert | `pane_run_failed` | wie TP2: kein Agent im Pane |
+| Passwort-Datei fehlt (aufgeräumt), Oberfläche ohne `--server`/`--session` oder Server antwortet 401 | — | Weg ohne Server (§5); beim Nachladen `no_server` |
+| `prepare` scheitert (Passwort-Datei nicht schreibbar) | `opencode_no_server` | `ok: false`, nichts gestartet |
+| Server antwortet zweimal nicht (`dispatch`, `workspace up`) | `opencode_no_server` | `ok: false`; die Oberfläche wurde nicht gestartet |
+| Server antwortet nicht (Tastendruck) | `opencode_no_server` | Notification, kein Agent |
+| `POST /api/session` scheitert (Start oder `renew`) | `opencode_no_session` | `ok: false`; beim Start läuft der Server im Pane weiter, bei `renew` steht keine Oberfläche mehr im Pane |
+| `prompt` über den Server scheitert | — | kein Tastendruck-Fallback; `await_task` endet mit `no_reply` |
 | keine andere `agent_id` bis zur Frist | `no_agent_id` | wie heute |
 | `workspace check` bei `[providers].auto = true` | — | meldet fehlenden Key und `store_version` |
 | `opencode.db` fehlt, gesperrt oder ohne erwartete Tabellen und Spalten | `no_sessions` | Nachrechnung mit Default-Request; `collect` übernimmt nichts aus opencode; kein Datum ist sauber |
@@ -731,7 +857,7 @@ letzten `history_days` aus den `load_log`-Zeilen seiner Lader (bei einer Rolle: 
 | `provider_name` gehört zu keinem Endpoint des Modells | — | zählt als ausgewichen |
 | `override` mit unbekannter Bedingung | `unknown_override` | Eintrag zählt nicht; `list` nennt Modell und Tag |
 | keine `load_log`-Zeile zum Zeitpunkt eines Requests | — | `tag` und `predicted_cost` leer; die Zeile zählt für keine Kennzahl und macht ihr Datum unsauber |
-| keine `agent_session` für den Agent | — | keine Bindung |
+| keine Session-ID in der Antwort von `start` oder `renew` (claude, getippter Fallback) | — | keine Bindung |
 
 ## 9. Tests
 
@@ -766,23 +892,33 @@ Tests für `providers/` liegen in `tests/providers/test_<modul>.py` (mit `__init
   desselben Modells; `cost_factor` mit `min_samples`, Kappung und
   Σ Vorhersage 0; `fallback_share`; `discount_since`, `discount_ended` ab `written_at`; alle Warnungen
   aus §7.4 je (`consumer`, Modell); Aufräumen nach `history_days` samt offener `load_log`-Zeilen von
-  Agents ohne Requests (nie `llm:`) und `.secret`-Dateien nach mtime.
+  Agents ohne Requests (nie `llm:`) und `.secret`- und `.session`-Dateien nach mtime.
 - `hooks`: `launch` öffnet `load_log` mit `role` und Soll-Spitze, ohne `openrouter/`-Modell keine
-  Zeile; `reuse` bindet aus `entry` ohne weiteren `agent list`, vergleicht Soll (`role`, Modell) mit der
-  offenen `load_log`-Zeile, fehlendes Ist, `exclude` nur bei `reloaded`; `check`; keine Funktion wirft.
-- `opencode`: Client gegen einen `http.server` im Thread (Basic-Auth, Health, Execute, Prompt mit
-  `"sent"`/`"appended"`/`None`, Messages, Dispose, Fristen); `server_for` mit `process-info`-Fixtures,
-  `entry` ohne eigenen `agent list`, fehlender Passwort-Datei und 401; `start` reicht `agent_blocked`,
-  `agent_start_failed` und `opencode_stuck` durch, zweiter Versuch mit neuem Port und demselben
-  `blocked`, keiner bei `retry=False`; `clear`, `prompt_or_type`, `last_error` mit Server, Fallback und
-  `kind = "claude"` ohne `server_for`; `SESSION_NEW`; `setup` enthält den Pfad, nie das Passwort.
+  Zeile; `reuse` vergleicht Soll (`role`, Modell) mit der offenen `load_log`-Zeile (fehlendes Ist,
+  anderes Modell, andere Spitze), ruft `renew(True)` nur beim Nachladen, `reloaded` nur mit
+  `restarted`, `reload_failed` ohne, `exclude` nur bei `reloaded`, `renewed` trägt die Antwort;
+  `bind` bindet die Session aus der Antwort; `check`; keine Funktion wirft.
+- `opencode`: Client gegen einen `http.server` im Thread (Basic-Auth, `info`, `create_session` samt
+  Body mit und ohne Modell, `prompt`, `messages`, `stop` nur mit der `pid` aus `info`, Fristen);
+  `model_ref`; `serve_line`; `server_for` mit `process-info`-Fixtures (`--server`, `--session`,
+  fehlende Session, fremder Host), `entry` ohne eigenen `agent list`, fehlender Passwort-Datei und
+  401; `start`: claude unverändert, opencode tippt `serve_line`, `verify` vor dem Start der
+  Oberfläche, zweiter Versuch mit `kill %%` und neuem Port, keiner bei `retry=False`, `port == 0` →
+  `opencode_no_server` ohne `pane_run`, `opencode_no_session`, `agent_args` mit `--server` und
+  `--session`, `<name>.session` geschrieben, `agent_blocked`, `agent_start_failed` und `opencode_stuck`
+  unverändert; `renew`: ohne Server kein `free_pane`, mit `restart_server` neuer Server vor `stop` des
+  alten, alter bleibt, wenn der neue schweigt; `clear`, `prompt_or_type`, `last_error` mit Server,
+  Fallback (Session aus `<name>.session`) und `kind = "claude"` ohne `server_for`; `setup` enthält den
+  Pfad, nie das Passwort.
+- `herdr`: `free_pane` sendet `ctrl+c`.
 - `dispatch`: Herdr-Doubles aus `tests/doubles.py` — `env` ohne Passwort, `pane_run` erst mit `PATH`
-  (falls `bin`), dann mit `setup`, `args` mit `--port`; zweiter Versuch nach `opencode_no_server` mit
-  neuem Port; Wiederverwendung mit Soll = Ist, Soll ≠ Ist (`reloaded` samt `load_log`, `reload_failed`,
-  `no_server`, `model_changed`); blockierter Agent: kein `reuse`, kein `clear`, kein Server-Aufruf;
-  `exclude` im Waiter; alle Fallbacks aus §5 samt `"appended"` ohne Fallback; `hooks.bind` im `finally`
-  bei jedem Ausgang von `await_task` (Erfolg, abgelaufene Frist, `agent_blocked`) und vor `session_new`,
-  nie für `kind = "claude"`; Schlüssel `providers` ändert `ok` nicht.
+  (falls `bin`), dann mit `setup`, dann `serve_line`; `agent_args` für opencode leer, die Oberfläche
+  startet mit `--server` und `--session`; zweiter Versuch nach schweigendem Server mit neuem Port;
+  Wiederverwendung mit Soll = Ist (`renew(False)`), Soll ≠ Ist (`reloaded` samt `load_log`,
+  `reload_failed`, `no_server` mit getipptem `/clear`); `renew` mit `ok: false` wird zur Antwort;
+  blockierter Agent: kein `reuse`, kein `clear`, kein Server-Aufruf; `exclude` im Waiter; alle
+  Fallbacks aus §5 samt `prompt` `False` ohne Fallback; `hooks.bind` mit der Session aus `start` und
+  `renew`, nie für `kind = "claude"`; Schlüssel `providers` ändert `ok` nicht.
 - Importe, je in einem frischen Interpreter: nach `import lean_herdr.report` und nach
   `import lean_herdr.dispatch` steht kein Modul unter `lean_herdr.providers` in `sys.modules`; nach
   `import lean_herdr.llm` weder `sqlite3` noch `lean_herdr.providers`; nach
@@ -814,20 +950,25 @@ Tests für `providers/` liegen in `tests/providers/test_<modul>.py` (mit `__init
    noch `-shm` existiert und kein Schreiber offen ist, und während ein Schreiber offen ist? Wie lange
    dauert dabei ein Insert in `request_obs`? Scheitert eine Variante, legt der Plan Lese- und
    Schreibweg fest, bevor §14 geprüft wird.
-4. `pane_run` mit `export OPENCODE_SERVER_PASSWORD="$(cat …)"` in einem frisch gesplitteten
-   zsh-Pane, nach der `PATH`-Zeile aus TP2: erreicht das Passwort opencode (`health` 200), und steht
-   es nicht im Scrollback?
-5. Weicht die opencode-Version von 1.18.29 ab: `session_new`, `dispose` mit Rückkehr von lean-ctx,
-   Hänger bei belegtem Port, Basic-Auth, die Form von `session.model` und die Felder von
-   `step-finish`, `text` und `reasoning` (`tokens`, `time`) erneut messen.
-6. Registry-Einträge von lean-ctx vor und nach zehn `dispose` zählen (nur beobachten).
+4. In einem frisch gesplitteten zsh-Pane nach der `PATH`-Zeile aus TP2: `export
+   OPENCODE_SERVER_PASSWORD="$(cat …)"` über `pane_run`, dann `serve_line(N)`. Antwortet
+   `GET /api/info` mit dem Passwort 200, ohne und mit falschem 401? Verbindet sich die Oberfläche mit
+   `--server http://127.0.0.1:N --session S` (`agent_started`)? Steht das Passwort weder im Scrollback
+   noch in `pane process-info`, und zeigt `process-info` die Oberfläche im Vordergrund mit `--server`,
+   URL, `--session` und S als je eigenem `argv`-Element?
+5. opencode-Version ≥ 2.0.6; die Form von `session.model` und die Felder von `step-finish`, `text` und
+   `reasoning` (`tokens`, `time`) sind für 2.0.6 gemessen (§2.6) und werden bei jeder anderen Version
+   erneut gemessen.
+6. Registry-Einträge von lean-ctx vor und nach zehn neuen Servern (`renew` mit `restart_server`)
+   zählen (nur beobachten).
 7. Gilt `discount` auch für die Preise in `overrides`? Einen Endpoint mit beidem suchen; bis dahin
    gelten sie wie die Basispreise als bereits rabattiert. Prüft OpenRouter `max_price` gegen den
    Override-Preis?
 8. Enthält die Chat-Antwort `usage.cost` ohne `"usage": {"include": true}`? Falls nicht, sendet
    `llm.py` den Parameter mit.
-9. Ändert sich `agent_session` in `herdr agent list` nach `session_new` über den Server (Teil B) wie
-   nach `/clear`, und zeigt es am Ende von `await_task` auf die Session des Auftrags?
+9. Eine Session über `POST /api/session` mit `agent` = Rolle aus der `opencode.jsonc` des Projekts und
+   `model` = Model-Ref: zeigt die Oberfläche mit `--session` sie, meldet Herdr nach
+   `POST …/prompt` `working` und dann `done`, und trägt `session.agent` in `opencode.db` die Rolle?
 10. Liegt die tok/s-Näherung aus `opencode.db` für eine Spitze in der Größenordnung ihres
     OpenRouter-p50? Weicht sie systematisch ab, legt der Plan fest, dass `tps_own` nur für `tps_drift`
     zählt und nicht in §6.3/§6.4.
@@ -835,24 +976,42 @@ Tests für `providers/` liegen in `tests/providers/test_<modul>.py` (mit `__init
     `/activity` denselben Anbieter gleich, und ist `model` in `/activity` der Slug oder ein Permaslug?
     Weichen sie ab, legt der Plan die Zuordnung fest — sonst zählt jeder `llm`-Request als
     ausgewichen und `activity_day` passt zu keinem Modell.
-12. Beendet `_free_pane` (`ctrl-c`) eine opencode-Instanz, die am belegten Port hängt (§2.2)? Falls
-    nicht, legt der Plan fest, wie der zweite Versuch in `opencode.start` den Pane frei bekommt — sonst
-    endet er als `agent_start_failed` statt `opencode_no_server`.
+12. `serve` auf einem belegten Port: endet er mit Fehler, oder hängt er? Beendet `kill %%` ihn in
+    beiden Fällen, und antwortet danach ein zweiter `serve` auf neuem Port? Falls nicht, legt der Plan
+    fest, wie der zweite Versuch in `opencode.start` den Pane frei bekommt.
+13. Dauer: `serve` bis `GET /api/info` 200; die Oberfläche mit `--server` und `--session` bis `idle`;
+    `free_pane` (zweimal `ctrl+c`) bis die Oberfläche fort ist und die Shell wieder Zeilen annimmt.
+    Reicht `KEYSTROKE_READY_TIMEOUT_S` (6 s) für Server, Session und Oberfläche?
+14. Wie steht ein Fehler einer Session (etwa ein Modell, das kein Anbieter bedient) in
+    `GET /api/session/{S}/message` und in `message.data` von `opencode.db`, und findet
+    `export.find_error` ihn in beiden? Falls nicht, legt der Plan fest, wie `last_error` ihn liest.
+15. Läuft lean-ctx als Kind des Hintergrund-`serve`, und löst `join.resolve_agent_id` seine
+    `agent_id` über den Ahnenbaum des Panes auf? Endet `serve` mit `herdr pane close`? Bringt ein neuer
+    Server nach `stop()` des alten eine neue `agent_id`?
+16. Lädt `serve` die Datei hinter `OPENCODE_CONFIG` aus der Pane-Umgebung samt `options.provider`
+    (eine Config mit `"only": ["does-not-exist-xyz"]` für ein Modell → ein Prompt mit diesem Modell
+    scheitert mit „No allowed providers …“, 0 $), und wirkt eine geänderte Datei erst mit einem neuen
+    Server?
 
 ## 11. Doku
 
 | Datei | Änderung |
 |---|---|
-| `README.md` | opencode-Server je Pane (Port, Passwort, Datenbank); Anbieterwahl mit Rangregel samt `overrides`, Wechselregel, Soll und Ist, `[providers]`, `lean-herdr providers`; Teil D: Preisverlauf, Ist-Abgleich, Kennzahlen, Rückkopplung, saubere Tage, Warnungen |
-| `INSTALL.md` | OpenRouter-Key als Voraussetzung für `[providers]`; `$OPENROUTER_MANAGEMENT_KEY` optional für `/activity`; Ort von `lean-herdr.db`, der erzeugten Configs und Passwort-Dateien |
+| `README.md` | opencode-Server je Pane (`serve` als Hintergrundjob, Port, Passwort, Session über die API, Oberfläche mit `--server` und `--session`, neue Session je Auftrag, opencode ≥ 2.0); Anbieterwahl mit Rangregel samt `overrides`, Wechselregel, Soll und Ist, `[providers]`, `lean-herdr providers`; Teil D: Preisverlauf, Ist-Abgleich, Kennzahlen, Rückkopplung, saubere Tage, Warnungen |
+| `INSTALL.md` | opencode ≥ 2.0.6; OpenRouter-Key als Voraussetzung für `[providers]`; `$OPENROUTER_MANAGEMENT_KEY` optional für `/activity`; Ort von `lean-herdr.db`, der erzeugten Configs, Passwort- und Session-Dateien |
 | `templates/config.toml` | Block `[providers]` auskommentiert, samt der Schlüssel aus v1.1; eingecheckte Kopie byte-identisch, Lock-Eintrag |
 
 ## 12. Nicht-Ziele
 
 - OpenRouter-Server-Tools, Auto Exacto als Sortierung, Qualitätssignale pro Endpoint
 - Claude-Worker über OpenRouter
-- neu ranken bei `no_reply`, `agent_error` oder dem Tastendruck; automatischer Neustart von Agents
-- Wechsel des Modells (nur der Endpoint wechselt)
+- neu ranken bei `no_reply`, `agent_error` oder dem Tastendruck; Neustart von Agents außerhalb eines
+  Dispatch
+- der geteilte Hintergrund-Service von opencode, `--standalone`, `opencode mini`; Steuerung der
+  Oberfläche anders als über ihren Neustart
+- Herdrs `agent_session` für opencode; Session-Suche über `GET /api/session` oder `/api/session/active`
+- Wechsel des Modells durch die Anbieterwahl (nur der Endpoint wechselt; das Modell kommt aus der
+  Config)
 - Schreiben in `opencode.db`, in lean-ctx-Speicher oder über `PATCH /config`
 - Turso, `orjson`, asyncio
 - `session_id` für Sticky Routing
@@ -889,10 +1048,15 @@ Tests für `providers/` liegen in `tests/providers/test_<modul>.py` (mit `__init
 ## 14. Abnahme
 
 - Alle Tests grün, `workspace check` ohne neue Fehler.
-- In einem Wegwerf-Repo unter `~/Scripts`: opencode-Worker mit `openrouter/`-Modell über `dispatch`;
-  `lean-herdr providers list` zeigt die Rangliste; nach `lean-herdr providers apply` mit geänderter
-  Spitze führt der nächste Dispatch an denselben Worker zu `session_new` und `dispose` (Grund
-  `reloaded`), eine neue `agent_id` erscheint, ein `ctx_tree`-Aufruf des Workers ist `completed`.
+- In einem Wegwerf-Repo unter `~/Scripts` mit opencode ≥ 2.0.6: `workspace up` startet den
+  Orchestrator mit eigenem Server; ein opencode-Worker mit `openrouter/`-Modell über `dispatch` hat
+  einen eigenen Server (Passwort weder in `argv` noch im Scrollback), seine Session trägt Rolle und
+  Modell, die Klingel kommt über die Session-API an, und der nächste Dispatch an denselben Worker gibt
+  ihm eine neue Session.
+- `lean-herdr providers list` zeigt die Rangliste; nach `lean-herdr providers apply` mit geänderter
+  Spitze bekommt der Worker beim nächsten Dispatch einen neuen Server auf neuem Port und eine neue
+  Session (Grund `reloaded`), eine neue `agent_id` erscheint, ein `ctx_tree`-Aufruf des Workers ist
+  `completed`.
 - Ein direkter Request mit dem `provider`-Objekt aus `consumer_provider` wird vom ersten Anbieter der
   Liste bedient.
 - `llm generate` sendet das `provider`-Objekt seines Modells.
@@ -917,7 +1081,9 @@ Tests für `providers/` liegen in `tests/providers/test_<modul>.py` (mit `__init
   kompatibel, kein Datenumzug).
 - Tool-Call-Qualität pro Endpoint in der Rangregel, sobald OpenRouter sie per API liefert.
 - Bedeutung von `status`, sobald dokumentiert.
-- Weitere Herdr-Wege über den Server, etwa Status und Abbruch.
+- Weitere Herdr-Wege über den Server, etwa Status und Abbruch (`/api/session/{S}/interrupt`), und die
+  Blockade über offene Rückfragen der Session (`/api/session/{S}/permission`, `/api/form`) statt über
+  den Bildschirm.
 - Eigener OpenRouter-Key für lean-herdr und `/activity?api_key_hash=`: jeder Tag wird sauber.
 - Kostenprognose je Auftrag aus den Ist-Werten.
 - Drift-Check der gelesenen OpenRouter-Felder gegen die OpenAPI-Baseline von openrouter-rs (Idee aus
