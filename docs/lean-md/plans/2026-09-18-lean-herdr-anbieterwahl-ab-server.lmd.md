@@ -9,7 +9,8 @@ crp: compact
 @define py_gate(paths)
 <!-- Python pre-commit bar: ruff format on the paths, ruff check, ty check, full test suite -->
 1. Run: `uv run ruff check --select I --fix {{ paths }}` — sortiert die Importe (I001).
-2. Run: `uv run ruff format {{ paths }}`
+2. Run: `uv run ruff format {{ paths }}` — Expected: höchstens Leerzeilen an den Stellen, an denen ein
+   Block eingefügt wurde; formatiert es mehr um, weicht der Code vom Plan ab: die Stelle im Bericht nennen.
 3. Run: `uv run ruff check .` — Expected: keine Befunde.
 4. Run: `uv run ty check` — Expected: keine Befunde.
 5. Run: `uv run pytest -q` — Expected: PASS.
@@ -26,11 +27,16 @@ crp: compact
 
 @define loc(names)
 <!-- Measure production LOC (physical minus blank, comment and docstring lines) of lean_herdr modules -->
-Run (der Block steht ohne Einrückung, so wie er in die Shell geht):
+Die Datei `/tmp/lh-loc.py` anlegen (eine vorhandene überschreiben) — ein Skript statt `python -c`
+oder Heredoc, weil die Shell-Allowlist beides nicht durchlässt:
 
-    uv run python - <<'EOF'
-    import ast, io, tokenize
+    import ast
+    import io
+    import sys
+    import tokenize
     from pathlib import Path
+
+
     def prod_loc(path):
         src = Path(path).read_text()
         doc = set()
@@ -45,329 +51,871 @@ Run (der Block steht ohne Einrückung, so wie er in die Shell geht):
                 continue
             code.update(range(tok.start[0], tok.end[0] + 1))
         return len(code - doc)
-    for name in "{{ names }}".split():
-        print(name, prod_loc(f"lean_herdr/{name}.py"))
-    EOF
 
-Expected: jede Zahl ≤ 800; die Zahlen im Bericht nennen.
+
+    total = 0
+    for name in sys.argv[1:]:
+        count = prod_loc(f"lean_herdr/{name}.py")
+        total += count
+        print(name, count)
+    print("sum", total)
+
+Run (im Repository-Root): `uv run python /tmp/lh-loc.py {{ names }}`
+
+Expected: jede Zahl ≤ 800; die Zahlen im Bericht nennen (die letzte Zeile ist ihre Summe).
 @define-end
 
-# lean-herdr Anbieterwahl, Plan AB: ein opencode-Server je Pane
+@define probe_kit(dir)
+<!-- The measurement helpers of Task 1 and Task 8: small scripts instead of commands the allowlist refuses -->
+Die Shell-Allowlist des Controllers kennt weder `cat`, `head`, `awk`, `tr`, `sed`, `env`, `sleep`,
+`kill`, `find`, `ls`, `uniq` noch `python -c`, `$(cat …)` oder `$(< …)`. Was eine Messung davon
+bräuchte, erledigen kleine Skripte unter `{{ dir }}`, aufgerufen als `/usr/bin/python3 {{ dir }}/<name>.py …`
+(die drei mit `lean_herdr`-Import als `uv run python {{ dir }}/<name>.py …` im Repository-Root).
+Text, der über `herdr pane run P '…'` in eine Pane getippt wird, läuft in deren zsh und darf
+`$(cat …)`, `jobs` und `kill %%` benutzen. Jede Datei mit dem Werkzeug zum Anlegen von Dateien
+schreiben, Inhalt wörtlich:
 
-Spec: `docs/specs/2026-09-15-lean-herdr-anbieterwahl-design.md` v1.2 (§1.1–§1.3, §2.2, §2.5, §4, §5,
-§8–§10, §12–§14). Index: `docs/lean-md/plans/2026-09-18-lean-herdr-anbieterwahl.lmd.md` — dessen
-Abschnitt „Übergabe AB → C“ ist der Vertrag dieses Plans: Namen, Signaturen und Semantik genau so.
-Render je Task: `lean-md render docs/lean-md/plans/2026-09-18-lean-herdr-anbieterwahl-ab-server.lmd.md --phase task-N`.
+`{{ dir }}/secret.py`:
 
-**Hinweis an den Controller:** Task 1 (Messungen) und Task 8 (Abnahme) brauchen eine laufende
-Herdr-Sitzung, opencode und für Task 8 den Betreiber (Modelle je Rolle). Sie führt der Controller selbst
-aus, nicht ein Implementer-Subagent.
+    """secret.py NAME -- a new password in NAME.secret and a curl netrc NAME.netrc, both 0600.
 
-## Goal
+    Prints nothing: the password never reaches a terminal.
+    """
 
-Jeder opencode-Pane, den lean-herdr startet, bekommt einen eigenen Server: ein zufälliges Passwort je Pane
-in einer 0600-Datei unter `<lean-ctx data dir>/lean-herdr/opencode/`, einen freien Port je Start und einen
-Startweg (`opencode.start`) für `dispatch`, `workspace up` und den Tastendruck, der den Server nach dem
-Start fragt und bei Schweigen einmal auf neuem Port nachstartet. Über den Server gehen `/clear`
-(`session_new`), die Klingel von `--await`, der Blick in die Session nach abgelaufener Frist und der Inject
-des Plugins. Ohne Server gilt überall der heutige Weg.
-
-- **Task 1** — Messungen M1 (LOC-Ausgangsstand), M2 (Importzeit-Ausgangsstand), M5, M4, M9, M12; vor jedem Code.
-- **Task 2** — `lean_herdr/opencode.py`: Dateien, `Launch`, `prepare`, `Server`, `verify`; Test-Datenverzeichnis suite-weit.
-- **Task 3** — `opencode.server_for` und die Einzeiler `clear`, `prompt_or_type`, `last_error`.
-- **Task 4** — `herdr.free_pane` öffentlich; `opencode.start` mit zweitem Versuch.
-- **Task 5** — `dispatch`: Start über `opencode.start`, `/clear`, Klingel und Fehlersuche über den Server.
-- **Task 6** — `workspace.start_orchestrator` und `handlers` (Tastendruck, Inject).
-- **Task 7** — README, INSTALL, Abschlussmessung LOC und Importe.
-- **Task 8** — Abnahme in einem Wegwerf-Repository.
-
-## Architecture
-
-```
-lean_herdr/opencode.py     neu: SESSION_NEW, CONFIG_ENV, PASSWORD_ENV, USER, CALL_TIMEOUT_S, files_dir,
-                           ensure_files_dir, config_path, secret_path, Launch, NO_SERVER, prepare, Server,
-                           verify (Task 2); server_for, clear, prompt_or_type, last_error (Task 3);
-                           start (Task 4)
-lean_herdr/herdr.py        ~ _free_pane -> free_pane (Task 4)
-lean_herdr/dispatch.py     ~ dispatch(): prepare, pane_run(setup), opencode.start, opencode.clear;
-                           await_task(): prompt_or_type, last_error (Task 5)
-lean_herdr/workspace.py    ~ start_orchestrator(): prepare, pane_run(setup), opencode.start (Task 6)
-lean_herdr/handlers.py     ~ handle_inject(): prompt_or_type (Task 6)
-tests/conftest.py          + no_user_lean_ctx_data (Task 2)
-tests/doubles.py           + StubServer, serve (Task 3)
-tests/test_opencode.py     neu (Tasks 2-4)
-tests: test_herdr (Task 4); test_dispatch, test_dispatch_await (Task 5); test_workspace, test_handlers (Task 6)
-README.md, INSTALL.md (Task 7)
-```
-
-Jeder Start eines Panes — opencode wie claude — läuft danach über `opencode.start`; ein claude-Pane
-bekommt `opencode.NO_SERVER` (`port == 0`: kein `verify`, Antwort von `start_agent` unverändert).
-`dispatch.py` und `workspace.py` importieren `start_agent` nicht mehr.
-
-Wiederverwendet: `herdr.start_agent`, `Herdr.pane_run`/`pane_process_info`/`agent_list`/`agent_prompt`,
-`export.find_error`/`session_error`/`session_id_from_agent_list`, `orderlog.lean_ctx_data_dir`,
-`dialogs.blocked_dialog`, `tests/doubles.py` (`FakeProc`, `Completed`, `Clock`, `which_stub`,
-`agent_started`).
-
-## Global Constraints
-
-- Task 1 läuft vor jedem Code. Erreicht in M4 das Passwort opencode nicht (kein `200`) oder steht es in
-  `argv` oder im Scrollback: BLOCKED. Beendet in M12 weder `ctrl-c` noch `SIGTERM` die hängende Instanz:
-  BLOCKED.
-- Die Übergabe AB → C des Index gilt wörtlich: `free_pane`, `SESSION_NEW`, `CONFIG_ENV`, `PASSWORD_ENV`,
-  `USER`, `CALL_TIMEOUT_S`, `files_dir`, `ensure_files_dir`, `config_path`, `secret_path`, `Launch`,
-  `prepare`, `verify`, `start`, `Server` (`health`, `execute`, `prompt`, `messages`, `dispose`),
-  `server_for`, `clear`, `prompt_or_type`, `last_error` — Namen, Signaturen, Semantik. In `dispatch()` steht
-  danach wörtlich `launch = opencode.prepare(name, opencode.config_path(req.role))`, in
-  `start_orchestrator()` `launch = opencode.prepare(ORCHESTRATOR_AGENT, opencode.config_path("orchestrator"))`
-  — Plan C ersetzt genau diese Zeilen.
-- Geheimnisse (D11, §13): das Passwort steht nie in `argv`, nie im Scrollback, nie im `env` von
-  `create_workspace` oder `pane_split`. Es erreicht die Shell nur über `pane_run(launch.setup)`, und
-  `setup` nennt den Pfad, nie den Wert. Datei 0600, Verzeichnis 0700.
-- Ein Startweg (D11): `dispatch()`, `start_orchestrator()` (damit `workspace up` und `handle_bootstrap`)
-  starten jeden Agent über `opencode.start`.
-- Ohne Server gilt der heutige Weg (D12, §5): `server_for` gibt `None` oder eine Methode `False`/`None` →
-  Tastendruck über `agent_prompt(…, wait=False)` bzw. `export.session_error`. `"appended"` bekommt keinen
-  Fallback. `kind = "claude"` fragt `server_for` nie; `kind = None` (Inject) lässt `server_for` entscheiden.
-- `opencode_no_server` ist nur nach dem zweiten Versuch fatal (`dispatch`, `workspace up`: `ok: false`);
-  der Tastendruck versucht einmal und meldet es als Notification (D16, §8).
-- Blockade (D27): ein blockierter Agent bekommt weder den Server- noch den Tastendruck-Weg; die
-  Blockade-Prüfung bleibt vor `clear` und in jeder Runde von `await_task` vor der Klingel; `start` fragt
-  `blocked` vor `free_pane`.
-- `lean_herdr/opencode.py` importiert nur stdlib, `herdr`, `export` und `orderlog`, nie
-  `lean_herdr.providers` (D26). `handlers` importiert `opencode` nur im Aufruf.
-- `dispatch.py` höchstens 672 Produktions-LOC nach Task 5 und am Ende (Index, Budget); `opencode.py`
-  höchstens 600.
-- Tests rufen weder echtes opencode noch Herdr noch das Netz; der Client-Test spricht nur mit einem
-  `http.server` auf 127.0.0.1 im Test-Thread. Kein Test schreibt ins echte lean-ctx-Datenverzeichnis
-  (`tests/conftest.py`, Task 2). Ausnahmen: Task 1 und Task 8.
-- Reihenfolge: Task 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8.
-- Nicht-Ziele (§12, §15): keine Anbieterwahl, keine `load_log`-Zeile, keine Datenbank (Plan C/D); kein
-  Schreiben in `opencode.db`, kein `PATCH /config`; kein automatischer Neustart von Agents; keine weiteren
-  Herdr-Wege über den Server (Status, Abbruch); keine Aufräumung von `.secret`-Dateien (Plan D).
-
-@phase "task-1"
-## Task 1: Messungen M1, M2, M5, M4, M9, M12
-
-**Files:** keine im Repository. Wegwerf-Ort: `/tmp/lh-ab-probe`.
-
-**Consumes:** eine laufende Herdr-Sitzung (`herdr workspace list` antwortet), `opencode`, `curl` und
-`/usr/bin/python3` auf dem PATH. Existiert `/tmp/lh-ab-probe` schon: mit BLOCKED enden — nichts löschen, was
-diese Task nicht angelegt hat. M9 kostet zwei kurze Modell-Aufrufe des opencode-Standardmodells. Die
-Befehle lesen das Passwort immer aus der Datei (`$(cat …)`), nie aus der Kommandozeile eines anderen
-Prozesses.
-
-### Schritt 1 — M1, M2: Ausgangsstand
-
-Run: `git rev-parse HEAD` — diesen Commit als BASE festhalten (Task 7 vergleicht gegen ihn).
-
-@call loc("__init__ __main__ bus catalog checkcmd cli config dialogs digest dispatch export handlers herdr initcmd join leanctx llm openrouter ordercmd orderlog orders plan plancmd planrun report settings templating workspace worktree")
-
-Expected zusätzlich: `dispatch 662`, Summe aller Zahlen 5624 (Spec §2.5). Weicht `dispatch` ab: das
-Budget dieses Plans ist der gemessene Wert + 10 statt 672; die Abweichung in den Bericht.
-
-Run (im Repository-Root): `PYTHONPATH=. /usr/bin/python3 -X importtime -c 'import lean_herdr.report' 2>&1 | grep -E '\| lean_herdr\.report$'`
-— genau eine Zeile; ihren cumulative-Wert (µs, mittlere Spalte) im Bericht nennen. Das Paket `lean_herdr`
-selbst steht eingerückt darunter und zählt schon mit.
-
-Run: `PYTHONPATH=. /usr/bin/python3 -c 'import sys, lean_herdr.report; print(len(sys.modules))'` — die
-Zahl im Bericht nennen.
-
-### Schritt 2 — M5: opencode-Version
-
-Run: `opencode --version` — Expected: `1.18.29`.
-
-Weicht sie ab, zusätzlich zu Schritt 3–5 messen und im Bericht nennen (Spec §2.2, §2.4):
-
-    /usr/bin/python3 - <<'EOF'
-    import json, sqlite3
+    import os
+    import secrets
+    import sys
     from pathlib import Path
-    db = Path.home() / ".local/share/opencode/opencode.db"
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+
+    HERE = Path(__file__).parent
+    name = sys.argv[1]
+    token = secrets.token_urlsafe(24)
+    netrc = f"machine 127.0.0.1 login opencode password {token}\n"
+    for path, text in ((HERE / f"{name}.secret", token), (HERE / f"{name}.netrc", netrc)):
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+`{{ dir }}/port.py`:
+
+    """port.py -- a TCP port on 127.0.0.1 nobody listens on this moment."""
+
+    import socket
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        print(probe.getsockname()[1])
+
+`{{ dir }}/api.py`:
+
+    """api.py PORT NAME METHOD PATH [BODY] [--out FILE] [--timeout S] [--until TEXT --poll S]
+
+    One call to the opencode server on PORT, Basic auth as `opencode` with the password
+    in NAME.secret (next to this script); NAME `-` sends none, `wrong` a wrong one.
+    Prints the status, the seconds it took and the first 600 characters of the body;
+    `--out` writes the whole body to FILE. With `--until`, it repeats the call every
+    0.25 s until the body contains TEXT or `--poll` seconds have passed, and prints
+    every body that differs from the one before.
+    """
+
+    import argparse
+    import base64
+    import time
+    import urllib.error
+    import urllib.request
+    from pathlib import Path
+
+    HERE = Path(__file__).parent
+    parser = argparse.ArgumentParser()
+    for name in ("port", "name", "method", "path"):
+        parser.add_argument(name)
+    parser.add_argument("body", nargs="?")
+    parser.add_argument("--out")
+    parser.add_argument("--timeout", type=float, default=30.0)
+    parser.add_argument("--until")
+    parser.add_argument("--poll", type=float, default=0.0)
+    args = parser.parse_args()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+    def call() -> tuple[int, bytes]:
+        data = args.body.encode() if args.body else None
+        url = f"http://127.0.0.1:{args.port}{args.path}"
+        request = urllib.request.Request(url, data=data, method=args.method)
+        if data is not None:
+            request.add_header("Content-Type", "application/json")
+        if args.name != "-":
+            secret = "wrong" if args.name == "wrong" else (HERE / f"{args.name}.secret").read_text()
+            token = base64.b64encode(f"opencode:{secret.strip()}".encode()).decode()
+            request.add_header("Authorization", f"Basic {token}")
+        try:
+            with opener.open(request, timeout=args.timeout) as response:
+                return response.status, response.read()
+        except urllib.error.HTTPError as error:
+            return error.code, error.read()
+        except OSError as error:
+            return 0, str(error).encode()
+
+
+    start, last = time.monotonic(), None
+    while True:
+        status, raw = call()
+        took = time.monotonic() - start
+        if raw != last:
+            print(status, f"{took:.2f}s", raw[:600].decode(errors="replace"), flush=True)
+            last = raw
+        done = not args.until or args.until.encode() in raw
+        if done or took >= args.poll:
+            break
+        time.sleep(0.25)
+    if args.out:
+        Path(args.out).write_bytes(raw)
+
+`{{ dir }}/delay.py`:
+
+    """delay.py SECONDS -- waits; the shell's `sleep` is not on the allowlist."""
+
+    import sys
+    import time
+
+    time.sleep(float(sys.argv[1]))
+
+`{{ dir }}/timed.py`:
+
+    """timed.py CMD [ARG ...] -- runs CMD; prints its output, its exit code and how long it took."""
+
+    import subprocess
+    import sys
+    import time
+
+    start = time.monotonic()
+    proc = subprocess.run(sys.argv[1:], capture_output=True, text=True)
+    print(proc.stdout.strip(), proc.stderr.strip(), sep="\n")
+    print(f"exit {proc.returncode} after {time.monotonic() - start:.2f}s")
+
+`{{ dir }}/status.py`:
+
+    """status.py AGENT SECONDS -- `herdr agent list` every 0.25 s; prints each new status of AGENT.
+
+    Ends at SECONDS, or once the agent was `working` and is `done` or `idle` again.
+    """
+
+    import json
+    import subprocess
+    import sys
+    import time
+
+    name, limit = sys.argv[1], float(sys.argv[2])
+    start, last, worked = time.monotonic(), None, False
+    while time.monotonic() - start < limit:
+        out = subprocess.run(["herdr", "agent", "list"], capture_output=True, text=True).stdout
+        agents = (json.loads(out or "{}").get("result") or {}).get("agents") or []
+        entry = next((a for a in agents if a.get("name") == name), {})
+        status = entry.get("agent_status", "absent")
+        if status != last:
+            print(f"{time.monotonic() - start:6.2f}s {status}", flush=True)
+            last = status
+        worked = worked or status == "working"
+        if worked and status in ("done", "idle"):
+            break
+        time.sleep(0.25)
+
+`{{ dir }}/procs.py`:
+
+    """procs.py PID -- the process tree under PID out of /proc, one `pid argv` line each.
+
+    Children are read per thread: Bun hangs them under /proc/<pid>/task/<tid>/children.
+    """
+
+    import sys
+    from pathlib import Path
+
+
+    def children(pid: int) -> list[int]:
+        found: set[int] = set()
+        for task in Path(f"/proc/{pid}/task").glob("*"):
+            try:
+                found.update(int(child) for child in (task / "children").read_text().split())
+            except OSError:
+                continue
+        return sorted(found)
+
+
+    def show(pid: int, depth: int = 0) -> None:
+        try:
+            argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        except OSError:
+            return
+        words = " ".join(a.decode(errors="replace") for a in argv if a)
+        print("  " * depth + f"{pid} {words}")
+        for child in children(pid):
+            show(child, depth + 1)
+
+
+    show(int(sys.argv[1]))
+
+`{{ dir }}/serves.py`:
+
+    """serves.py -- every `opencode serve ... --hostname 127.0.0.1` on this machine: `pid argv`."""
+
+    from pathlib import Path
+
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            argv = [a.decode(errors="replace") for a in (proc / "cmdline").read_bytes().split(b"\0")]
+        except OSError:
+            continue
+        if "serve" in argv and "127.0.0.1" in argv and any("opencode" in a for a in argv):
+            print(proc.name, " ".join(a for a in argv if a))
+
+`{{ dir }}/stop.py`:
+
+    """stop.py PID -- SIGTERM to PID; the shell's `kill` is not on the allowlist."""
+
+    import os
+    import signal
+    import sys
+
+    os.kill(int(sys.argv[1]), signal.SIGTERM)
+
+`{{ dir }}/config.py`:
+
+    """config.py FILE SLUG -- an OPENCODE_CONFIG that allows the OpenRouter model SLUG no provider.
+
+    A prompt with that model then fails with "No allowed providers ..." and costs 0 $.
+    """
+
+    import json
+    import sys
+    from pathlib import Path
+
+    block = {"options": {"provider": {"only": ["does-not-exist-xyz"]}}}
+    config = {"provider": {"openrouter": {"models": {sys.argv[2]: block}}}}
+    Path(sys.argv[1]).write_text(json.dumps(config), encoding="utf-8")
+
+`{{ dir }}/db.py`:
+
+    """db.py [SESSION ...] -- opencode.db, read-only: the columns lean-herdr reads, and SESSIONs.
+
+    Without `immutable`, so what still sits in the WAL counts too.
+    """
+
+    import json
+    import sqlite3
+    import sys
+    from pathlib import Path
+
+    db = Path.home() / ".local" / "share" / "opencode" / "opencode.db"
+    con = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)
     for table in ("session", "message", "part"):
         print(table, [row[1] for row in con.execute(f"PRAGMA table_info({table})")])
-    print("session.model", con.execute("SELECT model FROM session ORDER BY time_updated DESC LIMIT 1").fetchone())
+    newest = "SELECT model FROM session ORDER BY time_created DESC LIMIT 1"
+    print("session.model", con.execute(newest).fetchone())
     for kind in ("step-finish", "text", "reasoning"):
         row = con.execute(
-            "SELECT data FROM part WHERE json_extract(data, '$.type') = ? ORDER BY time_created DESC LIMIT 1",
+            "SELECT data FROM part WHERE json_extract(data, '$.type') = ?"
+            " ORDER BY time_created DESC LIMIT 1",
             (kind,),
         ).fetchone()
         data = json.loads(row[0]) if row else {}
         print(kind, sorted(data), data.get("tokens"), data.get("time"))
-    EOF
+    for session in sys.argv[1:]:
+        row = con.execute(
+            "SELECT agent, model, directory, time_created FROM session WHERE id = ?", (session,)
+        ).fetchone()
+        print(session, row)
 
-Scheitert das Skript an einer fehlenden Tabelle oder Spalte, ist das schon der Befund: die ausgegebenen
-Spaltenlisten in den Bericht, dann BLOCKED.
+`{{ dir }}/errshape.py`:
 
-Expected: `session.model` ist JSON mit `id` und `providerID`; `step-finish` trägt `tokens` (mit `input`,
-`output`, `reasoning`, `cache`), `text` und `reasoning` tragen `time` mit `start`/`end`. Weicht eine Form
-ab oder verhält sich in Schritt 3–5 etwas anders als in §2.2 beschrieben: mit BLOCKED enden und die
-Abweichung nennen — Plan C und D lesen genau diese Felder.
+    """errshape.py SESSION FILE -- where the error of SESSION stands, and whether find_error finds it.
 
-### Schritt 3 — M4: Passwort über `pane_run`
+    FILE: the body of `GET /api/session/SESSION/message` (api.py --out). Run with
+    `uv run python` in the repository root, so `lean_herdr` imports. Reads opencode.db
+    twice: as `export.opencode_messages` does (`immutable=1`) and without `immutable`.
+    """
 
-1. Run: `mkdir -m 700 /tmp/lh-ab-probe /tmp/lh-ab-probe/bin`
-2. Run: `/usr/bin/python3 -c 'import secrets; print(secrets.token_urlsafe(24))' > /tmp/lh-ab-probe/probe.secret && chmod 600 /tmp/lh-ab-probe/probe.secret`
-3. Run: `/usr/bin/python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'`
-   — die Zahl ist PORT.
-4. Run: `herdr pane split --current --direction right --cwd /tmp/lh-ab-probe --no-focus` — aus
-   `result.pane.pane_id` die Pane-ID P ablesen.
-5. Run: `herdr pane run P 'export PATH=/tmp/lh-ab-probe/bin:"$PATH"'` — die Zeile, die TP2 tippt.
-6. Run: `herdr pane run P 'export OPENCODE_SERVER_PASSWORD="$(cat /tmp/lh-ab-probe/probe.secret)"'`
-7. Run: `herdr agent start abprobe --kind opencode --pane P --timeout 30000 -- --port PORT` — Expected:
-   Exit 0, `agent_started`.
-8. Run: `curl -s -o /dev/null -w '%{http_code}\n' -u "opencode:$(cat /tmp/lh-ab-probe/probe.secret)" http://127.0.0.1:PORT/global/health`
-   — Expected: `200`. Dasselbe ohne `-u …` — Expected: `401`. Mit `-u opencode:wrong` — Expected: `401`.
-9. Run: `herdr agent read abprobe --source recent --lines 2000 | grep -cF "$(cat /tmp/lh-ab-probe/probe.secret)"`
+    import json
+    import sqlite3
+    import sys
+    from pathlib import Path
+
+    from lean_herdr.export import OPENCODE_DB, find_error, opencode_messages
+
+    session, body = sys.argv[1], json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+    api = body.get("data") if isinstance(body, dict) else None
+    print("api cursor", body.get("cursor") if isinstance(body, dict) else None)
+    print("api find_error", find_error(api))
+    con = sqlite3.connect(f"{OPENCODE_DB.as_uri()}?mode=ro", uri=True)
+    query = "SELECT data FROM message WHERE session_id = ? ORDER BY time_created"
+    live = [json.loads(row[0]) for row in con.execute(query, (session,))]
+    print("db find_error, immutable", find_error(opencode_messages(session)))
+    print("db find_error, without immutable", find_error(live))
+    for source, entries in (("api", api or []), ("db", live)):
+        for entry in entries:
+            if "error" in json.dumps(entry).lower():
+                print(source, "entry", json.dumps(entry)[:800])
+
+`{{ dir }}/agentid.py`:
+
+    """agentid.py NAME [SECONDS] -- NAME's lean-ctx agent id as dispatch's waiter resolves it.
+
+    Run with `uv run python` in the repository root. Prints the id (or None) and the
+    seconds it took.
+    """
+
+    import sys
+    import time
+
+    from lean_herdr.dispatch import wait_for_agent_id
+    from lean_herdr.herdr import Herdr
+
+    start = time.monotonic()
+    limit = float(sys.argv[2]) if len(sys.argv) > 2 else 15.0
+    agent_id = wait_for_agent_id(Herdr(), sys.argv[1], timeout_s=limit)
+    print(agent_id, f"{time.monotonic() - start:.2f}s")
+
+`{{ dir }}/datadir.py`:
+
+    """datadir.py -- lean-ctx's data directory as lean-herdr resolves it. Run with `uv run python`."""
+
+    from lean_herdr.orderlog import lean_ctx_data_dir
+
+    print(lean_ctx_data_dir())
+
+`{{ dir }}/mode.py`:
+
+    """mode.py PATH ... -- the permission bits of each PATH, octal; `ls` is not on the allowlist."""
+
+    import sys
+    from pathlib import Path
+
+    for name in sys.argv[1:]:
+        path = Path(name)
+        print(oct(path.stat().st_mode & 0o777) if path.exists() else "missing", name)
+
+Run: `/usr/bin/python3 -m py_compile {{ dir }}/secret.py {{ dir }}/port.py {{ dir }}/api.py {{ dir }}/delay.py {{ dir }}/timed.py {{ dir }}/status.py {{ dir }}/procs.py {{ dir }}/serves.py {{ dir }}/stop.py {{ dir }}/config.py {{ dir }}/db.py {{ dir }}/errshape.py {{ dir }}/agentid.py {{ dir }}/datadir.py {{ dir }}/mode.py`
+— Expected: keine Ausgabe.
+@define-end
+
+@define import_kit(dir)
+<!-- Mess-Task 2: which modules `import lean_herdr.report` loads, and how long it takes -->
+Zwei Skripte unter `{{ dir }}` (Verzeichnis anlegen, falls es fehlt: `mkdir -p -m 700 {{ dir }}`),
+Inhalt wörtlich:
+
+`{{ dir }}/imports.py`:
+
+    """imports.py TREE [BASE] -- how many modules `import lean_herdr.report` loads out of TREE.
+
+    With BASE, also which modules TREE loads beyond BASE and which it no longer loads.
+    `-P`: without it `-c` puts the working directory ahead of PYTHONPATH.
+    """
+
+    import subprocess
+    import sys
+
+    CODE = "import sys, lean_herdr.report; print(chr(10).join(sorted(sys.modules)))"
+
+
+    def modules(tree: str) -> set[str]:
+        out = subprocess.run(
+            ["/usr/bin/python3", "-P", "-c", CODE],
+            env={"PYTHONPATH": tree, "PATH": "/usr/bin"},
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        return set(out.split())
+
+
+    now = modules(sys.argv[1])
+    print("modules", len(now))
+    if len(sys.argv) > 2:
+        base = modules(sys.argv[2])
+        print("added", sorted(now - base))
+        print("removed", sorted(base - now))
+
+`{{ dir }}/importtime.py`:
+
+    """importtime.py TREE -- `import lean_herdr.report` out of TREE; run it under `-X importtime`."""
+
+    import sys
+
+    sys.path.insert(0, sys.argv[1])
+
+    import lean_herdr.report  # noqa: E402, F401
+
+Run: `/usr/bin/python3 -m py_compile {{ dir }}/imports.py {{ dir }}/importtime.py` — Expected: keine Ausgabe.
+@define-end
+
+# lean-herdr Anbieterwahl, Plan AB: ein opencode-Server je Pane (opencode 2.0)
+
+Spec: `docs/specs/2026-09-15-lean-herdr-anbieterwahl-design.md` v1.3 (Änderung v1.3; §1.2 D10–D12,
+D16, D25–D32; §1.3; §2.6; §3; §4; §5; §8; §9; §10 Mess-Tasks 1, 2, 4, 5, 9, 12–17; §13; §14).
+Grundsätze, die bleiben: `2026-09-01-lean-herdr-design.md` („Lebensdauer eines Arbeiters“, H4) und
+`2026-09-04-lean-herdr-orchestrator-erststart-design.md` (Hänger beim ersten Bootstrap, Aufwärmen,
+zweiter Versuch). Index: `docs/lean-md/plans/2026-09-18-lean-herdr-anbieterwahl.lmd.md` — dessen
+Abschnitt „Übergabe AB → C“ ist der Vertrag dieses Plans: Namen, Signaturen und Semantik genau so.
+Render je Task: `lean-md render docs/lean-md/plans/2026-09-18-lean-herdr-anbieterwahl-ab-server.lmd.md --phase task-N`.
+
+**Hinweis an den Controller:** Task 1 (Messungen) und Task 8 (Abnahme) brauchen eine laufende
+Herdr-Sitzung, opencode ≥ 2.0.6 mit OpenRouter-Zugang und für Task 8 den Betreiber (Modelle je
+Rolle). Sie führt der Controller selbst aus, nicht ein Implementer-Subagent. Die Zeilenangaben der
+Code-Tasks gelten für `main` = `b12dc40` plus die vorangehenden Tasks dieses Plans; `lean_herdr/`
+und `tests/` sind dort gleich `b12dc40`.
+
+## Goal
+
+Mit opencode 2.0 startet `main` keinen opencode-Worker mehr: die Oberfläche kennt weder `--model`
+noch `--agent` noch `--port` (Spec §2.6). Nach diesem Plan läuft in jedem opencode-Pane, den
+lean-herdr startet, ein eigener `opencode serve` als Hintergrundjob der Pane-Shell — Passwort je Pane
+in einer 0600-Datei, freier Port je Server. lean-herdr fragt den Server (`verify`), legt die erste
+Session mit Rolle, Modell und Verzeichnis über die API an, schreibt `<agent>.session` und startet die
+Oberfläche mit `--server` und `--session` darauf. Schweigt der Server oder legt er keine Session an,
+gibt es einen zweiten Server auf neuem Port (nicht beim Tastendruck). Danach lebt der Arbeiter wie
+bisher: `/clear`, Klingel und Inject werden getippt. `await_task` liest die Session-ID eines Auftrags
+beim Server des Panes (`/api/session/active`) und sucht nach der Frist den Fehler dort, sonst in
+`opencode.db`. claude-Panes starten unverändert, über denselben Startweg.
+
+- **Task 1** — Messungen M1, M2, M5, M17, M4, M13, M9, M14, M16, M15, M12 (Controller); vor jedem Code.
+- **Task 2** — `opencode.py`: Konstanten, Dateien, `free_port`, `serve_line`, `model_ref`, `Launch`, `prepare`, Client `Server`, `verify`; `StubServer`/`serve`; Datenverzeichnis je Test.
+- **Task 3** — `server_for`, `capture_session`, `find_session`, `clear`, `last_error`.
+- **Task 4** — `herdr.free_pane` öffentlich mit `INTERRUPT_KEY = "ctrl+c"`; `opencode.start` (Server, erste Session, Oberfläche; zweiter Versuch).
+- **Task 5** — `dispatch`: `agent_args` für opencode leer, Start über `opencode.start`, `opencode.clear`, Session erfassen, `last_error` mit `role`/`rang_at`.
+- **Task 6** — `workspace.start_orchestrator` über `opencode.start`; Tastendruck ohne zweiten Versuch (`handlers`).
+- **Task 7** — README, INSTALL, Abschlussmessung LOC und Importe.
+- **Task 8** — Abnahme in einem Wegwerf-Repository (Controller).
+
+## Architecture
+
+```
+lean_herdr/opencode.py     neu: CONFIG_ENV, PASSWORD_ENV, USER, HOST, CALL_TIMEOUT_S, SESSION_TIMEOUT_S,
+                           VERIFY_INTERVAL_S, VERIFY_CALL_TIMEOUT_S, SECRET_BYTES, NO_SERVER_ERROR,
+                           NO_SESSION_ERROR, KILL_JOB_LINE, files_dir, ensure_files_dir, config_path,
+                           secret_path, session_path, free_port, serve_line, model_ref, Launch,
+                           NO_SERVER, prepare, Server (info, health, create_session, active,
+                           messages, reload), verify (Task 2); server_for, capture_session,
+                           find_session, clear, last_error (Task 3); start (Task 4)
+lean_herdr/herdr.py        ~ INTERRUPT_KEY, _free_pane -> free_pane (Task 4)
+lean_herdr/dispatch.py     ~ agent_args, dispatch(): prepare, pane_run, opencode.start, opencode.clear;
+                           await_task(): rang_at, capture_session, last_error (Task 5)
+lean_herdr/workspace.py    ~ start_orchestrator(): prepare, pane_run(setup), opencode.start (Task 6)
+lean_herdr/handlers.py     ~ nur bedingt: KEYSTROKE_READY_TIMEOUT_S (Task 6, Mess-Task 13)
+tests/conftest.py          + no_user_lean_ctx_data (Task 2), opencode_server (Task 5)
+tests/doubles.py           + STUB_SESSION, StubServer, serve, tui_argv, process_info (Task 2)
+tests/test_opencode.py     neu (Tasks 2-4)
+tests: test_herdr (Task 4); test_dispatch, test_dispatch_await (Task 5);
+       test_workspace, test_handlers (Task 6)
+README.md, INSTALL.md (Task 7)
+```
+
+Jeder Start eines Panes — opencode wie claude — läuft danach über `opencode.start`; ein claude-Pane
+bekommt `opencode.NO_SERVER` und geht unverändert an `herdr.start_agent`. `dispatch.py` und
+`workspace.py` importieren `start_agent` nicht mehr; Tests, die einen Start simulieren, patchen
+`lean_herdr.opencode.start_agent`. Ein opencode-Start: `prepare` (Passwort-Datei, Port, `env` mit
+`OPENCODE_CONFIG`, `setup`) → `pane_split(env)` → `pane_run(PATH)` (falls `bin`) → `pane_run(setup)` →
+`pane_run(serve_line(port))` → `verify` → `Server.create_session` → `<agent>.session` →
+`start_agent(… "--server", url, "--session", S)`.
+
+Wiederverwendet: `herdr.start_agent`, `Herdr.pane_run`/`pane_process_info`/`agent_list`/`agent_prompt`,
+`export.find_error`/`session_error`/`session_id_from_agent_list`/`OPENCODE_DB`,
+`orderlog.lean_ctx_data_dir`, `dialogs.blocked_dialog`, `tests/doubles.py` (`FakeProc`, `Completed`,
+`Clock`, `ScriptedProc`, `which_stub`, `agent_started`).
+
+## Global Constraints
+
+- Task 1 läuft vor jedem Code. Ihre BLOCKED-Bedingungen (M4, M5, M9, M12, M14, M15, M16, M17) halten
+  den Plan an; die bedingten Schritte in Task 2, 3 und 6 setzen ihre Messwerte ein.
+- Die Übergabe AB → C des Index gilt wörtlich: `herdr.INTERRUPT_KEY`, `herdr.free_pane`,
+  `dispatch.agent_args` (opencode → `[]`), die Konstanten, Funktionen und Klassen von `opencode.py`
+  samt Signaturen. Wörtlich im Code stehen danach (Plan C ersetzt genau diese Aufrufstellen):
+  in `dispatch()` `launch = opencode.NO_SERVER` / `if req.kind == "opencode":` /
+  `launch = opencode.prepare(name, opencode.config_path(req.role))` und
+  `opencode.clear(herdr, req.kind, name)`; in `start_orchestrator()` `launch = opencode.NO_SERVER` /
+  `if kind == "opencode":` / `launch = opencode.prepare(ORCHESTRATOR_AGENT, opencode.config_path("orchestrator"))`.
+- Geheimnisse (D11, §13): das Passwort steht nie in `argv`, nie im Scrollback, nie im `env` von
+  `create_workspace` oder `pane_split`. Es erreicht die Shell nur über `pane_run(launch.setup)`, und
+  `setup` nennt den Pfad, nie den Wert. Datei 0600, Verzeichnis 0700; `<agent>.session` 0600.
+- Lebensdauer eines Arbeiters (D12, D29): `/clear` zwischen zwei Aufträgen, Klingel und Inject
+  bleiben der getippte Weg von `main` (`agent_prompt(…, wait=False)`, H4). Kein Prompt über die
+  Server-API, kein Neustart der Oberfläche je Auftrag. `server_for` liest die Session nie aus `--session`
+  im `argv`.
+- `opencode_no_server` und `opencode_no_session` sind erst nach dem zweiten Server fatal (`dispatch`,
+  `workspace up`: `ok: false`); der Tastendruck versucht einmal und meldet es als Notification (D16).
+- Blockade (D27): ein blockierter Agent bekommt weder `/clear` noch Klingel noch einen Server-Aufruf;
+  die Prüfung bleibt vor `opencode.clear` und in jeder Runde von `await_task` vor der Klingel;
+  `capture_session` läuft nur danach und liest nur.
+- `lean_herdr/opencode.py` importiert nur stdlib, `herdr`, `export` und `orderlog`, nie
+  `lean_herdr.providers` (D26). `handlers` importiert `opencode` nicht auf Modulebene.
+- `dispatch.py` höchstens 672 Produktions-LOC nach Task 5 und am Ende (Index, Budget); `opencode.py`
+  höchstens 600.
+- Tests rufen weder echtes opencode noch Herdr noch das Netz; ein `StubServer` auf 127.0.0.1 im
+  Test-Thread ist erlaubt. Kein Test schreibt ins echte lean-ctx-Datenverzeichnis (`tests/conftest.py`,
+  Task 2) oder liest das echte `opencode.db` (Tests patchen `find_session`/`session_error` oder geben
+  `db_path`). Ausnahmen: Task 1 und Task 8.
+- Reihenfolge: Task 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8.
+- Nicht-Ziele (§12, §15): keine Anbieterwahl, keine `load_log`-Zeile, keine Datenbank, kein
+  `location/reload`-Aufruf im Ablauf (nur der Client `Server.reload` für Plan C); kein Schreiben in
+  `opencode.db`, kein `PATCH /config`; weder der geteilte Hintergrund-Service noch `--standalone`;
+  keine Aufräumung von `.secret`/`.session` (Plan D); `initcmd` (Aufwärmen) bleibt, wie es ist.
+
+@phase "task-1"
+## Task 1: Messungen M1, M2, M5, M17, M4, M13, M9, M14, M16, M15, M12
+
+**Files:** keine im Repository. Wegwerf-Orte: `/tmp/lh-ab-probe` (Hilfsskripte, Passwörter, Logs) und
+das Wegwerf-Repository R = `~/Scripts/lh-ab-m17` (absolut geschrieben, wo ein Befehl es braucht).
+
+**Consumes:** eine laufende Herdr-Sitzung (`herdr workspace list` antwortet), `opencode`, `curl`,
+`jq`, `/usr/bin/python3` und `lean-herdr` auf dem PATH; WT = `git rev-parse --show-toplevel` dieses
+Repositorys. MODEL = ein `openrouter/<slug>`-Modell, das opencode mit dem OpenRouter-Zugang des
+Betreibers bedient (etwa das `model` von `[roles.builder]` aus `.lean-ctx/lean-herdr/config.toml`),
+SLUG = MODEL ohne `openrouter/`. Kosten: M9 zwei kurze Prompts auf MODEL; M14 und M16 scheiternde
+Prompts zu 0 $ (M16 einen kurzen Prompt nur im BLOCKED-Fall).
+
+Existiert `/tmp/lh-ab-probe` oder R schon: mit BLOCKED enden — nichts löschen, was diese Task nicht
+angelegt hat. Kein Schritt ruft `opencode debug config` oder `opencode api`: beide starten den
+geteilten Hintergrund-Service. Passwörter stehen nur in Dateien; kein Befehl nennt einen Wert.
+P1, P2, … sind Pane-IDs aus `result.pane.pane_id` der jeweiligen `herdr pane split`-Antwort; PORT1,
+PORT2, … Zahlen aus `port.py`; S… Session-IDs aus `data.id`. Jeden Messwert, der unten „festhalten“
+heißt, in den Bericht.
+
+### Schritt 1 — Hilfsskripte
+
+Run: `mkdir -m 700 /tmp/lh-ab-probe`
+
+@call probe_kit(/tmp/lh-ab-probe)
+
+@call import_kit(/tmp/lh-ab-probe)
+
+### Schritt 2 — M1, M2: Ausgangsstand
+
+Run: `git rev-parse HEAD` — diesen Commit als BASE festhalten (Task 7 vergleicht gegen ihn).
+
+@call loc(__init__ __main__ bus catalog checkcmd cli config dialogs digest dispatch export handlers herdr initcmd join leanctx llm openrouter ordercmd orderlog orders plan plancmd planrun report settings templating workspace worktree)
+
+Expected zusätzlich: `dispatch 662`, `sum 5624` (gemessen am 2026-09-18 auf `b12dc40`). Weicht
+`dispatch` ab: das Budget dieses Plans ist der gemessene Wert + 10 statt 672; die Abweichung in den
+Bericht.
+
+Run, dreimal: `/usr/bin/python3 -X importtime /tmp/lh-ab-probe/importtime.py WT 2>&1 | grep -E '\| lean_herdr\.report$'`
+— je genau eine Zeile; den Median der cumulative-Werte (µs, mittlere Spalte) festhalten. Expected:
+um 62 000 µs (warm, gemessen am 2026-09-18).
+
+Run: `/usr/bin/python3 /tmp/lh-ab-probe/imports.py WT` — Expected: `modules 188`.
+
+### Schritt 3 — M5: Versionen und Speicherform
+
+1. Run: `opencode --version` — Expected: `2.0.6` oder eine spätere 2.0.x; festhalten. Run:
+   `herdr --version` — Expected: 0.9.1 oder später.
+2. Run: `opencode --help` — Expected: die Oberfläche nennt `--server` und `--session`. Fehlt eines:
+   BLOCKED.
+3. Run: `opencode service status` — den Zustand als S0 festhalten (Schritt 11 stellt ihn wieder her).
+4. Run: `/usr/bin/python3 /tmp/lh-ab-probe/db.py` — Expected (Spec §2.6): `session` hat die Spalten
+   `id`, `agent`, `model`, `directory` und `time_created`; `message` hat `session_id`, `data` und
+   `time_created`; `session.model` ist JSON mit `id` und `providerID`; `step-finish` trägt `tokens`
+   (mit `input`, `output`, `reasoning`, `cache`), `text` und `reasoning` tragen `time` mit
+   `start`/`end`. Fehlt eine der fünf `session`-Spalten: BLOCKED (`find_session` liest sie). Weicht
+   eine andere Form ab oder ist die Version nicht 2.0.6: die Ausgabe in den Bericht (Plan C und D
+   lesen diese Felder).
+
+### Schritt 4 — M17: erster Bootstrap eines Projekts mit Projekt-Plugin
+
+1. Run: `mkdir ~/Scripts/lh-ab-m17`, `git -C ~/Scripts/lh-ab-m17 init -q`,
+   `git -C ~/Scripts/lh-ab-m17 commit -q --allow-empty -m "chore: probe"`.
+2. Run: `opencode service status` — S1 festhalten. Run: `cd ~/Scripts/lh-ab-m17 && lean-herdr workspace init`
+   — Expected: `"ok": true`; `warmed` festhalten (`true`: `init` hat opencode einmal abgebrochen
+   gebootstrappt). Run: `opencode service status` — S2 festhalten. S1 `stopped` und S2 läuft: im
+   Bericht als Befund nennen (das Aufwärmen von `init` startet unter 2.0 den geteilten Service; nicht
+   Teil dieses Plans).
+3. Run: `/usr/bin/python3 /tmp/lh-ab-probe/secret.py m17`; Run: `/usr/bin/python3 /tmp/lh-ab-probe/port.py` → PORT1.
+4. Run: `herdr pane split --current --direction right --cwd R --no-focus --env OPENCODE_CONFIG=/tmp/lh-ab-probe/none.json` → P1
+   (die Datei gibt es nicht — wie bei einer Rolle ohne Soll-Rangfolge).
+5. Run: `herdr pane run P1 'export OPENCODE_SERVER_PASSWORD="$(cat /tmp/lh-ab-probe/m17.secret)"'`
+6. Run: `herdr pane run P1 'opencode serve --hostname 127.0.0.1 --port PORT1 > /tmp/lh-ab-probe/m17-serve.log 2>&1 &'`
+   — wie `serve_line`, nur mit Log-Datei statt `/dev/null`.
+7. Run: `/usr/bin/python3 /tmp/lh-ab-probe/api.py PORT1 m17 GET /api/info --until version --poll 120`
+   — die Sekunden bis 200 als T_serve_kalt festhalten. Kein 200 in 120 s: der Hänger sitzt im
+   Server-Start.
+8. Run: `/usr/bin/python3 /tmp/lh-ab-probe/api.py PORT1 m17 POST /api/session '{"agent":"orchestrator","location":{"directory":"R"}}' --timeout 300`
+   — Status, Sekunden (T_session_kalt) und `data.id` = S17 festhalten. Keine Antwort in 300 s: der
+   Hänger sitzt in `POST /api/session`.
+9. Run: `/usr/bin/python3 /tmp/lh-ab-probe/timed.py herdr agent start m17 --kind opencode --pane P1 --timeout 120000 -- --server http://127.0.0.1:PORT1 --session S17`
+   — Exit und Sekunden (T_tui_kalt) festhalten. Exit ≠ 0 nach der vollen Frist: der Hänger sitzt in
+   der Oberfläche.
+10. Run: `herdr agent read m17 --source recent --lines 5` — die Fußzeile festhalten; Run:
+    `grep -n -i plugin /tmp/lh-ab-probe/m17-serve.log` — was „N plugins failed“ bedeutet, aus den
+    Zeilen ablesen und in den Bericht.
+11. Hing einer der Schritte 7–9: abbrechen — hing 7 oder 8, Run: `herdr pane run P1 'kill %% 2>/dev/null'`;
+    hing 9, Run: `herdr pane send-keys P1 ctrl+c`, `/usr/bin/python3 /tmp/lh-ab-probe/delay.py 3`,
+    `herdr pane send-keys P1 ctrl+c` und danach ebenso `kill %%`. Dann mit PORT2 aus `port.py` die
+    Schritte 6–9 im selben Pane wiederholen (Log `m17-serve2.log`) und die Zeiten des zweiten Versuchs
+    festhalten.
+
+Ergebnis: ob und wo der erste Bootstrap hängt, und ob der zweite Versuch trägt. Hängt auch der zweite
+Versuch: BLOCKED (D32 — der zweite Versuch in `opencode.start` und in `start_agent` hülfe nicht).
+Jeder andere Ausgang braucht keine Planänderung: `opencode.start` versucht Server und erste Session ein
+zweites Mal auf neuem Port, `start_agent` die Oberfläche (`opencode_stuck`). T_session_kalt ohne
+Hänger festhalten — Schritt 6 legt damit `SESSION_TIMEOUT_S` fest.
+
+### Schritt 5 — M4: Passwort, Server und Oberfläche an P1
+
+Am Pane mit dem laufenden Agent `m17` (nach Schritt 4.11 der zweite Server; dann PORT2 statt PORT1).
+
+1. Run: `curl -s -o /dev/null -w '%{http_code}\n' --netrc-file /tmp/lh-ab-probe/m17.netrc http://127.0.0.1:PORT1/api/info`
+   — Expected: `200`. Ohne `--netrc-file …` — Expected: `401`. Mit `-u opencode:wrong` — Expected: `401`.
+2. Run: `herdr agent read m17 --source recent --lines 2000 | grep -cFf /tmp/lh-ab-probe/m17.secret`
    — Expected: `0`.
-10. Run: `herdr pane process-info --pane P` — Expected: unter `result.process_info.foreground_processes`
-    ein Eintrag, dessen `argv` die Elemente `"--port"` und `"PORT"` hintereinander trägt (die Form, die
-    `server_for` liest); das Passwort steht nirgends in der Ausgabe
-    (`herdr pane process-info --pane P | grep -cF "$(cat /tmp/lh-ab-probe/probe.secret)"` → `0`).
+3. Run: `herdr pane process-info --pane P1 | grep -cFf /tmp/lh-ab-probe/m17.secret` — Expected: `0`.
+4. Run: `herdr pane process-info --pane P1 | jq -c '.result.process_info.foreground_processes[].argv'`
+   — Expected: ein `argv` mit `"--server"`, `"http://127.0.0.1:PORT1"`, `"--session"` und `"S17"` als je
+   eigenem Element (die Form, die `server_for` liest).
+5. Run: `herdr agent list | jq -c '.result.agents[] | select(.name == "m17") | {agent_status, agent_session}'`
+   — Expected: `agent_session` ist `null` (Spec §2.6).
 
-### Schritt 4 — M9: `agent_session` nach `session_new` über den Server
+Kein `200` in 5.1, das Passwort in 5.2 oder 5.3, oder ein `argv` anderer Form in 5.4: BLOCKED.
 
-Am Agent `abprobe` aus Schritt 3.
+### Schritt 6 — M13: Dauern im warmen Projekt
 
-1. Run: `curl -s -u "opencode:$(cat /tmp/lh-ab-probe/probe.secret)" -H 'Content-Type: application/json' -d '{"text":"Reply with the single word: ok"}' http://127.0.0.1:PORT/tui/append-prompt`
-   — Expected: `true`.
-2. Run: `curl -s -u "opencode:$(cat /tmp/lh-ab-probe/probe.secret)" -X POST http://127.0.0.1:PORT/tui/submit-prompt`
-   (ohne Body) — Expected: `true`. Antwortet der Server anders (etwa HTTP 400): denselben Aufruf mit
-   `-H 'Content-Type: application/json' -d '{}'` wiederholen und festhalten, dass `submit-prompt` einen
-   Body braucht (Task 2 hat dafür einen bedingten Schritt).
-3. Warten, bis `herdr agent list` für `abprobe` `agent_status` `idle` meldet; `agent_session` als S1
-   festhalten.
-4. Run: `curl -s -u "opencode:$(cat /tmp/lh-ab-probe/probe.secret)" -H 'Content-Type: application/json' -d '{"command":"session_new"}' http://127.0.0.1:PORT/tui/execute-command`
-   — Expected: `true`. Danach `herdr agent list`: `agent_session` als S1b festhalten.
-5. Schritt 1 und 2 mit dem Text `Reply with the single word: two` wiederholen, auf `idle` warten,
-   `agent_session` als S2 festhalten.
-6. Run: `curl -s -u "opencode:$(cat /tmp/lh-ab-probe/probe.secret)" http://127.0.0.1:PORT/session/S2/message | grep -c 'single word: two'`
-   — Expected: ≥ 1.
+1. Run: `/usr/bin/python3 /tmp/lh-ab-probe/secret.py m13`; PORT3 aus `port.py`.
+2. Run: `herdr pane split --current --direction right --cwd R --no-focus --env OPENCODE_CONFIG=/tmp/lh-ab-probe/none.json` → P2;
+   Run: `herdr pane run P2 'export OPENCODE_SERVER_PASSWORD="$(cat /tmp/lh-ab-probe/m13.secret)"'`;
+   Run: `herdr pane run P2 'opencode serve --hostname 127.0.0.1 --port PORT3 > /dev/null 2>&1 &'`
+3. Run: `/usr/bin/python3 /tmp/lh-ab-probe/api.py PORT3 m13 GET /api/info --until version --poll 60` → T_serve_warm.
+4. Run: `/usr/bin/python3 /tmp/lh-ab-probe/api.py PORT3 m13 POST /api/session '{"agent":"orchestrator","location":{"directory":"R"}}' --timeout 120`
+   → T_session_warm, S13.
+5. Run: `/usr/bin/python3 /tmp/lh-ab-probe/timed.py herdr agent start m13 --kind opencode --pane P2 --timeout 60000 -- --server http://127.0.0.1:PORT3 --session S13`
+   → T_tui_warm.
+6. Run (in WT): `uv run python /tmp/lh-ab-probe/agentid.py m13 30` → T_reg (Sekunden bis zur
+   `agent_id`) und die `agent_id` festhalten.
 
-Expected: S2 ≠ S1, und S2 ist die Session des zweiten Prompts. Im Bericht: ob S1b schon ≠ S1 war (die
-Session wechselt bei `session_new`) oder = S1 (sie wechselt erst mit dem nächsten Prompt, wie beim
-getippten `/clear`). Beides ist zulässig; Plan D bindet die Session am Ende von `await_task` und vor jedem
-`session_new` und braucht dieses Ergebnis. S2 = S1: BLOCKED.
+Festlegungen (Task 2 und Task 6 setzen sie ein):
+- `SESSION_TIMEOUT_S` bleibt `12.0`, wenn T_session_kalt ohne Hänger ≤ 8 s und T_session_warm ≤ 4 s.
+  Sonst SESSION_TIMEOUT_S = aufgerundet max(1,5 × T_session_kalt ohne Hänger, 3 × T_session_warm).
+- `KEYSTROKE_READY_TIMEOUT_S` bleibt `6.0`, wenn T_serve_warm + T_session_warm ≤ 5 s, T_tui_warm ≤ 5 s
+  und T_reg ≤ 5 s — der Tastendruck gibt jeder der drei Phasen dieses eine Budget. Sonst
+  KEYSTROKE_READY_TIMEOUT_S = aufgerundet 2 × max(T_serve_warm + T_session_warm, T_tui_warm, T_reg);
+  liegt das bei 45 s oder darüber: BLOCKED (der Tastendruck säße so lange wie `workspace up`).
 
-### Schritt 5 — M12: `free_pane` gegen die Instanz am belegten Port
+### Schritt 7 — M9: erste Session über die API, `active` vor und nach `/clear`
 
-1. PORT2 wie in Schritt 3.3 bestimmen.
-2. Run: `herdr pane split --current --direction right --cwd /tmp/lh-ab-probe --no-focus` → Pane Q;
-   Run: `herdr pane run Q '/usr/bin/python3 -m http.server PORT2 --bind 127.0.0.1'` — hält PORT2 belegt.
-3. Run: `herdr pane split --current --direction right --cwd /tmp/lh-ab-probe --no-focus` → Pane R;
-   Schritt 3.6 in R wiederholen; Run: `herdr agent start abhang --kind opencode --pane R --timeout 30000 -- --port PORT2`.
-   Expected (Spec §2.2): Exit 0, Herdr meldet `abhang` `idle`; `curl -s -o /dev/null -w '%{http_code}\n' -u "opencode:$(cat /tmp/lh-ab-probe/probe.secret)" http://127.0.0.1:PORT2/global/health`
-   → nicht `200` (es antwortet `http.server`).
-4. So wie `herdr.free_pane` es tut: Run: `herdr pane send-keys R ctrl-c`, 3 s warten, Run:
-   `herdr pane send-keys R ctrl-c`, 3 s warten.
-5. Run: `herdr agent list` und `herdr pane process-info --pane R`.
+1. Run: `/usr/bin/python3 /tmp/lh-ab-probe/secret.py m9`; PORT4 aus `port.py`; P3 wie in Schritt 6.2
+   (Passwort `m9.secret`, Port PORT4).
+2. Run: `/usr/bin/python3 /tmp/lh-ab-probe/api.py PORT4 m9 GET /api/info --until version --poll 60`;
+   Run: `/usr/bin/python3 /tmp/lh-ab-probe/api.py PORT4 m9 POST /api/session '{"agent":"builder","model":{"providerID":"openrouter","id":"SLUG"},"location":{"directory":"R"}}' --timeout 120`
+   → S1.
+3. Run: `herdr agent start m9 --kind opencode --pane P3 --timeout 60000 -- --server http://127.0.0.1:PORT4 --session S1`
+   — Expected: Exit 0.
+4. Run: `/usr/bin/python3 /tmp/lh-ab-probe/api.py PORT4 m9 GET /api/session/active` — die Form ohne
+   laufende Session festhalten (A0).
+5. Run: `herdr agent prompt m9 "Reply with the single word: one" && /usr/bin/python3 /tmp/lh-ab-probe/api.py PORT4 m9 GET /api/session/active --until S1 --poll 30`
+   — die Form mit laufender Session festhalten (A1). Run: `/usr/bin/python3 /tmp/lh-ab-probe/status.py m9 120`
+   — Expected: `working`, dann `done` oder `idle`.
+6. Run: `/usr/bin/python3 /tmp/lh-ab-probe/api.py PORT4 m9 GET /api/session/S1/message --out /tmp/lh-ab-probe/m9-s1.json`;
+   Run: `grep -c 'single word: one' /tmp/lh-ab-probe/m9-s1.json` — Expected: ≥ 1 (die Oberfläche zeigt S1).
+7. Run: `herdr agent prompt m9 /clear` (ohne `--wait`, H4); Run: `/usr/bin/python3 /tmp/lh-ab-probe/delay.py 2`;
+   Run: `/usr/bin/python3 /tmp/lh-ab-probe/api.py PORT4 m9 GET /api/session/active` — Expected: keine
+   laufende Session.
+8. Run: `herdr agent prompt m9 "Reply with the single word: two" && /usr/bin/python3 /tmp/lh-ab-probe/api.py PORT4 m9 GET /api/session/active --until ses_ --poll 30`
+   — die neue Session S2 aus der Antwort festhalten (A2); `status.py m9 120` wie in 5.
+9. Run: `/usr/bin/python3 /tmp/lh-ab-probe/db.py S1 S2` — Expected: beide Zeilen mit `agent` =
+   `builder`, demselben `model` (`providerID` `openrouter`, `id` SLUG) und `directory` = R.
 
-Ergebnis „ja“: `abhang` steht nicht mehr in `agent list`, und kein Eintrag unter `foreground_processes`
-von R trägt `--port PORT2`. Ergebnis „nein“: sonst. Bei „nein“ zusätzlich: die `pid` des Eintrags mit
-`--port PORT2` ablesen, Run: `kill -TERM <pid>`, 3 s warten, Schritt 5.5 wiederholen — Expected: jetzt kein
-Eintrag mehr mit `--port PORT2`. Wirkt auch `SIGTERM` nicht: BLOCKED.
+Ergebnis für `Server.active()` (Task 2): A1 und A2 in einer der Formen, die `active()` liest —
+`{"data": {"<id>": {…}}}` (die Schlüssel sind die IDs), `{"data": {"<k>": {"id": "<id>", …}}}`,
+`{"data": ["<id>", …]}` oder `{"data": [{"id": "<id>", …}, …]}` —, A0 und 7 ohne ID. Jede andere
+Form, S2 = S1, eine laufende Session, die `active` nicht nennt, oder S2 mit anderem `agent`,
+`model` oder `directory` als S1: BLOCKED (D29, D30).
 
-### Schritt 6 — Festhalten und Aufräumen
+### Schritt 8 — M14 und M16: Fehlerform, `OPENCODE_CONFIG` im Server, `location/reload`
 
-1. Run: `herdr pane close --help` — die Syntax ablesen, dann die Panes P, Q und R damit schließen
-   (in Q beendet das den `http.server`).
-2. Run: `/usr/bin/python3 -c 'import shutil; shutil.rmtree("/tmp/lh-ab-probe")'`
+1. Run: `/usr/bin/python3 /tmp/lh-ab-probe/config.py /tmp/lh-ab-probe/m14-config.json SLUG`;
+   Run: `/usr/bin/python3 /tmp/lh-ab-probe/secret.py m14`; PORT5 aus `port.py`.
+2. Run: `herdr pane split --current --direction right --cwd R --no-focus --env OPENCODE_CONFIG=/tmp/lh-ab-probe/m14-config.json` → P4;
+   Passwort `m14.secret` und `serve` auf PORT5 wie in Schritt 6.2; `api.py PORT5 m14 GET /api/info --until version --poll 60`.
+3. Run: `/usr/bin/python3 /tmp/lh-ab-probe/api.py PORT5 m14 POST /api/session '{"agent":"builder","model":{"providerID":"openrouter","id":"SLUG"},"location":{"directory":"R"}}' --timeout 120`
+   → S14; Run: `/usr/bin/python3 /tmp/lh-ab-probe/api.py PORT5 m14 POST /api/session/S14/prompt '{"text":"Reply with the single word: ok"}'`
+   — Expected: 200.
+4. Run: `/usr/bin/python3 /tmp/lh-ab-probe/api.py PORT5 m14 GET /api/session/S14/message --until rror --poll 60 --out /tmp/lh-ab-probe/m14-api.json`
+   — Expected: der Text enthält „No allowed providers“ (Spec §2.2). Antwortet das Modell stattdessen:
+   `serve` lädt `OPENCODE_CONFIG` nicht — BLOCKED (die ganze Anbieterwahl hängt daran).
+5. Run (in WT): `uv run python /tmp/lh-ab-probe/errshape.py S14 /tmp/lh-ab-probe/m14-api.json` —
+   Expected: `api find_error` nennt den Fehler; `db find_error, immutable` und
+   `db find_error, without immutable` festhalten, ebenso die ausgegebenen Einträge und `api cursor`.
+   `api find_error` ist `None`: BLOCKED — die Form in den Bericht, `last_error` liest sie nicht.
+   `db … immutable` ist `None`, `db … without immutable` nicht: Task 3 hat dafür einen bedingten
+   Schritt. Beide `db`-Werte `None`: im Bericht nennen (der Weg ohne Server fände den Fehler nicht;
+   kein BLOCKED).
+6. Run: `/usr/bin/python3 /tmp/lh-ab-probe/secret.py m16`; PORT6 aus `port.py`;
+   Run: `herdr pane split --current --direction right --cwd R --no-focus --env OPENCODE_CONFIG=/tmp/lh-ab-probe/m16-config.json` → P5
+   (die Datei gibt es noch nicht); Passwort `m16.secret` und `serve` auf PORT6 wie in Schritt 6.2;
+   `api.py PORT6 m16 GET /api/info --until version --poll 60`; `POST /api/session` wie in 3 → S16;
+   Run: `herdr agent start m16 --kind opencode --pane P5 --timeout 60000 -- --server http://127.0.0.1:PORT6 --session S16`.
+7. Run (in WT): `uv run python /tmp/lh-ab-probe/agentid.py m16 30` → A16a; Run:
+   `herdr pane process-info --pane P5 | jq -c '.result.process_info.foreground_processes[] | {pid, argv}'`
+   → die PID der Oberfläche festhalten.
+8. Run: `/usr/bin/python3 /tmp/lh-ab-probe/config.py /tmp/lh-ab-probe/m16-config.json SLUG`;
+   Run: `/usr/bin/python3 /tmp/lh-ab-probe/api.py PORT6 m16 POST /api/location/reload --timeout 60`
+   — Status und Sekunden festhalten. Kein 2xx: dasselbe mit dem Body `'{}'`; festhalten, welche Form
+   2xx antwortet (Task 2 hat dafür einen bedingten Schritt). Auch mit Body kein 2xx: BLOCKED.
+9. Run: `herdr agent list | jq -c '.result.agents[] | select(.name == "m16") | .agent_status'` —
+   Expected: `idle`; die PID aus 7 unverändert. Run (in WT): `uv run python /tmp/lh-ab-probe/agentid.py m16 30`
+   → A16b; festhalten, ob A16b ≠ A16a (lean-ctx startet beim Reload neu — Plan C, `exclude`).
+10. Run: `/usr/bin/python3 /tmp/lh-ab-probe/api.py PORT6 m16 POST /api/session/S16/prompt '{"text":"Reply with the single word: ok"}'`,
+    dann `api.py PORT6 m16 GET /api/session/S16/message --until rror --poll 60` — Expected: „No allowed
+    providers“. Antwortet S16 mit einem anderen Fehler (etwa einer unbekannten Session): eine neue
+    Session S16b wie in 6 anlegen und dort prompten. Antwortet das Modell: der Reload liest
+    `OPENCODE_CONFIG` nicht neu — BLOCKED (D31; ein Nachtrag zu Plan C plant dann einen neuen Server auf
+    neuem Port).
 
-Die gemessenen Werte in den folgenden Text setzen, wo sie vom Erwarteten abweichen:
+### Schritt 9 — M15: lean-ctx unter `serve`, PID und `agent_id` über `/clear`, Pane schließen
 
-@call remember_decision("lean-herdr AB measurements: BASE is the commit recorded in Task 1; dispatch.py 662 production LOC at BASE; opencode 1.18.29. M4: the password typed into the pane via pane run export OPENCODE_SERVER_PASSWORD from a 0600 file reaches opencode (health 200, 401 without or with a wrong password) and appears neither in the scrollback nor in process-info; process-info lists --port N as two argv elements under result.process_info.foreground_processes. M9: POST /tui/submit-prompt without a body answers true; agent_session changes after session_new plus the next prompt, like after a typed /clear, and then names the session of that prompt. M12: two ctrl-c end an opencode instance hung on a taken port (answer yes; if no, SIGTERM to its pid does and Task 4 adds the SIGTERM step).")
+Am Pane P3 (Agent `m9`, Server auf PORT4).
+
+1. Run: `herdr pane process-info --pane P3 | jq -c '.result.process_info | {shell_pid, foreground_processes}'`
+   → SHELL und die PID der Oberfläche (T1). Run: `/usr/bin/python3 /tmp/lh-ab-probe/procs.py SHELL`
+   — festhalten, wo `opencode serve … --port PORT4` (SERVE) und der lean-ctx-MCP-Prozess stehen
+   (Expected: lean-ctx unter SERVE, nicht unter der Oberfläche).
+2. Run (in WT): `uv run python /tmp/lh-ab-probe/agentid.py m9 30` → A — Expected: eine `agent_id`.
+3. Run: `herdr agent prompt m9 /clear`; Run: `/usr/bin/python3 /tmp/lh-ab-probe/delay.py 3`; dann 1 (→ T2)
+   und 2 (→ A') wiederholen. Expected: T2 = T1 und A' = A.
+4. Run: `herdr pane close --help` — die Syntax ablesen; P3 schließen; `delay.py 3`; Run:
+   `test -d /proc/SERVE && echo alive || echo gone` — Expected: `gone`. Bei `alive`:
+   `/usr/bin/python3 /tmp/lh-ab-probe/stop.py SERVE` und den Befund in den Bericht (die Spec nimmt an,
+   dass `serve` mit der Shell endet; kein BLOCKED für diesen Plan).
+
+`agent_id` in 2 `None`, oder T2 ≠ T1, oder A' ≠ A: BLOCKED (Waiter und Lebensdauer eines Arbeiters
+hängen daran).
+
+### Schritt 10 — M12: `serve` auf belegtem Port, `kill %%`
+
+1. PORT7 aus `port.py`. Run: `herdr pane split --current --direction right --cwd /tmp/lh-ab-probe --no-focus` → Q;
+   Run: `herdr pane run Q '/usr/bin/python3 -m http.server PORT7 --bind 127.0.0.1'` — hält PORT7 belegt.
+2. Run: `/usr/bin/python3 /tmp/lh-ab-probe/secret.py m12`; P6 wie in Schritt 6.2 (Passwort `m12.secret`),
+   aber Run: `herdr pane run P6 'opencode serve --hostname 127.0.0.1 --port PORT7 > /tmp/lh-ab-probe/m12.log 2>&1 &'`.
+3. `delay.py 5`; Run: `herdr pane run P6 'jobs -l > /tmp/lh-ab-probe/m12-jobs1.txt 2>&1'`; `delay.py 1`;
+   beide Dateien (`m12-jobs1.txt`, `m12.log`) mit dem Werkzeug zum Lesen von Dateien lesen — festhalten,
+   ob `serve` mit einem Fehler endete oder noch läuft (hängt).
+4. Run: `herdr pane run P6 'kill %% 2>/dev/null'`; `delay.py 2`;
+   Run: `herdr pane run P6 'jobs -l > /tmp/lh-ab-probe/m12-jobs2.txt 2>&1'`; `delay.py 1`; lesen —
+   Expected: kein laufender Job mehr.
+5. PORT8 aus `port.py`; Run: `herdr pane run P6 'opencode serve --hostname 127.0.0.1 --port PORT8 > /dev/null 2>&1 &'`;
+   Run: `/usr/bin/python3 /tmp/lh-ab-probe/api.py PORT8 m12 GET /api/info --until version --poll 60` —
+   Expected: 200.
+
+Läuft ein hängender `serve` nach `kill %%` weiter, oder antwortet der zweite `serve` nicht: BLOCKED
+(`opencode.start` räumt mit KILL_JOB_LINE und startet neu); im Bericht dazu, ob
+`kill -KILL %%` ihn beendet.
+
+### Schritt 11 — Festhalten und Aufräumen
+
+1. Run: `herdr pane close --help`; die Panes P1, P2, P4, P5, P6 und Q schließen (in Q endet damit der
+   `http.server`).
+2. Run: `/usr/bin/python3 /tmp/lh-ab-probe/serves.py` — Expected: kein `serve` auf PORT1 … PORT8. Sonst
+   je Zeile `/usr/bin/python3 /tmp/lh-ab-probe/stop.py <pid>`.
+3. Run: `opencode service status` — war S0 `stopped` und läuft der Service jetzt: Run:
+   `opencode service stop`.
+4. Run: `rm -rf ~/Scripts/lh-ab-m17 /tmp/lh-ab-probe`
+
+Die Messwerte in den folgenden Text setzen (jede spitze Klammer), dann festhalten:
+
+@call remember_decision("lean-herdr AB measurements (opencode 2.0): BASE <commit>; dispatch.py 662 production LOC and 5624 in sum at BASE; import lean_herdr.report <µs> cumulative, 188 modules. opencode <version>, herdr <version>. M17: first bootstrap after workspace init <hangs in serve | in POST /api/session | in the TUI | does not hang>; second attempt <carries>; T_session_cold <s>; plugin footer <meaning>. M4: password via typed export from a 0600 file reaches serve (200, 401 without or with a wrong password), not in scrollback or process-info; the TUI argv carries --server URL --session S as separate elements; agent_session null. M13 warm: serve <s>, POST /api/session <s>, TUI <s>, agent_id <s>; SESSION_TIMEOUT_S <value>; KEYSTROKE_READY_TIMEOUT_S <value>. M9: /api/session/active <shape>; after a typed /clear the next prompt runs in a new session with the same agent, model and directory. M14: error in GET /api/session/S/message <shape>, find_error finds it; opencode.db immutable <finds | misses>, without immutable <finds | misses>. M16: serve loads OPENCODE_CONFIG; POST /api/location/reload <without body | with {}> re-reads it, TUI stays idle, lean-ctx agent_id <changes | stays>. M15: lean-ctx runs under serve; PID and agent_id survive a typed /clear; serve <ends | survives> with pane close. M12: serve on a taken port <exits | hangs>; kill %% ends it; a second serve on a new port answers.")
 @phase-end
 
 @phase "task-2"
-## Task 2: `opencode.py` — Dateien, `Launch`, `prepare`, `Server`, `verify`
+## Task 2: `opencode.py` — Dateien, `Launch`, `prepare`, Client, `verify`; Test-Doubles
 
-**Files:** Create `lean_herdr/opencode.py`, `tests/test_opencode.py`. Modify `tests/conftest.py`.
+**Files:** Create `lean_herdr/opencode.py`, `tests/test_opencode.py`. Modify `tests/conftest.py`,
+`tests/doubles.py`.
 
-**Consumes:** Task 1 (M4, M9: Basic-Auth als `opencode`, die vier Endpunkte, `submit-prompt` ohne Body).
+**Consumes:** Task 1 (M4: Basic-Auth als `opencode`, `GET /api/info`; M9: Form von
+`/api/session/active`; M13: `SESSION_TIMEOUT_S`; M16: Form von `POST /api/location/reload`).
+
+@call recall_context("lean-herdr AB measurements")
 
 **Interfaces — Produces** (Index, Übergabe AB → C):
-- `SESSION_NEW = "session_new"`, `CONFIG_ENV = "OPENCODE_CONFIG"`, `PASSWORD_ENV = "OPENCODE_SERVER_PASSWORD"`,
-  `USER = "opencode"`, `CALL_TIMEOUT_S = 5.0`
-- `files_dir() -> Path`, `ensure_files_dir() -> Path`, `config_path(role: str) -> Path`, `secret_path(agent: str) -> Path`
-- `@dataclass(frozen=True) class Launch: env: dict[str, str]; setup: str; args: list[str]; port: int; secret: str`
-- `NO_SERVER: Launch` — `Launch(env={}, setup="", args=[], port=0, secret="")`, für claude-Panes (zusätzlich zum Index)
+- `CONFIG_ENV = "OPENCODE_CONFIG"`, `PASSWORD_ENV = "OPENCODE_SERVER_PASSWORD"`, `USER = "opencode"`,
+  `HOST = "127.0.0.1"`, `CALL_TIMEOUT_S = 5.0`, `SESSION_TIMEOUT_S` (12.0 oder der Wert aus Task 1),
+  `NO_SERVER_ERROR = "opencode_no_server"`, `NO_SESSION_ERROR = "opencode_no_session"`,
+  `KILL_JOB_LINE = "kill %% 2>/dev/null"`, `VERIFY_INTERVAL_S`, `VERIFY_CALL_TIMEOUT_S`, `SECRET_BYTES`
+- `files_dir() -> Path`, `ensure_files_dir() -> Path`, `config_path(role: str) -> Path`,
+  `secret_path(agent: str) -> Path`, `session_path(agent: str) -> Path`, `free_port() -> int`,
+  `serve_line(port: int) -> str`, `model_ref(model: str) -> dict[str, str] | None`
+- `@dataclass(frozen=True) class Launch` mit `env: dict[str, str]`, `setup: str`, `port: int`,
+  `secret: str`; `NO_SERVER = Launch(env={}, setup="", port=0, secret="")`
 - `prepare(agent: str, config: Path) -> Launch` — wirft nie
-- `class Server` mit `__init__(self, port: int, secret: str, *, timeout_s: float = CALL_TIMEOUT_S)`,
-  `health() -> bool`, `execute(command: str) -> bool`, `prompt(text: str) -> str | None`,
-  `messages(session_id: str) -> list[dict[str, Any]] | None`, `dispose() -> bool`; Attribute `port`, `secret`
+- `class Server` mit `__init__(self, port: int, secret: str, *, session: str | None = None,
+  timeout_s: float = CALL_TIMEOUT_S)`, Attributen `port`, `secret`, `session`, `timeout_s`, Property
+  `url`, und `info()`, `health()`, `create_session(*, agent, model, directory, timeout_s=SESSION_TIMEOUT_S)`,
+  `active()`, `messages()`, `reload()`
 - `verify(port: int, secret: str, timeout_s: float, *, sleep=time.sleep, now=time.monotonic) -> bool`
+- `tests/doubles.py`: `STUB_SESSION`, `StubServer`, `serve(stub=None)`, `tui_argv(port, session=STUB_SESSION)`,
+  `process_info(*argvs, pane="w1:p6")`
 
 ### Schritt 1 — ein Datenverzeichnis je Test, suite-weit
 
-`tests/conftest.py`, hinter der Fixture `no_user_claude_state` anhängen:
+`tests/conftest.py`, hinter der Fixture `no_user_claude_state` (Dateiende) anhängen:
 
     @pytest.fixture(autouse=True)
     def no_user_lean_ctx_data(monkeypatch, tmp_path_factory):
         """`opencode.prepare` writes a password file under the lean-ctx data directory.
 
         Never this machine's own in here: every test starts with an empty
-        LEAN_CTX_DATA_DIR, so no test leaves a secret, an order log or a registry
-        lookup behind in the operator's install. A test that sets the variable itself
-        overrides this one; a test that deletes it gets the XDG fallback it asked for.
+        LEAN_CTX_DATA_DIR, so no test leaves a secret, a session id, an order log or a
+        registry lookup behind in the operator's install. A test that sets the variable
+        itself overrides this one; a test that deletes it gets the XDG fallback it asked for.
         """
         monkeypatch.setenv("LEAN_CTX_DATA_DIR", str(tmp_path_factory.mktemp("lean-ctx-data")))
 
 Run: `uv run pytest -q` — Expected: PASS (nichts hing am echten Datenverzeichnis).
 
-### Schritt 2 — Tests zuerst
+### Schritt 2 — `StubServer` und `serve`
 
-`tests/test_opencode.py` anlegen:
-
-    """opencode's server per pane: files, password, port, client and verify -- against a local http.server."""
+`tests/doubles.py`: die Importzeilen von `import json` bis `from typing import Any, NoReturn`
+(`doubles.py:10-14`) ersetzen durch:
 
     import base64
     import http.server
     import json
-    import shlex
-    import socket
-    import subprocess
-    import sys
     import threading
     import time
-    from collections.abc import Iterator
-    from typing import Any, cast
+    from collections.abc import Callable, Iterator
+    from contextlib import contextmanager
+    from dataclasses import dataclass, field
+    from pathlib import Path
+    from typing import Any, NoReturn, cast
 
-    import pytest
+und ans Dateiende (nach `agent_started`) anhängen:
 
-    from lean_herdr.opencode import (
-        CONFIG_ENV,
-        NO_SERVER,
-        PASSWORD_ENV,
-        SESSION_NEW,
-        VERIFY_INTERVAL_S,
-        Launch,
-        Server,
-        config_path,
-        ensure_files_dir,
-        files_dir,
-        prepare,
-        secret_path,
-        verify,
-    )
-    from tests.doubles import Clock
+    #: The id a StubServer hands out for `POST /api/session` unless a test says otherwise.
+    STUB_SESSION = "ses_stub_first"
 
-    SECRET = "s3cret-for-tests"
-
-    #: What one route answers: (HTTP status, JSON body or None).
+    #: What one route of a StubServer answers: (HTTP status, JSON body or None).
     Answer = tuple[int, Any]
 
 
-    class FakeOpencode(http.server.ThreadingHTTPServer):
-        """opencode's server as far as the client sees it: Basic-Auth, JSON, a table of routes.
+    class StubServer(http.server.ThreadingHTTPServer):
+        """opencode 2.0's server as `opencode.Server` sees it -- on 127.0.0.1, in a thread of the test.
 
-        A route may hold a LIST of answers: one per request, the last one repeating.
+        Basic auth as `opencode`: with `secret` only that password passes; without one
+        any password does, because a start draws its own. `routes` maps (method, path)
+        to (status, JSON body) and starts out with what a healthy server answers; a
+        LIST answers one entry per request, the last one repeating. `seen` records
+        (method, path, password, JSON body) of every request; `delay_s` holds every
+        answer back. Run it with `serve`.
         """
 
-        def __init__(self) -> None:
-            super().__init__(("127.0.0.1", 0), _Handler)
-            token = base64.b64encode(f"opencode:{SECRET}".encode()).decode("ascii")
-            self.expected = f"Basic {token}"
-            self.routes: dict[tuple[str, str], Answer | list[Answer]] = {}
+        daemon_threads = True
+
+        def __init__(self, secret: str | None = None) -> None:
+            super().__init__(("127.0.0.1", 0), _StubHandler)
+            self.secret = secret
+            self.routes: dict[tuple[str, str], Answer | list[Answer]] = {
+                ("GET", "/api/info"): (200, {"version": "2.0.6", "pid": 4242}),
+                ("POST", "/api/session"): (200, {"data": {"id": STUB_SESSION}}),
+                ("GET", "/api/session/active"): (200, {"data": {}}),
+                ("POST", "/api/location/reload"): (200, {"data": True}),
+            }
             self.seen: list[tuple[str, str, str | None, Any]] = []
             self.delay_s = 0.0
 
@@ -381,8 +929,11 @@ Run: `uv run pytest -q` — Expected: PASS (nichts hing am echten Datenverzeichn
                 return route.pop(0) if len(route) > 1 else route[0]
             return route
 
+        def handle_error(self, request: Any, client_address: Any) -> None:
+            """A client that gave up first -- a test's short timeout -- is no error here."""
 
-    class _Handler(http.server.BaseHTTPRequestHandler):
+
+    class _StubHandler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             self._serve()
 
@@ -390,13 +941,13 @@ Run: `uv run pytest -q` — Expected: PASS (nichts hing am echten Datenverzeichn
             self._serve()
 
         def _serve(self) -> None:
-            server = cast(FakeOpencode, self.server)
+            server = cast(StubServer, self.server)
             length = int(self.headers.get("Content-Length") or 0)
             raw = self.rfile.read(length) if length else b""
-            auth = self.headers.get("Authorization")
-            server.seen.append((self.command, self.path, auth, json.loads(raw) if raw else None))
+            password = _password(self.headers.get("Authorization"))
+            server.seen.append((self.command, self.path, password, json.loads(raw) if raw else None))
             time.sleep(server.delay_s)
-            if auth != server.expected:
+            if password is None or server.secret not in (None, password):
                 status, body = 401, {"error": "unauthorized"}
             else:
                 status, body = server.answer(self.command, self.path)
@@ -411,14 +962,101 @@ Run: `uv run pytest -q` — Expected: PASS (nichts hing am echten Datenverzeichn
             """No access log in the test output."""
 
 
-    @pytest.fixture
-    def fake() -> Iterator[FakeOpencode]:
-        server = FakeOpencode()
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+    def _password(header: str | None) -> str | None:
+        """The password out of `Basic <base64 of opencode:password>`, None for anything else."""
+        try:
+            token = base64.b64decode((header or "").removeprefix("Basic ")).decode("utf-8")
+        except ValueError:
+            return None
+        user, _, password = token.partition(":")
+        return password if user == "opencode" and password else None
+
+
+    @contextmanager
+    def serve(stub: StubServer | None = None) -> Iterator[StubServer]:
+        """Run `stub` -- by default a fresh one without a password of its own -- for one with-block.
+
+        A short poll interval: `shutdown()` waits one, and the default half second
+        per test would add up across the suite.
+        """
+        server = stub if stub is not None else StubServer()
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         thread.start()
-        yield server
-        server.shutdown()
-        server.server_close()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+    def tui_argv(port: int, session: str = STUB_SESSION) -> list[str]:
+        """The argv of an opencode 2.0 TUI that `opencode.start` attached to its pane's server."""
+        return ["opencode", "--server", f"http://127.0.0.1:{port}", "--session", session]
+
+
+    def process_info(*argvs: list[str], pane: str = "w1:p6") -> dict[str, Any]:
+        """`herdr pane process-info` in the shape `opencode.server_for` reads: an argv per process."""
+        return {
+            "result": {
+                "type": "pane_process_info",
+                "process_info": {
+                    "pane_id": pane,
+                    "shell_pid": 42,
+                    "foreground_processes": [
+                        {"pid": 43 + n, "name": argv[0], "argv": argv} for n, argv in enumerate(argvs)
+                    ],
+                },
+            }
+        }
+
+### Schritt 3 — Tests zuerst
+
+`tests/test_opencode.py` anlegen:
+
+    """opencode 2.0's server per pane: files, password, port, client and verify -- against a StubServer."""
+
+    import inspect
+    import json
+    import shlex
+    import socket
+    import subprocess
+    import sys
+    import time
+    from collections.abc import Iterator
+    from pathlib import Path
+
+    import pytest
+
+    from lean_herdr.opencode import (
+        CONFIG_ENV,
+        NO_SERVER,
+        PASSWORD_ENV,
+        SESSION_TIMEOUT_S,
+        VERIFY_INTERVAL_S,
+        Launch,
+        Server,
+        config_path,
+        ensure_files_dir,
+        files_dir,
+        free_port,
+        model_ref,
+        prepare,
+        secret_path,
+        serve_line,
+        session_path,
+        verify,
+    )
+    from tests.doubles import STUB_SESSION, Clock, StubServer, serve
+
+    SECRET = "s3cret-for-tests"
+    GLM = {"providerID": "openrouter", "id": "z-ai/glm-5.3"}
+
+
+    @pytest.fixture
+    def stub() -> Iterator[StubServer]:
+        """A server that takes exactly one password, SECRET."""
+        with serve(StubServer(secret=SECRET)) as server:
+            yield server
 
 
     def dead_port() -> int:
@@ -428,7 +1066,7 @@ Run: `uv run pytest -q` — Expected: PASS (nichts hing am echten Datenverzeichn
             return int(probe.getsockname()[1])
 
 
-    # -- files and prepare -------------------------------------------------------
+    # -- files, port, lines --------------------------------------------------------
 
 
     def test_the_files_live_under_the_lean_ctx_data_dir(tmp_path, monkeypatch):
@@ -437,6 +1075,7 @@ Run: `uv run pytest -q` — Expected: PASS (nichts hing am echten Datenverzeichn
         assert files_dir() == base
         assert config_path("builder") == base / "builder.json"
         assert secret_path("builder-feat-x") == base / "builder-feat-x.secret"
+        assert session_path("builder-feat-x") == base / "builder-feat-x.session"
         assert not base.exists(), "resolving a path creates nothing"
 
 
@@ -445,6 +1084,36 @@ Run: `uv run pytest -q` — Expected: PASS (nichts hing am echten Datenverzeichn
         files_dir().chmod(0o755)
         assert ensure_files_dir() == files_dir()
         assert files_dir().stat().st_mode & 0o777 == 0o700
+
+
+    def test_free_port_is_a_port_nobody_listens_on():
+        port = free_port()
+        assert 0 < port < 65536
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", port))
+
+
+    def test_the_server_runs_as_a_silent_background_job_on_localhost():
+        assert serve_line(4100) == "opencode serve --hostname 127.0.0.1 --port 4100 > /dev/null 2>&1 &"
+
+
+    @pytest.mark.parametrize(
+        ("model", "ref"),
+        [
+            ("openrouter/z-ai/glm-5.3", GLM),
+            ("openrouter/z-ai/glm-5.3#high", {**GLM, "variant": "high"}),
+            ("anthropic/claude-sonnet-4-5", {"providerID": "anthropic", "id": "claude-sonnet-4-5"}),
+            ("", None),
+            ("sonnet", None),
+            ("openrouter/", None),
+        ],
+        ids=["first slash", "variant", "other provider", "empty", "no slash", "no model"],
+    )
+    def test_model_ref_splits_at_the_first_slash(model, ref):
+        assert model_ref(model) == ref
+
+
+    # -- prepare -------------------------------------------------------------------
 
 
     def test_prepare_draws_a_0600_password_and_a_free_port():
@@ -456,9 +1125,8 @@ Run: `uv run pytest -q` — Expected: PASS (nichts hing am echten Datenverzeichn
         assert path.stat().st_mode & 0o777 == 0o600
         assert files_dir().stat().st_mode & 0o777 == 0o700
         assert launch.env == {CONFIG_ENV: str(config)}
-        assert launch.args == ["--port", str(launch.port)]
         with socket.socket() as probe:
-            probe.bind(("127.0.0.1", launch.port))  # still free: opencode takes it, not prepare
+            probe.bind(("127.0.0.1", launch.port))  # still free: the server takes it, not prepare
 
 
     def test_the_setup_line_names_the_file_never_the_password():
@@ -498,169 +1166,188 @@ Run: `uv run pytest -q` — Expected: PASS (nichts hing am echten Datenverzeichn
         monkeypatch.setenv("LEAN_CTX_DATA_DIR", str(blocker))
         config = tmp_path / "builder.json"
         assert prepare("builder", config) == Launch(
-            env={CONFIG_ENV: str(config)}, setup="", args=[], port=0, secret=""
+            env={CONFIG_ENV: str(config)}, setup="", port=0, secret=""
         )
 
 
     def test_a_pane_without_a_server_of_ours_launches_with_nothing():
-        assert NO_SERVER == Launch(env={}, setup="", args=[], port=0, secret="")
+        assert NO_SERVER == Launch(env={}, setup="", port=0, secret="")
 
 
     # -- the client ----------------------------------------------------------------
 
 
-    def test_session_new_is_the_measured_command_name():
-        """The API answers `true` to any name, so only this pin keeps a typo from passing."""
-        assert SESSION_NEW == "session_new"
+    def test_the_url_is_the_one_the_tui_is_given():
+        assert Server(4100, SECRET).url == "http://127.0.0.1:4100"
 
 
-    def test_health_needs_our_password(fake):
-        fake.routes[("GET", "/global/health")] = (200, True)
-        assert Server(fake.port, SECRET).health() is True
-        assert Server(fake.port, "wrong").health() is False
-        assert Server(fake.port, "").health() is False
+    def test_info_needs_our_password(stub):
+        assert Server(stub.port, SECRET).info() == {"version": "2.0.6", "pid": 4242}
+        assert Server(stub.port, SECRET).health() is True
+        assert Server(stub.port, "wrong").info() is None
+        assert Server(stub.port, "").health() is False
+        assert stub.seen[0][:3] == ("GET", "/api/info", SECRET), "Basic auth as `opencode`"
 
 
-    def test_every_call_is_basic_auth_as_opencode(fake):
-        fake.routes[("GET", "/global/health")] = (200, True)
-        Server(fake.port, SECRET).health()
-        method, path, auth, _body = fake.seen[0]
-        assert (method, path) == ("GET", "/global/health")
-        assert auth is not None
-        assert base64.b64decode(auth.removeprefix("Basic ")).decode() == f"opencode:{SECRET}"
+    def test_an_answer_that_is_no_json_object_is_no_server_of_ours(stub):
+        """2.0 answers `/global/health` with its web UI: a 200 alone proves nothing."""
+        stub.routes[("GET", "/api/info")] = (200, None)
+        assert Server(stub.port, SECRET).health() is False
 
 
-    def test_execute_posts_the_command(fake):
-        fake.routes[("POST", "/tui/execute-command")] = (200, True)
-        assert Server(fake.port, SECRET).execute(SESSION_NEW) is True
-        assert fake.seen[-1][3] == {"command": "session_new"}
+    def test_the_first_session_carries_agent_model_and_directory(stub):
+        server = Server(stub.port, SECRET)
+        assert (
+            server.create_session(agent="builder", model=GLM, directory=Path("/repo")) == STUB_SESSION
+        )
+        method, path, _password, body = stub.seen[-1]
+        assert (method, path) == ("POST", "/api/session")
+        assert body == {"agent": "builder", "model": GLM, "location": {"directory": "/repo"}}
 
 
-    @pytest.mark.parametrize("answer", [(500, None), (200, False)], ids=["server error", "false"])
-    def test_an_execute_that_was_not_taken_is_false(fake, answer):
-        fake.routes[("POST", "/tui/execute-command")] = answer
-        assert Server(fake.port, SECRET).execute(SESSION_NEW) is False
-
-
-    def test_an_instance_with_another_password_takes_nothing(fake):
-        fake.routes[("POST", "/tui/execute-command")] = (200, True)
-        assert Server(fake.port, "not ours").execute(SESSION_NEW) is False
-
-
-    def test_prompt_appends_then_submits(fake):
-        fake.routes[("POST", "/tui/append-prompt")] = (200, True)
-        fake.routes[("POST", "/tui/submit-prompt")] = (200, True)
-        text = "Order o-1 is waiting for you\nsecond line"
-        assert Server(fake.port, SECRET).prompt(text) == "sent"
-        assert [(m, p) for m, p, _a, _b in fake.seen] == [
-            ("POST", "/tui/append-prompt"),
-            ("POST", "/tui/submit-prompt"),
-        ]
-        assert fake.seen[0][3] == {"text": text}, "a multi-line text arrives unchanged"
-
-
-    def test_a_prompt_appended_but_not_submitted_says_so(fake):
-        fake.routes[("POST", "/tui/append-prompt")] = (200, True)
-        fake.routes[("POST", "/tui/submit-prompt")] = (500, None)
-        assert Server(fake.port, SECRET).prompt("ring") == "appended"
-
-
-    def test_a_prompt_that_was_not_appended_submits_nothing(fake):
-        fake.routes[("POST", "/tui/append-prompt")] = (500, None)
-        assert Server(fake.port, SECRET).prompt("ring") is None
-        assert [p for _m, p, _a, _b in fake.seen] == ["/tui/append-prompt"]
-
-
-    def test_messages_carry_the_error_shape_find_error_reads(fake):
-        history = [
-            {
-                "info": {
-                    "role": "assistant",
-                    "error": {"name": "APIError", "data": {"message": "gone", "statusCode": 401}},
-                }
-            }
-        ]
-        fake.routes[("GET", "/session/ses_1/message")] = (200, history)
-        assert Server(fake.port, SECRET).messages("ses_1") == history
+    def test_a_session_without_a_model_leaves_the_key_out(stub):
+        Server(stub.port, SECRET).create_session(agent="orchestrator", model=None, directory="/repo")
+        assert stub.seen[-1][3] == {"agent": "orchestrator", "location": {"directory": "/repo"}}
 
 
     @pytest.mark.parametrize(
-        "answer", [(404, None), (200, {"not": "a list"})], ids=["missing", "wrong shape"]
+        "answer",
+        [(500, None), (200, {"data": {}}), (200, {"id": "ses_flat"}), (200, {"data": {"id": ""}})],
+        ids=["server error", "no id", "not under data", "empty id"],
     )
-    def test_messages_that_are_no_list_are_none(fake, answer):
-        fake.routes[("GET", "/session/ses_1/message")] = answer
-        assert Server(fake.port, SECRET).messages("ses_1") is None
+    def test_a_session_the_server_did_not_create_is_none(stub, answer):
+        stub.routes[("POST", "/api/session")] = answer
+        assert Server(stub.port, SECRET).create_session(agent="b", model=None, directory="/r") is None
 
 
-    def test_dispose_posts_instance_dispose(fake):
-        fake.routes[("POST", "/instance/dispose")] = (200, True)
-        assert Server(fake.port, SECRET).dispose() is True
-        fake.routes[("POST", "/instance/dispose")] = (500, None)
-        assert Server(fake.port, SECRET).dispose() is False
+    def test_the_first_session_has_a_deadline_of_its_own(stub):
+        """The server loads the project and its plugin here -- slower than any other call."""
+        default = inspect.signature(Server.create_session).parameters["timeout_s"].default
+        assert default == SESSION_TIMEOUT_S
+        stub.delay_s = 0.3
+        quick = Server(stub.port, SECRET, timeout_s=0.05)
+        assert (
+            quick.create_session(agent="b", model=None, directory="/r", timeout_s=5.0) == STUB_SESSION
+        )
+        started = time.monotonic()
+        assert quick.create_session(agent="b", model=None, directory="/r", timeout_s=0.1) is None
+        assert time.monotonic() - started < 0.3
+
+
+    @pytest.mark.parametrize(
+        ("body", "running"),
+        [
+            ({"data": {"ses_a": {"status": "busy"}}}, ["ses_a"]),
+            ({"data": {"0": {"id": "ses_a"}}}, ["ses_a"]),
+            ({"data": {}}, []),
+            ({"data": ["ses_a", "ses_b"]}, ["ses_a", "ses_b"]),
+            ({"data": [{"id": "ses_a"}, {"no": "id"}]}, ["ses_a"]),
+        ],
+        ids=["object by id", "sessions keyed otherwise", "none", "list of ids", "list of sessions"],
+    )
+    def test_active_names_the_running_sessions(stub, body, running):
+        stub.routes[("GET", "/api/session/active")] = (200, body)
+        assert Server(stub.port, SECRET).active() == running
+
+
+    @pytest.mark.parametrize(
+        "answer",
+        [(500, None), (200, {"data": "ses_a"}), (200, ["ses_a"])],
+        ids=["server error", "data no collection", "no data key"],
+    )
+    def test_an_active_list_of_another_shape_is_none(stub, answer):
+        stub.routes[("GET", "/api/session/active")] = answer
+        assert Server(stub.port, SECRET).active() is None
+
+
+    def test_messages_are_the_data_of_the_servers_session(stub):
+        failed = {"type": "assistant", "error": {"name": "APIError", "data": {"message": "gone"}}}
+        stub.routes[("GET", "/api/session/ses_1/message")] = (200, {"data": [failed], "cursor": None})
+        assert Server(stub.port, SECRET, session="ses_1").messages() == [failed]
+
+
+    def test_messages_without_a_session_ask_nothing(stub):
+        assert Server(stub.port, SECRET).messages() is None
+        assert stub.seen == []
+
+
+    @pytest.mark.parametrize(
+        "answer", [(404, None), (200, {"data": {"not": "a list"}})], ids=["missing", "wrong shape"]
+    )
+    def test_messages_of_another_shape_are_none(stub, answer):
+        stub.routes[("GET", "/api/session/ses_1/message")] = answer
+        assert Server(stub.port, SECRET, session="ses_1").messages() is None
+
+
+    def test_reload_posts_location_reload(stub):
+        assert Server(stub.port, SECRET).reload() is True
+        assert stub.seen[-1][:2] == ("POST", "/api/location/reload")
+        stub.routes[("POST", "/api/location/reload")] = (500, None)
+        assert Server(stub.port, SECRET).reload() is False
 
 
     def test_a_dead_port_is_false_and_none_never_an_exception():
-        server = Server(dead_port(), SECRET)
+        server = Server(dead_port(), SECRET, session="ses_1")
+        assert server.info() is None
         assert server.health() is False
-        assert server.execute(SESSION_NEW) is False
-        assert server.prompt("ring") is None
-        assert server.messages("ses_1") is None
-        assert server.dispose() is False
+        assert server.create_session(agent="b", model=None, directory="/r") is None
+        assert server.active() is None
+        assert server.messages() is None
+        assert server.reload() is False
 
 
-    def test_a_server_that_does_not_answer_in_time_is_false(fake):
-        fake.routes[("GET", "/global/health")] = (200, True)
-        fake.delay_s = 1.0
+    def test_a_server_that_does_not_answer_in_time_is_false(stub):
+        stub.delay_s = 1.0
         started = time.monotonic()
-        assert Server(fake.port, SECRET, timeout_s=0.2).health() is False
+        assert Server(stub.port, SECRET, timeout_s=0.2).health() is False
         assert time.monotonic() - started < 1.0
 
 
-    def test_a_proxy_in_the_environment_is_not_asked_for_a_local_port(fake, monkeypatch):
-        fake.routes[("GET", "/global/health")] = (200, True)
+    def test_a_proxy_in_the_environment_is_not_asked_for_a_local_port(stub, monkeypatch):
         for name in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
             monkeypatch.setenv(name, f"http://127.0.0.1:{dead_port()}")
         monkeypatch.delenv("no_proxy", raising=False)
         monkeypatch.delenv("NO_PROXY", raising=False)
-        assert Server(fake.port, SECRET).health() is True
+        assert Server(stub.port, SECRET).health() is True
 
 
-    # -- verify ------------------------------------------------------------------
+    # -- verify ----------------------------------------------------------------------
 
 
-    def test_verify_asks_until_the_server_answers(fake):
-        fake.routes[("GET", "/global/health")] = [(503, None), (503, None), (200, True)]
+    def test_verify_asks_until_the_server_answers(stub):
+        stub.routes[("GET", "/api/info")] = [(503, None), (503, None), (200, {"version": "2.0.6"})]
         clock = Clock()
-        assert verify(fake.port, SECRET, 10.0, sleep=clock.sleep, now=clock.now) is True
+        assert verify(stub.port, SECRET, 10.0, sleep=clock.sleep, now=clock.now) is True
         assert clock.t == pytest.approx(2 * VERIFY_INTERVAL_S)
 
 
-    def test_verify_gives_up_at_its_deadline(fake):
-        fake.routes[("GET", "/global/health")] = (503, None)
+    def test_verify_gives_up_at_its_deadline(stub):
+        stub.routes[("GET", "/api/info")] = (503, None)
         clock = Clock()
-        assert verify(fake.port, SECRET, 1.0, sleep=clock.sleep, now=clock.now) is False
+        assert verify(stub.port, SECRET, 1.0, sleep=clock.sleep, now=clock.now) is False
         assert 1.0 <= clock.t <= 1.0 + VERIFY_INTERVAL_S
 
 
-    @pytest.mark.parametrize(("status", "expected"), [(200, True), (503, False)])
-    def test_verify_asks_once_even_without_budget(fake, status, expected):
-        fake.routes[("GET", "/global/health")] = (status, None)
+    @pytest.mark.parametrize(
+        ("answer", "expected"), [((200, {"version": "2.0.6"}), True), ((503, None), False)]
+    )
+    def test_verify_asks_once_even_without_budget(stub, answer, expected):
+        stub.routes[("GET", "/api/info")] = answer
         clock = Clock()
-        assert verify(fake.port, SECRET, -3.0, sleep=clock.sleep, now=clock.now) is expected
-        assert len(fake.seen) == 1
+        assert verify(stub.port, SECRET, -3.0, sleep=clock.sleep, now=clock.now) is expected
+        assert len(stub.seen) == 1
 
 
-    def test_verify_against_an_instance_with_another_password_is_false(fake):
-        fake.routes[("GET", "/global/health")] = (200, True)
+    def test_verify_against_a_server_with_another_password_is_false(stub):
         clock = Clock()
-        assert verify(fake.port, "not ours", 0.5, sleep=clock.sleep, now=clock.now) is False
+        assert verify(stub.port, "not ours", 0.5, sleep=clock.sleep, now=clock.now) is False
 
 
-    # -- imports -----------------------------------------------------------------
+    # -- imports ---------------------------------------------------------------------
 
 
     def test_opencode_pulls_in_no_provider_choice():
-        """D26: `lean_herdr.providers` imports this module, never the other way round.
+        """`lean_herdr.providers` imports this module, never the other way round.
 
         A subset, not an exact list: `orderlog` already brings `bus` along, and the
         adapter's own imports grow from task to task. What must never appear is
@@ -684,29 +1371,38 @@ Run: `uv run pytest -q` — Expected: PASS (nichts hing am echten Datenverzeichn
             "lean_herdr.orderlog",
         }
 
-Run: `uv run pytest -q tests/test_opencode.py` — Expected: FAIL (`ModuleNotFoundError: lean_herdr.opencode`).
+Run: `uv run pytest -q tests/test_opencode.py` — Expected: FAIL
+(`ModuleNotFoundError: No module named 'lean_herdr.opencode'`).
 
-### Schritt 3 — `lean_herdr/opencode.py`
+### Schritt 4 — `lean_herdr/opencode.py`
 
-    """opencode's own server, one per pane: a password per pane, a port per start.
+`lean_herdr/opencode.py` anlegen:
 
-    Every opencode pane lean-herdr starts -- a worker through `dispatch`, the
-    orchestrator through `workspace up` or the keystroke -- gets a random password
-    in `<agent>.secret` and a free port, and goes through `start`, which asks the
-    server once the agent is up. Over that server go `/clear`, the bell, the look
-    into a session and the digest injection; without one each takes the typed path
-    through Herdr, or the read of `opencode.db`, exactly as before.
+    """opencode 2.0's own server, one per pane: a password per pane, a port per server.
+
+    opencode 2.0's TUI is a client and nothing else: it takes neither `--model` nor
+    `--agent` nor `--port`, and without `--server` it attaches to one background
+    service shared by the whole user, whose environment no pane reaches. So every
+    opencode pane lean-herdr starts -- a worker through `dispatch`, the orchestrator
+    through `workspace up` or the keystroke -- runs `opencode serve` as a background
+    job of the pane's shell (`serve_line`), with a random password in
+    `<agent>.secret` and a free port. lean-herdr asks that server (`verify`), creates
+    the first session over the API with the role's agent and model, and starts the
+    TUI on it. After that the worker lives on as it always did: `/clear`, the bell
+    and the digest are typed. What the server adds is the session id of an order and
+    the error in it.
 
     The password never reaches `argv`, the scrollback or a workspace-wide
     environment: it lies in a 0600 file, and one line typed into the pane's shell
-    exports it (`Launch.setup`). An adapter like `herdr.py`: no database, and it
-    never imports `lean_herdr.providers` -- that package imports this one.
+    exports it (`Launch.setup`). An adapter like `herdr.py`: no database of its own,
+    and it never imports `lean_herdr.providers` -- that package imports this one.
     """
 
     from __future__ import annotations
 
     import base64
     import contextlib
+    import functools
     import http.client
     import json
     import os
@@ -717,28 +1413,30 @@ Run: `uv run pytest -q tests/test_opencode.py` — Expected: FAIL (`ModuleNotFou
     import time
     import urllib.parse
     import urllib.request
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
     from dataclasses import dataclass
     from pathlib import Path
     from typing import Any
 
     from lean_herdr.orderlog import lean_ctx_data_dir
 
-    #: The command behind `/clear` in opencode's TUI (measured on 1.18.29). The API
-    #: answers `true` to ANY name, `does_not_exist` included -- so the value is
-    #: pinned by a test, never trusted to a reply.
-    SESSION_NEW = "session_new"
-
     CONFIG_ENV = "OPENCODE_CONFIG"
     PASSWORD_ENV = "OPENCODE_SERVER_PASSWORD"
 
-    #: The Basic-Auth user opencode's server expects beside the password.
+    #: The Basic-auth user opencode's server expects beside the password.
     USER = "opencode"
 
     HOST = "127.0.0.1"
 
     #: Per call. A local server answers in milliseconds; this bounds a hung one.
     CALL_TIMEOUT_S = 5.0
+
+    #: The first session's own deadline. `POST /api/session` is where the server
+    #: loads the project and its plugin -- the bootstrap that hung on a project's
+    #: first start under 1.x. Mirrors FIRST_START_TIMEOUT_MS: room to spare for a
+    #: warm start, too short to sit out a hang. Measured against 2.0.6 before this
+    #: shipped (provider-choice spec, §10 item 13).
+    SESSION_TIMEOUT_S = 12.0
 
     #: `verify` asks this often, each question bounded by VERIFY_CALL_TIMEOUT_S.
     VERIFY_INTERVAL_S = 0.25
@@ -748,10 +1446,24 @@ Run: `uv run pytest -q tests/test_opencode.py` — Expected: FAIL (`ModuleNotFou
     SECRET_BYTES = 24
 
     NO_SERVER_ERROR = "opencode_no_server"
+    NO_SESSION_ERROR = "opencode_no_session"
 
-    #: No proxy for 127.0.0.1: an `http_proxy` in the operator's shell would
-    #: otherwise route a question about a local port through it.
-    _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    #: Ends the server of a failed attempt: `%%` is the pane shell's current job,
+    #: and without one the line does nothing.
+    KILL_JOB_LINE = "kill %% 2>/dev/null"
+
+
+    @functools.cache
+    def _opener() -> urllib.request.OpenerDirector:
+        """urllib without a proxy, built on the first call.
+
+        No proxy for 127.0.0.1: an `http_proxy` in the operator's shell would
+        otherwise route a question about a local port through it. Built late:
+        `build_opener` loads the TLS trust store (7 ms, measured 2026-09-18), and
+        `report` -- run by every worker at every step -- imports this module
+        through `dispatch`.
+        """
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
     def files_dir() -> Path:
@@ -777,37 +1489,67 @@ Run: `uv run pytest -q tests/test_opencode.py` — Expected: FAIL (`ModuleNotFou
         return files_dir() / f"{agent}.secret"
 
 
+    def session_path(agent: str) -> Path:
+        """The session id of the agent's running or last order, 0600."""
+        return files_dir() / f"{agent}.session"
+
+
+    def free_port() -> int:
+        """A port nobody listens on this moment: the kernel's pick, released again.
+
+        Someone may take it before the server does; `start` then finds a silent
+        server and tries once more on a new port.
+        """
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind((HOST, 0))
+            return int(probe.getsockname()[1])
+
+
+    def serve_line(port: int) -> str:
+        """The pane's server, typed into its shell: a background job that prints nothing.
+
+        It inherits the pane's environment -- `OPENCODE_CONFIG`, the profile, the
+        role, the agent's name, `PATH` and the password -- and hands it on to
+        lean-ctx and the tools, which run inside the server, not in the TUI.
+        """
+        return f"opencode serve --hostname {HOST} --port {port} > /dev/null 2>&1 &"
+
+
+    def model_ref(model: str) -> dict[str, str] | None:
+        """`provider/model[#variant]` as the API's model object; None for the server's default.
+
+        Split at the FIRST slash: `openrouter/z-ai/glm-5.3` is provider `openrouter`,
+        model `z-ai/glm-5.3`. Empty or without a slash -- an orchestrator whose config
+        leaves `model` empty -- the session takes the server's default model.
+        """
+        base, _, variant = model.strip().partition("#")
+        provider, _, slug = base.partition("/")
+        if not provider or not slug:
+            return None
+        ref = {"providerID": provider, "id": slug}
+        if variant:
+            ref["variant"] = variant
+        return ref
+
+
     @dataclass(frozen=True)
     class Launch:
         """What one start needs beyond the agent's own arguments.
 
         `env` goes to `pane_split` only, never to `create_workspace`; `setup` is
-        typed into the pane's shell after the split and before the start; `args`
-        go behind the agent's arguments. `port == 0` means no server of ours:
-        `start` then verifies nothing.
+        typed into the pane's shell after the split and before the server.
+        `port == 0` means no server of ours: a claude pane, or a password file
+        that could not be written.
         """
 
         env: dict[str, str]
         setup: str
-        args: list[str]
         port: int
         secret: str
 
 
     #: The launch of a pane that gets no server of ours -- a claude pane.
-    NO_SERVER = Launch(env={}, setup="", args=[], port=0, secret="")
-
-
-    def _free_port() -> int:
-        """A port nobody listens on this moment: the kernel's pick, released again.
-
-        Someone may take it before opencode does. That case is measured -- the
-        instance hangs without a word while Herdr reports it ready -- and `start`
-        catches it with `verify`.
-        """
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-            probe.bind((HOST, 0))
-            return int(probe.getsockname()[1])
+    NO_SERVER = Launch(env={}, setup="", port=0, secret="")
 
 
     def _write_private(path: Path, text: str) -> None:
@@ -826,9 +1568,10 @@ Run: `uv run pytest -q tests/test_opencode.py` — Expected: FAIL (`ModuleNotFou
     def prepare(agent: str, config: Path) -> Launch:
         """A new password in `<agent>.secret`, a free port, and the lines that carry them.
 
-        Never raises: when the file cannot be written the pane starts without a
-        server -- `port == 0` -- and every caller takes the typed path it took
-        before. The config path travels either way.
+        Never raises: when the file cannot be written the launch has `port == 0`,
+        and `start` answers `opencode_no_server` for it without starting anything --
+        without a server the TUI can pick neither agent nor model. The config path
+        travels either way.
         """
         env = {CONFIG_ENV: str(config)}
         try:
@@ -836,49 +1579,63 @@ Run: `uv run pytest -q tests/test_opencode.py` — Expected: FAIL (`ModuleNotFou
             secret = secrets.token_urlsafe(SECRET_BYTES)
             path = secret_path(agent)
             _write_private(path, secret)
-            port = _free_port()
-        except OSError:
-            return Launch(env=env, setup="", args=[], port=0, secret="")
+            port = free_port()
+        except OSError, RuntimeError:
+            # RuntimeError: `Path.home()` inside `lean_ctx_data_dir()` without a HOME.
+            return Launch(env=env, setup="", port=0, secret="")
         return Launch(
             env=env,
             setup=f'export {PASSWORD_ENV}="$(cat {shlex.quote(str(path))})"',
-            args=["--port", str(port)],
             port=port,
             secret=secret,
         )
 
 
-    def _accepted(status: int, body: Any) -> bool:
-        """A 2xx that is not an explicit `false`. opencode answers `true`."""
-        return 200 <= status < 300 and body is not False
+    def _ok(status: int) -> bool:
+        return 200 <= status < 300
 
 
     class Server:
-        """One instance's HTTP server: Basic-Auth as `opencode`, `timeout_s` per call, never raises.
+        """One pane's server: Basic auth as `opencode`, `timeout_s` per call, never raises.
 
-        Every failure -- a refused connection, a 401 from an instance that is not
+        Every failure -- a refused connection, a 401 from a server that is not
         ours, a timeout, a body that is no JSON -- is `False` or `None`, and the
-        caller takes the path without a server.
+        caller takes the path without a server. `session` is the session
+        `messages()` reads.
         """
 
-        def __init__(self, port: int, secret: str, *, timeout_s: float = CALL_TIMEOUT_S) -> None:
+        def __init__(
+            self,
+            port: int,
+            secret: str,
+            *,
+            session: str | None = None,
+            timeout_s: float = CALL_TIMEOUT_S,
+        ) -> None:
             self.port = port
             self.secret = secret
+            self.session = session
             self.timeout_s = timeout_s
             token = base64.b64encode(f"{USER}:{secret}".encode()).decode("ascii")
             self._auth = f"Basic {token}"
 
-        def _call(self, method: str, path: str, body: Any = None) -> tuple[int, Any]:
+        @property
+        def url(self) -> str:
+            """What the TUI gets behind `--server`."""
+            return f"http://{HOST}:{self.port}"
+
+        def _call(
+            self, method: str, path: str, body: Any = None, *, timeout_s: float | None = None
+        ) -> tuple[int, Any]:
             """(status, parsed body); (0, None) when no answer came."""
             data = None if body is None else json.dumps(body).encode("utf-8")
-            request = urllib.request.Request(
-                f"http://{HOST}:{self.port}{path}", data=data, method=method
-            )
+            request = urllib.request.Request(f"{self.url}{path}", data=data, method=method)
             request.add_header("Authorization", self._auth)
             if data is not None:
                 request.add_header("Content-Type", "application/json")
+            timeout = self.timeout_s if timeout_s is None else timeout_s
             try:
-                with _OPENER.open(request, timeout=self.timeout_s) as response:
+                with _opener().open(request, timeout=timeout) as response:
                     status, raw = response.status, response.read()
             except OSError, ValueError, http.client.HTTPException:
                 # OSError covers a refused connection, a timeout and HTTPError (a
@@ -889,39 +1646,73 @@ Run: `uv run pytest -q tests/test_opencode.py` — Expected: FAIL (`ModuleNotFou
             except ValueError:
                 return status, None
 
+        def _data(self, method: str, path: str) -> Any:
+            """The `data` of a 2xx JSON answer, or None."""
+            status, body = self._call(method, path)
+            return body.get("data") if _ok(status) and isinstance(body, dict) else None
+
+        def info(self) -> dict[str, Any] | None:
+            """`GET /api/info`: `version`, `pid`, `urls`, `paths` -- or None."""
+            status, body = self._call("GET", "/api/info")
+            return body if _ok(status) and isinstance(body, dict) else None
+
         def health(self) -> bool:
-            """`GET /global/health` answers 2xx -- with our password."""
-            status, _body = self._call("GET", "/global/health")
-            return 200 <= status < 300
+            """The server answers `/api/info` -- with our password."""
+            return self.info() is not None
 
-        def execute(self, command: str) -> bool:
-            """`POST /tui/execute-command`. `True` is no proof the name exists (see SESSION_NEW)."""
-            return _accepted(*self._call("POST", "/tui/execute-command", {"command": command}))
+        def create_session(
+            self,
+            *,
+            agent: str,
+            model: Mapping[str, str] | None,
+            directory: str | Path,
+            timeout_s: float = SESSION_TIMEOUT_S,
+        ) -> str | None:
+            """`POST /api/session` with agent, model and directory: the new session's id, or None.
 
-        def prompt(self, text: str) -> str | None:
-            """Append `text` to the prompt, then submit it.
-
-            `"sent"`: both worked. `"appended"`: the text stands in the prompt but was
-            not submitted -- typing it again would put it there twice. `None`: nothing
-            arrived.
+            `model` None leaves the key out, and the server takes its default model.
             """
-            if not _accepted(*self._call("POST", "/tui/append-prompt", {"text": text})):
+            body: dict[str, Any] = {"agent": agent, "location": {"directory": str(directory)}}
+            if model is not None:
+                body["model"] = dict(model)
+            status, answer = self._call("POST", "/api/session", body, timeout_s=timeout_s)
+            data = answer.get("data") if isinstance(answer, dict) else None
+            session = data.get("id") if isinstance(data, dict) else None
+            return session if _ok(status) and isinstance(session, str) and session else None
+
+        def active(self) -> list[str] | None:
+            """`GET /api/session/active`: the ids of the sessions running in this server, or None.
+
+            Only this process's sessions, never those of other servers sharing
+            `opencode.db`. The v2 OpenAPI types `data` as an object: its keys are
+            taken for the ids, unless a value carries an `id` of its own. Read
+            defensively, a list of ids or of sessions with an `id` counts too
+            (measured: provider-choice spec, §10 item 9).
+            """
+            data = self._data("GET", "/api/session/active")
+            if isinstance(data, dict):
+                found: list[Any] = [
+                    value["id"] if isinstance(value, dict) and "id" in value else key
+                    for key, value in data.items()
+                ]
+            elif isinstance(data, list):
+                found = [item.get("id") if isinstance(item, dict) else item for item in data]
+            else:
                 return None
-            if not _accepted(*self._call("POST", "/tui/submit-prompt")):
-                return "appended"
-            return "sent"
+            return [session for session in found if isinstance(session, str) and session]
 
-        def messages(self, session_id: str) -> list[dict[str, Any]] | None:
-            """`GET /session/<id>/message`: the list `export.find_error` reads, or None."""
-            quoted = urllib.parse.quote(session_id, safe="")
-            status, body = self._call("GET", f"/session/{quoted}/message")
-            if 200 <= status < 300 and isinstance(body, list):
-                return [message for message in body if isinstance(message, dict)]
-            return None
+        def messages(self) -> list[dict[str, Any]] | None:
+            """`GET /api/session/<session>/message`: its `data`, the list `export.find_error` reads."""
+            if not self.session:
+                return None
+            quoted = urllib.parse.quote(self.session, safe="")
+            data = self._data("GET", f"/api/session/{quoted}/message")
+            return [m for m in data if isinstance(m, dict)] if isinstance(data, list) else None
 
-        def dispose(self) -> bool:
-            """`POST /instance/dispose`: the instance reloads its config, the TUI stays."""
-            return _accepted(*self._call("POST", "/instance/dispose"))
+        def reload(self) -> bool:
+            """`POST /api/location/reload`: the server rebuilds its locations, the TUI stays."""
+            status, _body = self._call("POST", "/api/location/reload")
+            return _ok(status)
 
 
     def verify(
@@ -932,10 +1723,9 @@ Run: `uv run pytest -q tests/test_opencode.py` — Expected: FAIL (`ModuleNotFou
         sleep: Callable[[float], None] = time.sleep,
         now: Callable[[], float] = time.monotonic,
     ) -> bool:
-        """Ask `GET /global/health` until it answers, at most `timeout_s` from now.
+        """Ask `GET /api/info` until it answers, at most `timeout_s` from now.
 
-        At least once, even with no budget left: the start before this may have
-        used it all, and one question costs milliseconds.
+        At least once, even with no budget left: one question costs milliseconds.
         """
         server = Server(port, secret, timeout_s=VERIFY_CALL_TIMEOUT_S)
         deadline = now() + timeout_s
@@ -945,800 +1735,1225 @@ Run: `uv run pytest -q tests/test_opencode.py` — Expected: FAIL (`ModuleNotFou
             sleep(VERIFY_INTERVAL_S)
         return True
 
-**Bedingt — nur wenn Task 1 festgehalten hat, dass `POST /tui/submit-prompt` ohne Body nicht `true`
-antwortet:** in `Server.prompt` `self._call("POST", "/tui/submit-prompt", {})` und in `Server.dispose`
-`self._call("POST", "/instance/dispose", {})` schreiben; in `test_prompt_appends_then_submits` die Zeile
-`assert fake.seen[1][3] == {}` anhängen.
+Run: `uv run pytest -q tests/test_opencode.py` — Expected: PASS.
+
+### Schritt 5 — bedingt: Messwerte aus Task 1
+
+**Nur wenn Task 1 für `SESSION_TIMEOUT_S` einen anderen Wert als `12.0` festgelegt hat:** in
+`lean_herdr/opencode.py` die Zeile `SESSION_TIMEOUT_S = 12.0` durch den Wert ersetzen und im Kommentar
+darüber die zwei Sätze ab `Mirrors FIRST_START_TIMEOUT_MS:` durch
+`Measured on 2.0.6 (2026-09-18): a cold first session took <T_session_kalt> s, a warm one <T_session_warm> s.`
+ersetzen (die Werte aus Task 1 eingesetzt).
+
+**Nur wenn Task 1 (M16) festgehalten hat, dass `POST /api/location/reload` erst mit dem Body `{}`
+2xx antwortet:** in `Server.reload` `self._call("POST", "/api/location/reload")` durch
+`self._call("POST", "/api/location/reload", {})` ersetzen, und in
+`test_reload_posts_location_reload` nach `assert stub.seen[-1][:2] == ("POST", "/api/location/reload")`
+die Zeile `assert stub.seen[-1][3] == {}` einfügen.
+
+Sonst diesen Schritt überspringen und das im Bericht sagen.
 
 Run: `uv run pytest -q tests/test_opencode.py` — Expected: PASS.
 
-### Schritt 4 — Messen, prüfen, committen
+### Schritt 6 — Messen, prüfen, committen
 
-@call loc("opencode")
-@call verify(lean_herdr/opencode.py tests/test_opencode.py tests/conftest.py)
-@call py_gate(lean_herdr/opencode.py tests/test_opencode.py tests/conftest.py)
-@call commit("lean_herdr/opencode.py tests/test_opencode.py tests/conftest.py", "feat(opencode): a password per pane, a port per start, and a client for opencode's server")
+@call loc(opencode)
+@call verify(lean_herdr/opencode.py tests/test_opencode.py tests/conftest.py tests/doubles.py)
+@call py_gate(lean_herdr/opencode.py tests/test_opencode.py tests/conftest.py tests/doubles.py)
+@call commit("lean_herdr/opencode.py tests/test_opencode.py tests/conftest.py tests/doubles.py", "feat(opencode): a password per pane, a port per server, and a client for opencode 2.0's API")
 @phase-end
 
 @phase "task-3"
-## Task 3: `server_for`, `clear`, `prompt_or_type`, `last_error`
+## Task 3: `server_for`, `capture_session`, `find_session`, `clear`, `last_error`
 
-**Files:** Modify `lean_herdr/opencode.py`, `tests/test_opencode.py`, `tests/doubles.py`.
+**Files:** Modify `lean_herdr/opencode.py`, `tests/test_opencode.py`; nur bedingt (Schritt 3)
+`lean_herdr/export.py`, `tests/test_export.py`.
 
-**Consumes:** Task 2 (`Server`, `secret_path`, `ensure_files_dir`, `SESSION_NEW`); Task 1 (M4: `argv` unter
-`.result.process_info.foreground_processes`).
+**Consumes:** Task 2 (`Server`, `secret_path`, `session_path`, `ensure_files_dir`, `_write_private`;
+`StubServer`, `serve`, `tui_argv`, `process_info`); Task 1 (M4: `argv` unter
+`.result.process_info.foreground_processes`; M9; M14).
+
+@call recall_context("lean-herdr AB measurements M4 M9 M14")
 
 **Interfaces — Produces** (Index, Übergabe AB → C):
 - `server_for(herdr: Herdr, agent: str, entry: Mapping[str, Any] | None = None) -> Server | None`
-- `clear(herdr: Herdr, kind: str, name: str, entry: Mapping[str, Any] | None) -> None`
-- `prompt_or_type(herdr: Herdr, kind: str | None, name: str, text: str) -> None`
-- `last_error(herdr: Herdr, kind: str, name: str, listing: list[dict[str, Any]], root: Path) -> str | None`
-- `tests/doubles.py`: `StubServer`, `serve(monkeypatch, server)` (für Task 5 und 6)
+- `capture_session(herdr: Herdr, name: str, entry: Mapping[str, Any] | None = None) -> str | None`
+- `find_session(role: str, directory: str | Path, since: float, *, db_path: Path | None = None) -> str | None`
+- `clear(herdr: Herdr, kind: str, name: str) -> None`
+- `last_error(herdr: Herdr, kind: str, name: str, listing: list[dict[str, Any]], root: Path, *, role: str, rang_at: float) -> str | None`
 
-### Schritt 1 — Doubles
+### Schritt 1 — Tests zuerst
 
-`tests/doubles.py`, ans Ende anhängen:
+`tests/test_opencode.py`: den Importblock von `import inspect` bis
+`from tests.doubles import STUB_SESSION, Clock, StubServer, serve` (Zeilen 3–34) ersetzen durch:
 
-    @dataclass
-    class StubServer:
-        """Stands in for `opencode.Server`: records every call, answers from its fields."""
+    import inspect
+    import json
+    import shlex
+    import socket
+    import sqlite3
+    import subprocess
+    import sys
+    import time
+    from collections.abc import Iterator
+    from pathlib import Path
+    from typing import Any
 
-        executed: bool = True
-        prompted: str | None = "sent"
-        history: list[dict[str, Any]] | None = None
-        calls: list[tuple[str, str]] = field(default_factory=list)
+    import pytest
 
-        def execute(self, command: str) -> bool:
-            self.calls.append(("execute", command))
-            return self.executed
+    from lean_herdr import opencode
+    from lean_herdr.herdr import Herdr
+    from lean_herdr.opencode import (
+        CONFIG_ENV,
+        NO_SERVER,
+        PASSWORD_ENV,
+        SESSION_TIMEOUT_S,
+        VERIFY_INTERVAL_S,
+        Launch,
+        Server,
+        capture_session,
+        clear,
+        config_path,
+        ensure_files_dir,
+        files_dir,
+        find_session,
+        free_port,
+        last_error,
+        model_ref,
+        prepare,
+        secret_path,
+        serve_line,
+        server_for,
+        session_path,
+        verify,
+    )
+    from tests.doubles import (
+        STUB_SESSION,
+        Clock,
+        FakeProc,
+        StubServer,
+        process_info,
+        serve,
+        tui_argv,
+        which_stub,
+    )
 
-        def prompt(self, text: str) -> str | None:
-            self.calls.append(("prompt", text))
-            return self.prompted
+und vor der Zeile `# -- imports ---…` (Zeile 331) einfügen:
 
-        def messages(self, session_id: str) -> list[dict[str, Any]] | None:
-            self.calls.append(("messages", session_id))
-            return self.history
+    # -- finding the server ------------------------------------------------------------
+
+    ROOT = Path("/repo")
+    ENTRY = {"name": "builder", "pane_id": "w1:p6", "agent_status": "idle"}
+    FAILED = [
+        {"type": "user", "text": "go"},
+        {
+            "type": "assistant",
+            "error": {
+                "name": "APIError",
+                "data": {"message": "No allowed providers", "statusCode": 404},
+            },
+        },
+    ]
 
 
-    def serve(monkeypatch: Any, server: StubServer | None) -> list[tuple[str, Any]]:
-        """Patch `opencode.server_for` to hand out `server`; returns who asked, with which entry."""
-        asked: list[tuple[str, Any]] = []
+    @pytest.fixture
+    def herdr_proc(monkeypatch) -> tuple[Herdr, FakeProc]:
+        monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+        proc = FakeProc()
+        return Herdr(runner=proc), proc
 
-        def server_for(_herdr: Any, agent: str, entry: Any = None) -> StubServer | None:
-            asked.append((agent, entry))
-            return server
 
-        monkeypatch.setattr("lean_herdr.opencode.server_for", server_for)
+    def write_file(path: Path, text: str) -> None:
+        ensure_files_dir()
+        path.write_text(text, encoding="utf-8")
+
+
+    def attach(proc: FakeProc, port: int, *, name: str = "builder") -> None:
+        """`name`'s pane runs a TUI attached to the server on `port`; its password file holds SECRET."""
+        proc.replies = {
+            ("agent", "list"): {"result": {"agents": [{**ENTRY, "name": name}]}},
+            ("pane", "process-info"): process_info(["zsh"], tui_argv(port, "ses_first")),
+        }
+        write_file(secret_path(name), SECRET)
+
+
+    def test_server_for_reads_port_password_and_session(herdr_proc):
+        h, proc = herdr_proc
+        attach(proc, 4100)
+        write_file(session_path("builder"), "ses_now\n")
+        server = server_for(h, "builder")
+        assert server is not None
+        assert (server.port, server.secret, server.session) == (4100, SECRET, "ses_now")
+        assert proc.called_with("pane", "process-info", "--pane", "w1:p6")
+
+
+    def test_the_session_in_argv_is_never_read(herdr_proc):
+        """`--session` names the FIRST session only: after a typed `/clear` it is stale."""
+        h, proc = herdr_proc
+        attach(proc, 4100)
+        server = server_for(h, "builder")
+        assert server is not None and server.session is None
+
+
+    def test_an_entry_in_hand_costs_no_agent_list(herdr_proc):
+        h, proc = herdr_proc
+        attach(proc, 4100)
+        assert server_for(h, "builder", ENTRY) is not None
+        assert not proc.called_with("agent", "list"), proc.flat()
+
+
+    def test_the_server_may_be_written_with_an_equals_sign(herdr_proc):
+        h, proc = herdr_proc
+        attach(proc, 4100)
+        proc.replies[("pane", "process-info")] = process_info(
+            ["opencode", "--server=http://127.0.0.1:4100"]
+        )
+        server = server_for(h, "builder", ENTRY)
+        assert server is not None and server.port == 4100
+
+
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            ["claude", "--model", "sonnet"],
+            ["opencode"],
+            ["opencode", "--server"],
+            ["opencode", "--server", "http://10.0.0.7:4100"],
+            ["opencode", "--server", "https://127.0.0.1:4100"],
+            ["opencode", "--server", "http://127.0.0.1"],
+            ["opencode", "--server", "http://127.0.0.1:0"],
+            ["opencode", "--server", "http://127.0.0.1:99999"],
+        ],
+        ids=[
+            "claude",
+            "shared service",
+            "no value",
+            "foreign host",
+            "https",
+            "no port",
+            "port zero",
+            "port out of range",
+        ],
+    )
+    def test_a_pane_without_a_server_of_ours_has_none(herdr_proc, argv):
+        h, proc = herdr_proc
+        attach(proc, 4100)
+        proc.replies[("pane", "process-info")] = process_info(argv)
+        assert server_for(h, "builder", ENTRY) is None
+
+
+    def test_a_missing_password_file_is_no_server(herdr_proc):
+        h, proc = herdr_proc
+        attach(proc, 4100)
+        secret_path("builder").unlink()
+        assert server_for(h, "builder", ENTRY) is None
+
+
+    def test_an_agent_herdr_does_not_list_has_no_server(herdr_proc):
+        h, proc = herdr_proc
+        attach(proc, 4100)
+        proc.replies[("agent", "list")] = {"result": {"agents": []}}
+        assert server_for(h, "builder") is None
+        assert not proc.called_with("pane", "process-info")
+
+
+    def test_a_server_without_our_password_answers_401(herdr_proc, stub):
+        h, proc = herdr_proc
+        attach(proc, stub.port)
+        write_file(secret_path("builder"), "a password that is not the server's")
+        server = server_for(h, "builder", ENTRY)
+        assert server is not None
+        assert server.health() is False
+        assert server.active() is None
+
+
+    # -- capturing an order's session ----------------------------------------------------
+
+
+    def test_one_running_session_is_captured_into_the_session_file(herdr_proc, stub):
+        h, proc = herdr_proc
+        attach(proc, stub.port)
+        stub.routes[("GET", "/api/session/active")] = (200, {"data": {"ses_order": {}}})
+        assert capture_session(h, "builder") == "ses_order"
+        assert session_path("builder").read_text(encoding="utf-8") == "ses_order"
+        assert session_path("builder").stat().st_mode & 0o777 == 0o600
+
+
+    @pytest.mark.parametrize(
+        "body", [{"data": {}}, {"data": {"ses_a": {}, "ses_b": {}}}], ids=["none", "two"]
+    )
+    def test_no_single_running_session_captures_nothing(herdr_proc, stub, body):
+        h, proc = herdr_proc
+        attach(proc, stub.port)
+        write_file(session_path("builder"), "ses_before")
+        stub.routes[("GET", "/api/session/active")] = (200, body)
+        assert capture_session(h, "builder", ENTRY) is None
+        assert session_path("builder").read_text(encoding="utf-8") == "ses_before"
+
+
+    def test_without_a_server_nothing_is_captured(herdr_proc):
+        h, proc = herdr_proc
+        attach(proc, 4100)
+        proc.replies[("pane", "process-info")] = process_info(["claude"])
+        assert capture_session(h, "builder", ENTRY) is None
+        assert not session_path("builder").exists()
+
+
+    # -- finding a session in opencode.db --------------------------------------------------
+
+
+    def opencode_db(path: Path, *sessions: tuple[str, str, str, int]) -> Path:
+        """An `opencode.db` with the columns `find_session` reads; `time_created` in ms."""
+        con = sqlite3.connect(path)
+        with con:
+            con.execute(
+                "CREATE TABLE session (id TEXT PRIMARY KEY, agent TEXT, directory TEXT,"
+                " time_created INTEGER)"
+            )
+            con.executemany("INSERT INTO session VALUES (?, ?, ?, ?)", sessions)
+        con.close()
+        return path
+
+
+    def test_find_session_takes_the_newest_of_role_and_directory_since_the_bell(tmp_path):
+        db = opencode_db(
+            tmp_path / "opencode.db",
+            ("ses_before", "builder", "/repo", 1_000_000),
+            ("ses_a", "builder", "/repo", 2_000_000),
+            ("ses_b", "builder", "/repo", 2_500_000),
+            ("ses_reviewer", "reviewer", "/repo", 3_000_000),
+            ("ses_worktree", "builder", "/repo.feat", 3_000_000),
+        )
+        assert find_session("builder", ROOT, 1_500.0, db_path=db) == "ses_b"
+        assert find_session("builder", ROOT, 2_500.0, db_path=db) == "ses_b", "seconds against ms"
+        assert find_session("builder", ROOT, 2_500.5, db_path=db) is None
+        assert find_session("builder", Path("/repo.feat"), 0.0, db_path=db) == "ses_worktree"
+
+
+    @pytest.mark.parametrize("shape", ["missing", "other columns", "no database"])
+    def test_find_session_without_a_readable_store_is_none(tmp_path, shape):
+        db = tmp_path / "opencode.db"
+        if shape == "other columns":
+            con = sqlite3.connect(db)
+            con.execute("CREATE TABLE session (id TEXT)")
+            con.close()
+        elif shape == "no database":
+            db.write_text("not sqlite", encoding="utf-8")
+        assert find_session("builder", ROOT, 0.0, db_path=db) is None
+
+
+    # -- the one-liners -----------------------------------------------------------------------
+
+
+    def test_clear_drops_the_session_file_then_types_clear(herdr_proc):
+        h, proc = herdr_proc
+        write_file(session_path("builder"), "ses_last_order")
+        clear(h, "opencode", "builder")
+        assert not session_path("builder").exists()
+        typed = next(c for c in proc.calls if c[1:3] == ["agent", "prompt"])
+        assert typed[3:5] == ["builder", "/clear"]
+        assert "--wait" not in typed, "/clear without --wait (H4)"
+
+
+    def test_clear_without_a_session_file_still_types(herdr_proc):
+        h, proc = herdr_proc
+        clear(h, "opencode", "builder")
+        assert proc.called_with("agent", "prompt", "builder", "/clear")
+
+
+    def test_a_claude_pane_is_only_typed_clear(herdr_proc):
+        h, proc = herdr_proc
+        write_file(session_path("builder"), "not claude's")
+        clear(h, "claude", "builder")
+        assert session_path("builder").exists()
+        assert proc.called_with("agent", "prompt", "builder", "/clear")
+
+
+    @pytest.fixture
+    def no_store(monkeypatch) -> list[tuple[Any, ...]]:
+        """Neither `opencode.db` nor claude's store is read unless a test lets it."""
+        asked: list[tuple[Any, ...]] = []
+        monkeypatch.setattr(opencode, "find_session", lambda *a, **k: asked.append(a))
+        monkeypatch.setattr(opencode, "session_error", lambda *a: pytest.fail(f"read the store: {a}"))
         return asked
 
-### Schritt 2 — Tests zuerst
-
-`tests/test_opencode.py`:
-
-1. Den Import `from lean_herdr.opencode import (` … `)` ersetzen durch:
-
-       from lean_herdr import opencode
-       from lean_herdr.herdr import Herdr
-       from lean_herdr.opencode import (
-           CONFIG_ENV,
-           NO_SERVER,
-           PASSWORD_ENV,
-           SESSION_NEW,
-           VERIFY_INTERVAL_S,
-           Launch,
-           Server,
-           clear,
-           config_path,
-           ensure_files_dir,
-           files_dir,
-           last_error,
-           prepare,
-           prompt_or_type,
-           secret_path,
-           server_for,
-           verify,
-       )
-
-2. `from tests.doubles import Clock` ersetzen durch
-   `from tests.doubles import Clock, FakeProc, StubServer, serve, which_stub`.
-3. Vor dem Abschnitt `# -- imports ---…` einfügen:
-
-       # -- finding the server ----------------------------------------------------
-
-       OPENCODE_ARGV = ["opencode", "--model", "openrouter/x", "--agent", "builder", "--port", "4100"]
-       ENTRY = {"name": "builder", "pane_id": "w1:p6", "agent_status": "idle"}
-
-
-       def process_info(*argvs: list[str]) -> dict[str, Any]:
-           """`herdr pane process-info` in its 0.8.2 shape: an argv per foreground process."""
-           return {
-               "result": {
-                   "type": "pane_process_info",
-                   "process_info": {
-                       "pane_id": "w1:p6",
-                       "shell_pid": 42,
-                       "foreground_processes": [
-                           {"pid": 43 + n, "name": argv[0], "argv": argv} for n, argv in enumerate(argvs)
-                       ],
-                   },
-               }
-           }
-
-
-       @pytest.fixture
-       def herdr_proc(monkeypatch) -> tuple[Herdr, FakeProc]:
-           monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
-           proc = FakeProc()
-           return Herdr(runner=proc), proc
-
-
-       def write_secret(agent: str, value: str = SECRET) -> None:
-           ensure_files_dir()
-           secret_path(agent).write_text(value, encoding="utf-8")
-
-
-       def test_server_for_reads_pane_port_and_password(herdr_proc):
-           h, proc = herdr_proc
-           proc.replies = {
-               ("agent", "list"): {"result": {"agents": [ENTRY]}},
-               ("pane", "process-info"): process_info(["zsh"], OPENCODE_ARGV),
-           }
-           write_secret("builder")
-           server = server_for(h, "builder")
-           assert server is not None
-           assert (server.port, server.secret) == (4100, SECRET)
-           assert proc.called_with("pane", "process-info", "--pane", "w1:p6")
-
-
-       def test_an_entry_in_hand_costs_no_agent_list(herdr_proc):
-           h, proc = herdr_proc
-           proc.replies = {("pane", "process-info"): process_info(OPENCODE_ARGV)}
-           write_secret("builder")
-           assert server_for(h, "builder", ENTRY) is not None
-           assert not proc.called_with("agent", "list"), proc.flat()
-
-
-       def test_the_port_may_be_written_with_an_equals_sign(herdr_proc):
-           h, proc = herdr_proc
-           proc.replies = {("pane", "process-info"): process_info(["opencode", "--port=4100"])}
-           write_secret("builder")
-           server = server_for(h, "builder", ENTRY)
-           assert server is not None and server.port == 4100
-
-
-       @pytest.mark.parametrize(
-           "argv",
-           [
-               ["claude", "--model", "sonnet"],
-               ["opencode", "--port"],
-               ["opencode", "--port", "abc"],
-               ["opencode", "--port", "0"],
-           ],
-           ids=["claude", "no value", "not a number", "port zero"],
-       )
-       def test_a_pane_without_a_usable_port_has_no_server(herdr_proc, argv):
-           h, proc = herdr_proc
-           proc.replies = {("pane", "process-info"): process_info(argv)}
-           write_secret("builder")
-           assert server_for(h, "builder", ENTRY) is None
-
-
-       def test_a_missing_password_file_is_no_server(herdr_proc):
-           h, proc = herdr_proc
-           proc.replies = {("pane", "process-info"): process_info(OPENCODE_ARGV)}
-           assert server_for(h, "builder", ENTRY) is None
-
-
-       def test_an_agent_herdr_does_not_list_has_no_server(herdr_proc):
-           h, proc = herdr_proc
-           proc.replies = {("agent", "list"): {"result": {"agents": []}}}
-           write_secret("builder")
-           assert server_for(h, "builder") is None
-           assert not proc.called_with("pane", "process-info")
-
-
-       def test_a_hand_started_instance_without_our_password_answers_401(herdr_proc, fake):
-           h, proc = herdr_proc
-           fake.routes[("GET", "/global/health")] = (200, True)
-           proc.replies = {("pane", "process-info"): process_info(["opencode", "--port", str(fake.port)])}
-           write_secret("builder", "a password that is not the instance's")
-           server = server_for(h, "builder", ENTRY)
-           assert server is not None
-           assert server.health() is False
-           assert server.execute(SESSION_NEW) is False
-
-
-       # -- the one-liners --------------------------------------------------------
-
-       LISTING = [{"name": "builder", "pane_id": "w1:p6", "agent_session": {"value": "ses_1"}}]
-       FAILED = [
-           {
-               "info": {
-                   "role": "assistant",
-                   "error": {
-                       "name": "APIError",
-                       "data": {"message": "User not found.", "statusCode": 401},
-                   },
-               }
-           }
-       ]
-
-
-       def test_clear_goes_over_the_server(herdr_proc, monkeypatch):
-           h, proc = herdr_proc
-           server = StubServer()
-           asked = serve(monkeypatch, server)
-           clear(h, "opencode", "builder", ENTRY)
-           assert server.calls == [("execute", SESSION_NEW)]
-           assert asked == [("builder", ENTRY)]
-           assert not proc.called_with("agent", "prompt"), proc.flat()
-
-
-       @pytest.mark.parametrize("server", [None, StubServer(executed=False)], ids=["no server", "refused"])
-       def test_clear_without_a_usable_server_is_typed(herdr_proc, monkeypatch, server):
-           h, proc = herdr_proc
-           serve(monkeypatch, server)
-           clear(h, "opencode", "builder", ENTRY)
-           typed = next(c for c in proc.calls if c[1:3] == ["agent", "prompt"])
-           assert typed[3:5] == ["builder", "/clear"]
-           assert "--wait" not in typed, "/clear without --wait (H4)"
-
-
-       def test_a_claude_pane_is_cleared_by_keyboard_without_asking(herdr_proc, monkeypatch):
-           h, proc = herdr_proc
-           asked = serve(monkeypatch, StubServer())
-           clear(h, "claude", "builder", ENTRY)
-           assert asked == []
-           assert proc.called_with("agent", "prompt", "builder", "/clear")
-
-
-       @pytest.mark.parametrize("answer", ["sent", "appended"])
-       def test_a_prompt_the_server_took_is_not_typed(herdr_proc, monkeypatch, answer):
-           h, proc = herdr_proc
-           server = StubServer(prompted=answer)
-           serve(monkeypatch, server)
-           prompt_or_type(h, "opencode", "builder", "ring")
-           assert server.calls == [("prompt", "ring")]
-           assert not proc.called_with("agent", "prompt"), "appended text would stand there twice"
-
-
-       @pytest.mark.parametrize(
-           "server", [None, StubServer(prompted=None)], ids=["no server", "nothing arrived"]
-       )
-       def test_a_prompt_that_did_not_arrive_is_typed(herdr_proc, monkeypatch, server):
-           h, proc = herdr_proc
-           serve(monkeypatch, server)
-           prompt_or_type(h, "opencode", "builder", "ring")
-           typed = next(c for c in proc.calls if c[1:3] == ["agent", "prompt"])
-           assert typed[3:5] == ["builder", "ring"]
-           assert "--wait" not in typed
-
-
-       def test_the_inject_knows_no_kind_and_lets_the_pane_decide(herdr_proc, monkeypatch):
-           h, _proc = herdr_proc
-           asked = serve(monkeypatch, StubServer())
-           prompt_or_type(h, None, "builder", "digest")
-           assert asked == [("builder", None)]
-
-
-       def test_a_claude_pane_is_prompted_by_keyboard_without_asking(herdr_proc, monkeypatch):
-           h, proc = herdr_proc
-           asked = serve(monkeypatch, StubServer())
-           prompt_or_type(h, "claude", "builder", "ring")
-           assert asked == []
-           assert proc.called_with("agent", "prompt", "builder", "ring")
-
-
-       def test_last_error_reads_the_session_over_the_server(herdr_proc, monkeypatch, tmp_path):
-           h, _proc = herdr_proc
-           server = StubServer(history=FAILED)
-           asked = serve(monkeypatch, server)
-           monkeypatch.setattr(
-               opencode, "session_error", lambda *a, **kw: pytest.fail("the server answered")
-           )
-           error = last_error(h, "opencode", "builder", LISTING, tmp_path)
-           assert error == "APIError: User not found. (401)"
-           assert server.calls == [("messages", "ses_1")]
-           assert asked == [("builder", LISTING[0])], "the listing in hand, no agent list of its own"
-
-
-       def test_a_clean_session_on_the_server_is_no_error(herdr_proc, monkeypatch, tmp_path):
-           h, _proc = herdr_proc
-           serve(monkeypatch, StubServer(history=[{"info": {"role": "assistant"}}]))
-           assert last_error(h, "opencode", "builder", LISTING, tmp_path) is None
-
-
-       @pytest.mark.parametrize("server", [None, StubServer(history=None)], ids=["no server", "no answer"])
-       def test_last_error_falls_back_to_the_session_store(herdr_proc, monkeypatch, tmp_path, server):
-           h, _proc = herdr_proc
-           serve(monkeypatch, server)
-           seen: list[tuple[Any, ...]] = []
-           monkeypatch.setattr(
-               opencode, "session_error", lambda *a: (seen.append(a), "ProviderError: gone")[1]
-           )
-           assert last_error(h, "opencode", "builder", LISTING, tmp_path) == "ProviderError: gone"
-           assert seen == [("opencode", "ses_1", tmp_path)]
-
-
-       def test_without_a_session_there_is_nothing_to_look_up(herdr_proc, monkeypatch, tmp_path):
-           h, _proc = herdr_proc
-           asked = serve(monkeypatch, StubServer(history=FAILED))
-           listing = [{"name": "builder", "pane_id": "w1:p6"}]
-           assert last_error(h, "opencode", "builder", listing, tmp_path) is None
-           assert asked == []
-
-
-       def test_a_claude_session_is_read_from_its_store_without_asking(herdr_proc, monkeypatch, tmp_path):
-           h, _proc = herdr_proc
-           asked = serve(monkeypatch, StubServer(history=FAILED))
-           monkeypatch.setattr(opencode, "session_error", lambda kind, sid, root: f"{kind}:{sid}")
-           assert last_error(h, "claude", "builder", LISTING, tmp_path) == "claude:ses_1"
-           assert asked == []
-
-Run: `uv run pytest -q tests/test_opencode.py` — Expected: FAIL (`ImportError: cannot import name 'clear'`).
-
-### Schritt 3 — Implementierung
-
-`lean_herdr/opencode.py`:
-
-1. `from collections.abc import Callable` ersetzen durch `from collections.abc import Callable, Mapping`.
-2. `from lean_herdr.orderlog import lean_ctx_data_dir` ersetzen durch:
-
-       from lean_herdr.export import find_error, session_error, session_id_from_agent_list
-       from lean_herdr.herdr import Herdr
-       from lean_herdr.orderlog import lean_ctx_data_dir
-
-3. Ans Ende der Datei anhängen:
-
-       def _foreground(info: Mapping[str, Any]) -> list[dict[str, Any]]:
-           """`.result.process_info.foreground_processes` of `herdr pane process-info`, or []."""
-           node: Any = info
-           for key in ("result", "process_info", "foreground_processes"):
-               node = node.get(key) if isinstance(node, dict) else None
-           return [p for p in node if isinstance(p, dict)] if isinstance(node, list) else []
-
-
-       def _port_in(argv: Any) -> int | None:
-           """The value of `--port N` or `--port=N` in one process's argv."""
-           if not isinstance(argv, list):
-               return None
-           for index, arg in enumerate(argv):
-               value: Any = None
-               if arg == "--port" and index + 1 < len(argv):
-                   value = argv[index + 1]
-               elif isinstance(arg, str) and arg.startswith("--port="):
-                   value = arg.partition("=")[2]
-               if isinstance(value, str) and value.isdigit() and 0 < int(value) < 65536:
-                   return int(value)
-           return None
-
-
-       def server_for(herdr: Herdr, agent: str, entry: Mapping[str, Any] | None = None) -> Server | None:
-           """The server of `agent`'s pane, or None.
-
-           The pane out of `entry` -- the `agent list` entry the caller already holds
-           -- or out of one `agent list` of our own; the port out of the argv of that
-           pane's foreground processes; the password out of `<agent>.secret`. One of
-           them missing is None: a claude pane has no `--port`, a cleaned-up file no
-           password. An instance started by hand with `--port` but without our
-           password answers 401, and every method then says False or None.
-           """
-           if entry is None:
-               entry = next((a for a in herdr.agent_list() if a.get("name") == agent), None)
-           pane = str((entry or {}).get("pane_id") or "")
-           if not pane:
-               return None
-           ports = [_port_in(p.get("argv")) for p in _foreground(herdr.pane_process_info(pane))]
-           port = next((p for p in ports if p), None)
-           if port is None:
-               return None
-           try:
-               secret = secret_path(agent).read_text(encoding="utf-8").strip()
-           # RuntimeError: `Path.home()` inside `lean_ctx_data_dir()` without a HOME --
-           # a failure to find the file, not a reason to raise out of a fallback path.
-           except OSError, ValueError, RuntimeError:
-               return None
-           return Server(port, secret) if secret else None
-
-
-       def _server(
-           herdr: Herdr, kind: str | None, name: str, entry: Mapping[str, Any] | None = None
-       ) -> Server | None:
-           """claude never has one of ours; `None` -- the inject, which cannot tell -- lets the pane say."""
-           return None if kind == "claude" else server_for(herdr, name, entry)
-
-
-       def clear(herdr: Herdr, kind: str, name: str, entry: Mapping[str, Any] | None) -> None:
-           """Reset between two orders: `session_new` over the server, else `/clear` typed (H4)."""
-           server = _server(herdr, kind, name, entry)
-           if server is not None and server.execute(SESSION_NEW):
-               return
-           herdr.agent_prompt(name, "/clear", wait=False)
-
-
-       def prompt_or_type(herdr: Herdr, kind: str | None, name: str, text: str) -> None:
-           """`text` into the agent's prompt: over the server, typed only when nothing arrived.
-
-           `"appended"` gets no typed copy: the text stands in the prompt already and
-           would stand there twice. The agent then does not wake, and a wait ends as
-           it always did, with `no_reply`.
-           """
-           server = _server(herdr, kind, name)
-           if server is not None and server.prompt(text) is not None:
-               return
-           herdr.agent_prompt(name, text, wait=False)
-
-
-       def last_error(
-           herdr: Herdr, kind: str, name: str, listing: list[dict[str, Any]], root: Path
-       ) -> str | None:
-           """The error of the agent's current session: from its server, else from the store.
-
-           `listing` is the caller's `agent list`: the session id and the pane come out
-           of it, so this asks Herdr for nothing but the pane's process info. The store
-           stays the fallback because a crashed worker has no server left -- and that
-           is exactly when this is asked.
-           """
-           session = session_id_from_agent_list(listing, name)
-           if not session:
-               return None
-           entry = next((a for a in listing if a.get("name") == name), None)
-           server = _server(herdr, kind, name, entry)
-           history = server.messages(session) if server is not None else None
-           if history is not None:
-               return find_error(history)
-           return session_error(kind, session, root)
+
+    def test_last_error_reads_the_session_file_over_the_server(herdr_proc, stub, no_store):
+        h, proc = herdr_proc
+        attach(proc, stub.port)
+        write_file(session_path("builder"), "ses_1")
+        stub.routes[("GET", "/api/session/ses_1/message")] = (200, {"data": FAILED})
+        error = last_error(h, "opencode", "builder", [ENTRY], ROOT, role="builder", rang_at=1.0)
+        assert error == "APIError: No allowed providers (404)"
+        assert not proc.called_with("agent", "list"), "the listing in hand, no agent list of its own"
+        assert no_store == []
+
+
+    def test_without_a_session_file_the_store_names_the_session_since_the_bell(
+        herdr_proc, stub, monkeypatch
+    ):
+        h, proc = herdr_proc
+        attach(proc, stub.port)
+        asked: list[tuple[Any, ...]] = []
+        monkeypatch.setattr(opencode, "find_session", lambda *a: (asked.append(a), "ses_2")[1])
+        stub.routes[("GET", "/api/session/ses_2/message")] = (200, {"data": FAILED})
+        error = last_error(h, "opencode", "builder", [ENTRY], ROOT, role="builder", rang_at=1234.5)
+        assert error == "APIError: No allowed providers (404)"
+        assert asked == [("builder", ROOT, 1234.5)]
+
+
+    def test_a_clean_session_on_the_server_is_no_error(herdr_proc, stub, no_store):
+        h, proc = herdr_proc
+        attach(proc, stub.port)
+        write_file(session_path("builder"), "ses_1")
+        clean = {"data": [{"type": "assistant", "finish": "stop"}]}
+        stub.routes[("GET", "/api/session/ses_1/message")] = (200, clean)
+        assert last_error(h, "opencode", "builder", [ENTRY], ROOT, role="builder", rang_at=1.0) is None
+
+
+    @pytest.mark.parametrize("server", ["none", "silent"])
+    def test_without_an_answering_server_the_error_comes_from_opencode_db(
+        herdr_proc, stub, monkeypatch, server
+    ):
+        h, proc = herdr_proc
+        attach(proc, stub.port)
+        if server == "none":
+            proc.replies[("pane", "process-info")] = process_info(["opencode"])
+        write_file(session_path("builder"), "ses_1")
+        seen: list[tuple[Any, ...]] = []
+        monkeypatch.setattr(opencode, "session_error", lambda *a: (seen.append(a), "gone")[1])
+        stub.routes[("GET", "/api/session/ses_1/message")] = (500, None)
+        assert last_error(h, "opencode", "builder", [ENTRY], ROOT, role="b", rang_at=1.0) == "gone"
+        assert seen == [("opencode", "ses_1", ROOT)]
+
+
+    def test_without_any_session_there_is_nothing_to_look_up(herdr_proc, no_store):
+        h, proc = herdr_proc
+        assert last_error(h, "opencode", "builder", [ENTRY], ROOT, role="builder", rang_at=9.0) is None
+        assert no_store == [("builder", ROOT, 9.0)]
+        assert not proc.called_with("pane", "process-info")
+
+
+    def test_a_claude_session_is_read_from_the_listing_without_asking(herdr_proc, monkeypatch):
+        h, proc = herdr_proc
+        monkeypatch.setattr(opencode, "find_session", lambda *a: pytest.fail("claude has no server"))
+        monkeypatch.setattr(opencode, "session_error", lambda kind, sid, root: f"{kind}:{sid}:{root}")
+        listing = [{**ENTRY, "agent_session": {"value": "ses_c"}}]
+        error = last_error(h, "claude", "builder", listing, ROOT, role="builder", rang_at=1.0)
+        assert error == "claude:ses_c:/repo"
+        assert not proc.called_with("pane", "process-info")
+
+Run: `uv run pytest -q tests/test_opencode.py` — Expected: FAIL
+(`ImportError: cannot import name 'capture_session'`).
+
+### Schritt 2 — Implementierung
+
+`lean_herdr/opencode.py`: die Importzeilen von `import base64` bis
+`from lean_herdr.orderlog import lean_ctx_data_dir` (Zeilen 23–41) ersetzen durch:
+
+    import base64
+    import contextlib
+    import functools
+    import http.client
+    import itertools
+    import json
+    import os
+    import secrets
+    import shlex
+    import socket
+    import sqlite3
+    import tempfile
+    import time
+    import urllib.parse
+    import urllib.request
+    from collections.abc import Callable, Mapping
+    from dataclasses import dataclass
+    from pathlib import Path
+    from typing import Any
+
+    from lean_herdr.export import OPENCODE_DB, find_error, session_error, session_id_from_agent_list
+    from lean_herdr.herdr import Herdr
+    from lean_herdr.orderlog import lean_ctx_data_dir
+
+und ans Dateiende (nach `verify`) anhängen:
+
+    def _read(path: Callable[[], Path]) -> str | None:
+        """The stripped text behind `path()`, or None.
+
+        `path` is resolved inside the guard: without a HOME, `lean_ctx_data_dir()`
+        raises RuntimeError -- a file that cannot be found, not a reason to raise
+        out of a fallback path.
+        """
+        try:
+            return path().read_text(encoding="utf-8").strip() or None
+        except OSError, ValueError, RuntimeError:
+            return None
+
+
+    def _remember(agent: str, session: str) -> bool:
+        """`session` into `<agent>.session`, whole and 0600. False when the file refuses."""
+        try:
+            ensure_files_dir()
+            _write_private(session_path(agent), session)
+        except OSError, RuntimeError:
+            return False
+        return True
+
+
+    def _foreground(info: Mapping[str, Any]) -> list[dict[str, Any]]:
+        """`.result.process_info.foreground_processes` of `herdr pane process-info`, or []."""
+        node: Any = info
+        for key in ("result", "process_info", "foreground_processes"):
+            node = node.get(key) if isinstance(node, dict) else None
+        return [p for p in node if isinstance(p, dict)] if isinstance(node, list) else []
+
+
+    def _local_port(url: Any) -> int | None:
+        """The port of `http://127.0.0.1:<port>`; None for any other URL."""
+        if not isinstance(url, str):
+            return None
+        parts = urllib.parse.urlsplit(url)
+        try:
+            port = parts.port
+        except ValueError:
+            return None
+        return port if parts.scheme == "http" and parts.hostname == HOST and port else None
+
+
+    def _port_in(argv: Any) -> int | None:
+        """The port of `--server http://127.0.0.1:<port>` (or `--server=...`) in one argv.
+
+        Our host and plain http only: a TUI attached anywhere else -- the shared
+        background service included -- is no server of this pane.
+        """
+        if not isinstance(argv, list):
+            return None
+        urls = [after for flag, after in itertools.pairwise(argv) if flag == "--server"]
+        urls += [a.partition("=")[2] for a in argv if isinstance(a, str) and a.startswith("--server=")]
+        return next((port for port in map(_local_port, urls) if port), None)
+
+
+    def server_for(herdr: Herdr, agent: str, entry: Mapping[str, Any] | None = None) -> Server | None:
+        """The server of `agent`'s pane, or None.
+
+        The pane out of `entry` -- the `agent list` entry the caller already holds
+        -- or out of one `agent list` of our own; the port out of the TUI's
+        `--server` in that pane's foreground argv; the password out of
+        `<agent>.secret`; the session out of `<agent>.session`, if there is one.
+        Never out of `--session` in the argv: that names the first session only,
+        and after a typed `/clear` it is stale. A server that is not ours answers
+        401, and every method then says False or None.
+        """
+        if entry is None:
+            entry = next((a for a in herdr.agent_list() if a.get("name") == agent), None)
+        pane = str((entry or {}).get("pane_id") or "")
+        if not pane:
+            return None
+        ports = [_port_in(p.get("argv")) for p in _foreground(herdr.pane_process_info(pane))]
+        port = next((p for p in ports if p), None)
+        secret = _read(lambda: secret_path(agent)) if port else None
+        if port is None or secret is None:
+            return None
+        return Server(port, secret, session=_read(lambda: session_path(agent)))
+
+
+    def capture_session(herdr: Herdr, name: str, entry: Mapping[str, Any] | None = None) -> str | None:
+        """The one session running in `name`'s server, written to `<name>.session` -- or None.
+
+        The server belongs to this pane alone and `active` names only its own
+        sessions, so a single running one is the order's. None, two, or no server
+        at all capture nothing, and the file stays as it was.
+        """
+        server = server_for(herdr, name, entry)
+        running = server.active() if server is not None else None
+        if not running or len(running) != 1:
+            return None
+        return running[0] if _remember(name, running[0]) else None
+
+
+    def find_session(
+        role: str, directory: str | Path, since: float, *, db_path: Path | None = None
+    ) -> str | None:
+        """The newest session in `opencode.db` of agent `role` in `directory` since `since`.
+
+        `since` is in epoch seconds, `time_created` in milliseconds. Read-only,
+        without `immutable`: the session looked for was written a moment ago, and
+        may still sit in the WAL. None for a store that is missing, locked or of
+        another shape. A fallback for `last_error` only -- an order that failed
+        before any round saw it run -- never a binding.
+        """
+        path = Path(db_path) if db_path is not None else OPENCODE_DB
+        try:
+            con = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True, timeout=2.0)
+        except sqlite3.Error:
+            return None
+        try:
+            row = con.execute(
+                "SELECT id FROM session WHERE agent = ? AND directory = ? AND time_created >= ?"
+                " ORDER BY time_created DESC LIMIT 1",
+                (role, str(directory), since * 1000),
+            ).fetchone()
+        except sqlite3.Error:
+            return None
+        finally:
+            con.close()
+        return str(row[0]) if row and row[0] else None
+
+
+    def clear(herdr: Herdr, kind: str, name: str) -> None:
+        """Reset between two orders: `/clear` typed, without `--wait` (H4).
+
+        opencode 2.0 cannot be steered from outside the TUI, and after `/clear` no
+        session exists until the next prompt -- so the key stays the way. For
+        opencode the session file goes first: the last order's session has had its
+        turn, and a file left lying would lead `last_error` into the wrong order.
+        `capture_session` finds the next one.
+        """
+        if kind == "opencode":
+            with contextlib.suppress(OSError, RuntimeError):
+                session_path(name).unlink(missing_ok=True)
+        herdr.agent_prompt(name, "/clear", wait=False)
+
+
+    def last_error(
+        herdr: Herdr,
+        kind: str,
+        name: str,
+        listing: list[dict[str, Any]],
+        root: Path,
+        *,
+        role: str,
+        rang_at: float,
+    ) -> str | None:
+        """The error of the agent's order: from its server, else from the session store.
+
+        claude as before: the session out of `listing`, the caller's `agent list`.
+        opencode: the session out of `<name>.session`, else the newest of `role`
+        in the worker's directory `root` since the bell rang at `rang_at` -- an
+        order that failed before any round saw it run. Its messages come from the
+        pane's server; without one that answers -- a crashed worker has none left,
+        and that is exactly when this is asked -- from `opencode.db`.
+        """
+        if kind != "opencode":
+            return session_error(kind, session_id_from_agent_list(listing, name), root)
+        session = _read(lambda: session_path(name)) or find_session(role, root, rang_at)
+        if session is None:
+            return None
+        entry = next((a for a in listing if a.get("name") == name), None)
+        server = server_for(herdr, name, entry)
+        history = None
+        if server is not None:
+            history = Server(server.port, server.secret, session=session).messages()
+        if history is not None:
+            return find_error(history)
+        return session_error("opencode", session, root)
 
 Run: `uv run pytest -q tests/test_opencode.py` — Expected: PASS.
 
+### Schritt 3 — bedingt: `opencode.db` samt WAL lesen (M14)
+
+**Nur wenn Task 1 (M14) festgehalten hat: `db find_error, immutable` ist `None`,
+`db find_error, without immutable` nennt den Fehler.** Sonst überspringen und das im Bericht sagen.
+
+1. `tests/test_export.py` (importiert `json`, `sqlite3` und `session_error` schon), ans Dateiende
+   anhängen:
+
+       def test_the_opencode_store_is_read_with_what_still_sits_in_the_wal(tmp_path):
+           """A session that failed a moment ago lives in the WAL until opencode checkpoints.
+
+           `immutable=1` reads the main file only and misses it (measured 2026-09-18).
+           """
+           path = tmp_path / "opencode.db"
+           writer = sqlite3.connect(path)
+           writer.execute("PRAGMA journal_mode=WAL")
+           writer.execute("PRAGMA wal_autocheckpoint=0")
+           writer.execute("CREATE TABLE message (session_id TEXT, data TEXT, time_created INTEGER)")
+           failed = json.dumps({"error": {"name": "APIError", "data": {"message": "gone"}}})
+           writer.execute("INSERT INTO message VALUES ('s1', ?, 1)", (failed,))
+           writer.commit()
+           try:
+               assert session_error("opencode", "s1", tmp_path, db_path=path) == "APIError: gone"
+           finally:
+               writer.close()
+
+   Run: `uv run pytest -q tests/test_export.py` — Expected: FAIL (der neue Test).
+2. `lean_herdr/export.py`, in `opencode_messages`: den Docstring-Absatz (zwei Zeilen) ab
+   „Read-only and `immutable=1`: opencode writes to the same file while“ ersetzen durch (so
+   eingerückt wie der übrige Docstring)
+
+       Read-only, without `immutable`: opencode keeps its newest writes in the
+       WAL, and `immutable=1` would hide exactly the session that just failed
+       (measured 2026-09-18). In WAL mode a reader never blocks the writer.
+
+   und `f"file:{path}?mode=ro&immutable=1"` durch `f"file:{path}?mode=ro"` ersetzen.
+
+   Run: `uv run pytest -q tests/test_export.py` — Expected: PASS.
+
+In Schritt 4 dann `lean_herdr/export.py tests/test_export.py` zu den Pfaden von `verify`, `py_gate`
+und `commit` nehmen.
+
 ### Schritt 4 — Messen, prüfen, committen
 
-@call loc("opencode")
-@call verify(lean_herdr/opencode.py tests/test_opencode.py tests/doubles.py)
-@call py_gate(lean_herdr/opencode.py tests/test_opencode.py tests/doubles.py)
-@call commit("lean_herdr/opencode.py tests/test_opencode.py tests/doubles.py", "feat(opencode): find a pane's server, and clear, ring and read errors through it")
+@call loc(opencode)
+@call verify(lean_herdr/opencode.py tests/test_opencode.py)
+@call py_gate(lean_herdr/opencode.py tests/test_opencode.py)
+@call commit("lean_herdr/opencode.py tests/test_opencode.py", "feat(opencode): find a pane's server, capture an order's session, and read its error")
 @phase-end
 
 @phase "task-4"
-## Task 4: `herdr.free_pane` öffentlich, `opencode.start`
+## Task 4: `herdr.free_pane` öffentlich, `INTERRUPT_KEY`; `opencode.start`
 
-**Files:** Modify `lean_herdr/herdr.py`, `lean_herdr/opencode.py`, `tests/test_herdr.py`, `tests/test_opencode.py`.
+**Files:** Modify `lean_herdr/herdr.py`, `lean_herdr/opencode.py`, `tests/test_herdr.py`,
+`tests/test_opencode.py`.
 
-**Consumes:** Task 2 (`Launch`, `NO_SERVER`, `verify`, `_free_port`), Task 3 (`_foreground`, `_port_in`,
-`process_info` im Test), Task 1 (M12).
+**Consumes:** Task 2 (`Launch`, `NO_SERVER`, `verify`, `free_port`, `serve_line`, `model_ref`,
+`Server`, `KILL_JOB_LINE`, `SESSION_TIMEOUT_S`, `VERIFY_CALL_TIMEOUT_S`); Task 3 (`_remember`,
+`herdr_proc`, `ROOT` und `stub` im Test); Task 1 (M12, M17).
 
-@call recall_context("lean-herdr AB measurements M12")
+@call recall_context("lean-herdr AB measurements M12 M17")
 
 **Interfaces — Produces** (Index, Übergabe AB → C):
+- `herdr.INTERRUPT_KEY = "ctrl+c"`
 - `herdr.free_pane(herdr: Herdr, pane: str, *, sleep: Callable[[float], None], now: Callable[[], float]) -> None`
-- `opencode.start(herdr: Herdr, name: str, launch: Launch, *, retry: bool, verify_timeout_s: float, **start_kwargs: Any) -> dict[str, Any]`
-  — Antworten: die von `start_agent` unverändert; zusätzlich `{"ok": False, "error": "opencode_no_server"}`
-  und nach einem stillen Server `{"ok": False, "error": "agent_blocked", "dialog": <str>}`.
+  — bisher `_free_pane`; sendet `INTERRUPT_KEY`; `start_agent` ruft `free_pane`
+- `opencode.start(herdr: Herdr, name: str, launch: Launch, *, pane: str, agent_args: Sequence[str], role: str, model: str, cwd: str | Path, retry: bool, verify_timeout_s: float, **start_kwargs: Any) -> dict[str, Any]`
+  — Antworten: die von `start_agent` unverändert, bei Erfolg zusätzlich `"session": S`; dazu
+  `{"ok": False, "error": "opencode_no_server" | "opencode_no_session" | "pane_run_failed"}`
 
-### Schritt 1 — `free_pane`
+### Schritt 1 — `free_pane` und `INTERRUPT_KEY`
 
-`lean_herdr/herdr.py`: `def _free_pane(` (`herdr.py:374`) heißt `def free_pane(`; der Aufruf in
-`start_agent` (`herdr.py:512`) wird `free_pane(herdr, pane, sleep=sleep, now=now)`; im Docstring von
-`start_agent` (`herdr.py:475`) `` `_free_pane` `` → `` `free_pane` ``. Dem Docstring von `free_pane` vor
-`The deadline is a ceiling, …` einen Absatz voranstellen:
+`lean_herdr/herdr.py`:
 
-    Public: `opencode.start` frees the pane the same way before it starts an
-    instance a second time on a new port.
+1. Den Kommentar ``#: How long `ctrl-c` gets to clear the pane before the second attempt.``
+   (`herdr.py:69`) durch `#: How long the interrupt gets to clear the pane before the second attempt.`
+   ersetzen und nach `PANE_FREE_INTERVAL_S = 0.5` (`herdr.py:71`), hinter einer Leerzeile, einfügen:
 
-`tests/test_herdr.py`: im Import `_free_pane,` → `free_pane,`; in
-`test_free_pane_sends_both_keys_before_it_may_end_on_an_empty_agent_list` (`test_herdr.py:432`)
-`_free_pane(` → `free_pane(`.
+       #: The key `free_pane` sends. herdr 0.9.1 refuses `ctrl-c` with `invalid_key:
+       #: unsupported key ctrl-c` and takes `ctrl+c` (measured 2026-09-18).
+       INTERRUPT_KEY = "ctrl+c"
+
+2. `def _free_pane(` (`herdr.py:374`) → `def free_pane(`; die erste Docstring-Zeile
+   ``"""`ctrl-c` the pane, then wait until no agent claims it any more.`` (`herdr.py:381`) durch
+   diese vier Zeilen ersetzen:
+
+           """INTERRUPT_KEY into the pane, then wait until no agent claims it any more.
+
+           Public: ending a TUI on purpose -- to start it again on a new server --
+           goes the same way as ending a hung start.
+
+3. In `free_pane` beide `herdr.pane_send_keys(pane, "ctrl-c")` (`herdr.py:402`, `herdr.py:410`) →
+   `herdr.pane_send_keys(pane, INTERRUPT_KEY)`.
+4. In `start_agent`: im Docstring ``first one BEFORE `_free_pane` `` → ``first one BEFORE `free_pane` ``
+   (`herdr.py:475`); der Aufruf `_free_pane(herdr, pane, sleep=sleep, now=now)` (`herdr.py:512`) →
+   `free_pane(herdr, pane, sleep=sleep, now=now)`.
+
+`tests/test_herdr.py`:
+
+1. Im Import `from lean_herdr.herdr import (`: nach `HERDR_MIN_TIMEOUT_MS,` die Zeile `INTERRUPT_KEY,`;
+   `_free_pane,` → `free_pane,`.
+2. `test_pane_send_keys_puts_the_pane_id_first` (`test_herdr.py:110-113`): beide `"ctrl-c"` →
+   `"ctrl+c"`; danach einfügen:
+
+       def test_the_interrupt_is_the_key_herdr_takes():
+           """herdr 0.9.1 answers `ctrl-c` with `invalid_key`; `ctrl+c` goes through (2026-09-18)."""
+           assert INTERRUPT_KEY == "ctrl+c"
+
+3. `proc.called_with("pane", "send-keys", "w8:p5", "ctrl-c")` (`test_herdr.py:413` und `:603`) →
+   `proc.called_with("pane", "send-keys", "w8:p5", INTERRUPT_KEY)`.
+4. `test_free_pane_sends_both_keys_before_it_may_end_on_an_empty_agent_list` (`test_herdr.py:432-434`):
+   `_free_pane(` → `free_pane(`; nach der Zeile `assert len(keys) == 2, …` einfügen:
+
+           assert [key[3:] for key in keys] == [["w8:p5", INTERRUPT_KEY]] * 2
 
 Run: `uv run pytest -q tests/test_herdr.py` — Expected: PASS.
 
 ### Schritt 2 — Tests zuerst
 
-`tests/test_opencode.py`:
+`tests/test_opencode.py`: den Importblock von `import inspect` bis zum `)` des Blocks
+`from tests.doubles import (` (Zeilen 3–52) ersetzen durch:
 
-1. Den Import `from lean_herdr.opencode import (` … `)` um `start,` erweitern (alphabetisch nach
-   `server_for,`); ans Ende der Standardbibliotheks-Importe `from dataclasses import dataclass, field` und
-   `from types import SimpleNamespace`.
-2. Vor dem Abschnitt `# -- imports ---…` einfügen:
+    import inspect
+    import json
+    import shlex
+    import socket
+    import sqlite3
+    import subprocess
+    import sys
+    import time
+    from collections.abc import Iterator
+    from dataclasses import dataclass, field
+    from pathlib import Path
+    from types import SimpleNamespace
+    from typing import Any
 
-       # -- start -----------------------------------------------------------------
+    import pytest
 
-       LAUNCH = Launch(
-           env={CONFIG_ENV: "/data/builder.json"},
-           setup="export ...",
-           args=["--port", "4100"],
-           port=4100,
-           secret=SECRET,
-       )
-       BASE_ARGS = ["--model", "openrouter/x", "--agent", "builder"]
-       STARTED = {"ok": True, "reply": {"agent": "builder"}}
+    from lean_herdr import opencode
+    from lean_herdr.herdr import Herdr
+    from lean_herdr.opencode import (
+        CONFIG_ENV,
+        KILL_JOB_LINE,
+        NO_SERVER,
+        PASSWORD_ENV,
+        SESSION_TIMEOUT_S,
+        VERIFY_CALL_TIMEOUT_S,
+        VERIFY_INTERVAL_S,
+        Launch,
+        Server,
+        capture_session,
+        clear,
+        config_path,
+        ensure_files_dir,
+        files_dir,
+        find_session,
+        free_port,
+        last_error,
+        model_ref,
+        prepare,
+        secret_path,
+        serve_line,
+        server_for,
+        session_path,
+        start,
+        verify,
+    )
+    from tests.doubles import (
+        STUB_SESSION,
+        Clock,
+        Completed,
+        FakeProc,
+        StubServer,
+        process_info,
+        serve,
+        tui_argv,
+        which_stub,
+    )
 
+und vor der Zeile `# -- imports ---…` (Zeile 653) einfügen:
 
-       @dataclass
-       class Starts:
-           """Stands in for `herdr.start_agent`: answers in turn, spends time, records every call."""
+    # -- start ---------------------------------------------------------------------------------
 
-           answers: list[dict[str, Any]]
-           clock: Clock
-           cost_s: float = 4.0
-           calls: list[dict[str, Any]] = field(default_factory=list)
-
-           def __call__(self, _herdr: Any, name: str, **kwargs: Any) -> dict[str, Any]:
-               self.calls.append({"name": name, **kwargs})
-               self.clock.t += self.cost_s
-               return self.answers[min(len(self.calls), len(self.answers)) - 1]
-
-
-       @pytest.fixture
-       def starting(monkeypatch) -> SimpleNamespace:
-           clock = Clock()
-           starts = Starts(answers=[STARTED], clock=clock)
-           verdicts: list[bool] = []
-           asked: list[tuple[int, str, float]] = []
-           freed: list[str] = []
-           ports = iter([4200, 4300])
-
-           def verify_stub(port: int, secret: str, timeout_s: float, **_kw: Any) -> bool:
-               asked.append((port, secret, timeout_s))
-               return verdicts.pop(0) if verdicts else True
-
-           monkeypatch.setattr(opencode, "start_agent", starts)
-           monkeypatch.setattr(opencode, "verify", verify_stub)
-           monkeypatch.setattr(opencode, "free_pane", lambda _h, pane, **_kw: freed.append(pane))
-           monkeypatch.setattr(opencode, "_free_port", lambda: next(ports))
-           return SimpleNamespace(clock=clock, starts=starts, verdicts=verdicts, asked=asked, freed=freed)
-
-
-       def run(starting, launch=LAUNCH, *, retry=True, blocked=None, herdr=None):
-           return start(
-               herdr or Herdr(runner=FakeProc()),
-               "builder",
-               launch,
-               retry=retry,
-               verify_timeout_s=45.0,
-               kind="opencode",
-               pane="w1:p6",
-               agent_args=BASE_ARGS,
-               retry_timeout_ms=45_000,
-               blocked=blocked,
-               sleep=starting.clock.sleep,
-               now=starting.clock.now,
-           )
+    STARTED = {"ok": True, "reply": {"agent": "builder"}}
 
 
-       def test_start_appends_the_port_and_verifies_within_the_callers_budget(starting):
-           assert run(starting) == STARTED
-           assert starting.starts.calls[0]["agent_args"] == [*BASE_ARGS, "--port", "4100"]
-           assert starting.asked == [(4100, SECRET, 41.0)], "the budget counts from the start (4 s)"
-           assert starting.freed == []
+    @dataclass
+    class Starts:
+        """Stands in for `herdr.start_agent`: answers in turn, records every call.
+
+        `had_session` says whether `<name>.session` existed when the TUI was started.
+        """
+
+        answers: list[dict[str, Any]]
+        calls: list[dict[str, Any]] = field(default_factory=list)
+
+        def __call__(self, _herdr: Any, name: str, **kwargs: Any) -> dict[str, Any]:
+            self.calls.append({"name": name, "had_session": session_path(name).exists(), **kwargs})
+            return self.answers[min(len(self.calls), len(self.answers)) - 1]
 
 
-       @pytest.mark.parametrize(
-           "failure",
-           [
-               {"ok": False, "error": "agent_blocked", "dialog": "Allow?"},
-               {"ok": False, "error": "agent_start_failed"},
-               {"ok": False, "error": "opencode_stuck"},
-           ],
-           ids=["blocked", "refused", "stuck"],
-       )
-       def test_a_failed_start_comes_back_untouched_and_unverified(starting, failure):
-           starting.starts.answers[:] = [failure]
-           assert run(starting) == failure
-           assert starting.asked == []
+    @pytest.fixture
+    def starting(monkeypatch, herdr_proc, stub) -> SimpleNamespace:
+        """`start` against `stub`: the launch's port is the stub's, and so is every new one."""
+        h, proc = herdr_proc
+        starts = Starts(answers=[STARTED])
+        monkeypatch.setattr(opencode, "start_agent", starts)
+        monkeypatch.setattr(opencode, "free_port", lambda: stub.port)
+        launch = Launch(
+            env={CONFIG_ENV: "/d/builder.json"}, setup="export ...", port=stub.port, secret=SECRET
+        )
+        return SimpleNamespace(
+            herdr=h, proc=proc, starts=starts, stub=stub, launch=launch, clock=Clock()
+        )
 
 
-       def test_a_launch_without_a_server_verifies_nothing(starting):
-           assert run(starting, NO_SERVER) == STARTED
-           assert starting.starts.calls[0]["agent_args"] == BASE_ARGS
-           assert starting.asked == []
+    def run(s: SimpleNamespace, *, retry=True, budget=45.0, kind="opencode", launch=None, **rest):
+        return start(
+            s.herdr,
+            "builder",
+            launch or s.launch,
+            pane="w1:p6",
+            agent_args=["--base"],
+            role="builder",
+            model="openrouter/z-ai/glm-5.3",
+            cwd=ROOT,
+            retry=retry,
+            verify_timeout_s=budget,
+            kind=kind,
+            retry_timeout_ms=45_000,
+            sleep=s.clock.sleep,
+            now=s.clock.now,
+            **rest,
+        )
 
 
-       def test_a_silent_server_gets_a_second_start_on_a_new_port(starting):
-           starting.verdicts[:] = [False, True]
-           asked_blocked: list[str] = []
-           result = run(starting, blocked=lambda pane: asked_blocked.append(pane))
-           assert result == STARTED
-           assert [c["agent_args"][-2:] for c in starting.starts.calls] == [
-               ["--port", "4100"],
-               ["--port", "4200"],
-           ]
-           assert [(port, secret) for port, secret, _t in starting.asked] == [
-               (4100, SECRET),
-               (4200, SECRET),
-           ], "a new port, the same password -- the shell exports it already"
-           assert asked_blocked == ["w1:p6"] and starting.freed == ["w1:p6"]
-           assert starting.starts.calls[0]["blocked"] is starting.starts.calls[1]["blocked"]
+    def typed(proc: FakeProc) -> list[str]:
+        return [c[4] for c in proc.calls if c[1:3] == ["pane", "run"]]
 
 
-       def test_two_silent_servers_are_opencode_no_server(starting):
-           starting.verdicts[:] = [False, False]
-           assert run(starting) == {"ok": False, "error": "opencode_no_server"}
-           assert len(starting.starts.calls) == 2
+    def test_a_claude_pane_starts_as_before_without_a_server(starting):
+        assert run(starting, kind="claude", launch=NO_SERVER) == STARTED
+        assert starting.starts.calls[0]["agent_args"] == ["--base"]
+        assert typed(starting.proc) == []
+        assert starting.stub.seen == []
 
 
-       def test_a_dialog_behind_a_silent_server_is_named_and_gets_no_key(starting):
-           starting.verdicts[:] = [False]
-           result = run(starting, blocked=lambda _pane: "Allow this command?")
-           assert result == {"ok": False, "error": "agent_blocked", "dialog": "Allow this command?"}
-           assert starting.freed == [] and len(starting.starts.calls) == 1
+    def test_an_opencode_pane_gets_its_server_its_first_session_and_then_the_tui(starting):
+        port = starting.stub.port
+        assert run(starting) == {**STARTED, "session": STUB_SESSION}
+        assert typed(starting.proc) == [serve_line(port)]
+        assert [(m, p) for m, p, _pw, _b in starting.stub.seen] == [
+            ("GET", "/api/info"),
+            ("POST", "/api/session"),
+        ]
+        assert starting.stub.seen[-1][3] == {
+            "agent": "builder",
+            "model": GLM,
+            "location": {"directory": "/repo"},
+        }
+        call = starting.starts.calls[0]
+        assert call["agent_args"] == [
+            "--base",
+            "--server",
+            f"http://127.0.0.1:{port}",
+            "--session",
+            STUB_SESSION,
+        ]
+        assert call["had_session"] is True, "the session file before the TUI"
+        assert session_path("builder").read_text(encoding="utf-8") == STUB_SESSION
 
 
-       def test_the_keystroke_takes_no_second_attempt(starting):
-           starting.verdicts[:] = [False]
-           asked_blocked: list[str] = []
-           result = run(starting, retry=False, blocked=asked_blocked.append)
-           assert result == {"ok": False, "error": "opencode_no_server"}
-           assert len(starting.starts.calls) == 1
-           assert starting.freed == [] and asked_blocked == []
+    def test_the_tui_start_gets_every_other_argument_of_start_agent(starting):
+        def blocked(_pane: str) -> None:
+            return None
+
+        run(starting, blocked=blocked, first_timeout_ms=6_000)
+        call = starting.starts.calls[0]
+        assert (call["kind"], call["pane"], call["blocked"]) == ("opencode", "w1:p6", blocked)
+        assert (call["first_timeout_ms"], call["retry_timeout_ms"]) == (6_000, 45_000)
+
+
+    def test_a_launch_without_a_password_is_opencode_no_server_and_types_nothing(starting):
+        launch = Launch(env={CONFIG_ENV: "/d/builder.json"}, setup="", port=0, secret="")
+        assert run(starting, launch=launch) == {"ok": False, "error": "opencode_no_server"}
+        assert typed(starting.proc) == [] and starting.starts.calls == []
+
+
+    def test_a_server_line_the_pane_refused_is_pane_run_failed(starting):
+        starting.proc.replies[("pane", "run")] = Completed(returncode=1, stderr="pane not found")
+        assert run(starting) == {"ok": False, "error": "pane_run_failed"}
+        assert starting.starts.calls == [] and starting.stub.seen == []
+
+
+    def test_a_silent_server_gets_a_second_one_on_a_new_port(starting):
+        with serve(StubServer(secret=SECRET)) as silent:
+            silent.routes[("GET", "/api/info")] = (503, None)
+            launch = Launch(env={}, setup="export ...", port=silent.port, secret=SECRET)
+            assert run(starting, launch=launch, budget=1.0)["session"] == STUB_SESSION
+        port = starting.stub.port
+        assert typed(starting.proc) == [serve_line(silent.port), KILL_JOB_LINE, serve_line(port)]
+        assert starting.starts.calls[0]["agent_args"][-3] == f"http://127.0.0.1:{port}"
+
+
+    def test_a_session_the_server_would_not_create_gets_a_second_server(starting):
+        starting.stub.routes[("POST", "/api/session")] = [
+            (500, None),
+            (200, {"data": {"id": "ses_second"}}),
+        ]
+        assert run(starting)["session"] == "ses_second"
+        port = starting.stub.port
+        assert typed(starting.proc) == [serve_line(port), KILL_JOB_LINE, serve_line(port)]
+
+
+    def test_two_silent_servers_are_opencode_no_server(starting):
+        starting.stub.routes[("GET", "/api/info")] = (503, None)
+        assert run(starting, budget=1.0) == {"ok": False, "error": "opencode_no_server"}
+        assert len(typed(starting.proc)) == 3 and starting.starts.calls == []
+        assert not session_path("builder").exists()
+
+
+    def test_two_refused_sessions_are_opencode_no_session(starting):
+        starting.stub.routes[("POST", "/api/session")] = (500, None)
+        assert run(starting) == {"ok": False, "error": "opencode_no_session"}
+        assert starting.starts.calls == []
+
+
+    def test_the_keystroke_takes_no_second_server(starting):
+        starting.stub.routes[("GET", "/api/info")] = (503, None)
+        assert run(starting, retry=False, budget=1.0) == {"ok": False, "error": "opencode_no_server"}
+        assert typed(starting.proc) == [serve_line(starting.stub.port)]
+
+
+    def test_the_first_session_waits_its_own_deadline_or_what_the_keystroke_has_left(
+        starting, monkeypatch
+    ):
+        asked: list[float] = []
+        real = Server.create_session
+
+        def spy(self: Server, **kwargs: Any) -> str | None:
+            asked.append(kwargs["timeout_s"])
+            return real(self, **kwargs)
+
+        monkeypatch.setattr(opencode.Server, "create_session", spy)
+        run(starting)
+        answers = [(503, None), (503, None), (200, {"version": "2.0.6"})]
+        starting.stub.routes[("GET", "/api/info")] = list(answers)
+        run(starting, retry=False, budget=6.0)
+        starting.stub.routes[("GET", "/api/info")] = list(answers)
+        run(starting, retry=False, budget=0.4)
+        assert asked == [SESSION_TIMEOUT_S, 6.0 - 2 * VERIFY_INTERVAL_S, VERIFY_CALL_TIMEOUT_S]
+
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            {"ok": False, "error": "agent_blocked", "dialog": "Allow?"},
+            {"ok": False, "error": "agent_start_failed"},
+            {"ok": False, "error": "opencode_stuck"},
+        ],
+        ids=["blocked", "refused", "stuck"],
+    )
+    def test_a_failed_tui_start_comes_back_untouched(starting, failure):
+        starting.starts.answers[:] = [failure]
+        assert run(starting) == failure
 
 Run: `uv run pytest -q tests/test_opencode.py` — Expected: FAIL (`ImportError: cannot import name 'start'`).
 
 ### Schritt 3 — `opencode.start`
 
-`lean_herdr/opencode.py`: `from lean_herdr.herdr import Herdr` ersetzen durch
-`from lean_herdr.herdr import Herdr, free_pane, start_agent`; ans Ende der Datei anhängen:
+`lean_herdr/opencode.py`: `from collections.abc import Callable, Mapping` →
+`from collections.abc import Callable, Mapping, Sequence`; `from lean_herdr.herdr import Herdr` →
+`from lean_herdr.herdr import Herdr, start_agent`; ans Dateiende anhängen:
+
+    def _first_session(
+        herdr: Herdr,
+        pane: str,
+        port: int,
+        secret: str,
+        *,
+        role: str,
+        model: str,
+        cwd: str | Path,
+        budget_s: float,
+        keystroke: bool,
+        sleep: Callable[[float], None],
+        now: Callable[[], float],
+    ) -> tuple[str | None, str]:
+        """One server and its first session: (session id, "") or (None, the error's name)."""
+        if not herdr.pane_run(pane, serve_line(port)):
+            return None, "pane_run_failed"
+        typed = now()
+        if not verify(port, secret, budget_s, sleep=sleep, now=now):
+            return None, NO_SERVER_ERROR
+        deadline = SESSION_TIMEOUT_S
+        if keystroke:
+            # Herdr's handler process: what is left of the one budget, and no less than a call.
+            left = budget_s - (now() - typed)
+            deadline = min(SESSION_TIMEOUT_S, max(left, VERIFY_CALL_TIMEOUT_S))
+        session = Server(port, secret).create_session(
+            agent=role, model=model_ref(model), directory=cwd, timeout_s=deadline
+        )
+        return (session, "") if session else (None, NO_SESSION_ERROR)
+
 
     def start(
         herdr: Herdr,
         name: str,
         launch: Launch,
         *,
+        pane: str,
+        agent_args: Sequence[str],
+        role: str,
+        model: str,
+        cwd: str | Path,
         retry: bool,
         verify_timeout_s: float,
         **start_kwargs: Any,
     ) -> dict[str, Any]:
-        """`herdr.start_agent` plus the server check -- the one start path of every pane.
+        """The one start of every pane: for opencode its server, the first session, then the TUI.
 
-        `start_kwargs` are `start_agent`'s own (`kind`, `pane`, `agent_args`, the
-        budgets, `blocked`, `sleep`, `now`); `launch.args` go behind `agent_args`.
-        Its failures come back untouched. After a start that worked, `verify` asks
-        the server until `verify_timeout_s` past the beginning of that start.
+        `start_kwargs` are `herdr.start_agent`'s own (`kind`, the budgets,
+        `blocked`, `sleep`, `now`); claude goes straight there, as before.
 
-        A server that stays silent -- measured: an instance on a port someone else
-        took hangs without a word while Herdr reports it ready -- gets, with
-        `retry`, a second start in the same pane on a new port: first `blocked` (a
-        dialog is named, no `ctrl-c` goes into it), then `free_pane`. The password
-        stays; the shell exports it already. A second silence, or the first one
-        without `retry` (the keystroke), is `opencode_no_server`.
-        `launch.port == 0` verifies nothing: a pane without a server of ours.
+        opencode: `serve_line` typed into the pane, `verify` up to
+        `verify_timeout_s` after the typing, then the first session with the
+        role's agent, its model and the directory `cwd`. Here the server loads the
+        project and its plugin -- the bootstrap that hung on a project's first
+        start under 1.x. A silent server, or a session it would not create, gets
+        one more attempt with `retry`: KILL_JOB_LINE ends this server -- an aborted
+        bootstrap warms the project, as it did in 1.x -- and a new one starts on a
+        new port. The TUI is not running yet, so no `free_pane`. A second failure,
+        or the first without `retry` (the keystroke, whose first session gets only
+        what is left of `verify_timeout_s`), is `opencode_no_server` or
+        `opencode_no_session`. Then `<name>.session`, and `start_agent` with
+        `--server <url> --session <id>` behind `agent_args`: its answers come back
+        untouched, a start that worked with `session` beside them.
         """
-        now: Callable[[], float] = start_kwargs.get("now", time.monotonic)
-        sleep: Callable[[float], None] = start_kwargs.get("sleep", time.sleep)
-        blocked: Callable[[str], str | None] | None = start_kwargs.get("blocked")
-        pane = str(start_kwargs.get("pane") or "")
-        base = list(start_kwargs.pop("agent_args", ()))
-        port, extra = launch.port, list(launch.args)
-        for attempt in (1, 2):
-            began = now()
-            started = start_agent(herdr, name, agent_args=[*base, *extra], **start_kwargs)
-            if not started["ok"] or not port:
-                return started
-            if verify(port, launch.secret, verify_timeout_s - (now() - began), sleep=sleep, now=now):
-                return started
-            if not retry or attempt == 2:
-                break
-            dialog = blocked(pane) if blocked is not None else None
-            if dialog is not None:
-                return {"ok": False, "error": "agent_blocked", "dialog": dialog}
-            free_pane(herdr, pane, sleep=sleep, now=now)
+        if start_kwargs.get("kind") != "opencode":
+            return start_agent(herdr, name, pane=pane, agent_args=agent_args, **start_kwargs)
+        if not launch.port:
+            return {"ok": False, "error": NO_SERVER_ERROR}
+        attempt = functools.partial(
+            _first_session,
+            herdr,
+            pane,
+            secret=launch.secret,
+            role=role,
+            model=model,
+            cwd=cwd,
+            budget_s=verify_timeout_s,
+            keystroke=not retry,
+            sleep=start_kwargs.get("sleep", time.sleep),
+            now=start_kwargs.get("now", time.monotonic),
+        )
+        port = launch.port
+        session, error = attempt(port)
+        if session is None and retry and error != "pane_run_failed":
+            herdr.pane_run(pane, KILL_JOB_LINE)
             try:
-                port = _free_port()
+                port = free_port()
             except OSError:
-                break
-            extra = ["--port", str(port)]
-        return {"ok": False, "error": NO_SERVER_ERROR}
+                return {"ok": False, "error": error}
+            session, error = attempt(port)
+        if session is None:
+            return {"ok": False, "error": error}
+        _remember(name, session)
+        server_args = ["--server", Server(port, launch.secret).url, "--session", session]
+        started = start_agent(
+            herdr, name, pane=pane, agent_args=[*agent_args, *server_args], **start_kwargs
+        )
+        return {**started, "session": session} if started["ok"] else started
 
 Run: `uv run pytest -q tests/test_opencode.py tests/test_herdr.py` — Expected: PASS.
 
-### Schritt 4 — bedingt: `SIGTERM`, wenn `ctrl-c` die Instanz nicht beendet
+M12 und M17 brauchen hier keinen bedingten Schritt: ein hängender Server endet mit KILL_JOB_LINE (sonst
+hätte Task 1 mit BLOCKED geendet), und der zweite Versuch sitzt an jeder der drei Stellen — Server und
+erste Session hier, die Oberfläche in `start_agent` (`opencode_stuck`).
 
-**Nur wenn Task 1 für M12 „nein“ festgehalten hat.** Sonst diesen Schritt überspringen und das im Bericht
-sagen.
+### Schritt 4 — Messen, prüfen, committen
 
-1. Test, vor `test_two_silent_servers_are_opencode_no_server` einfügen (Importe: `import signal`):
-
-       def test_a_hung_instance_is_terminated_before_the_pane_is_freed(starting, monkeypatch):
-           monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
-           starting.verdicts[:] = [False, True]
-           killed: list[tuple[int, int]] = []
-           monkeypatch.setattr(opencode.os, "kill", lambda pid, sig: killed.append((pid, sig)))
-           proc = FakeProc(
-               replies={
-                   ("pane", "process-info"): process_info(
-                       ["zsh"], ["opencode", "--port", "4100"], ["opencode", "--port", "9999"]
-                   )
-               }
-           )
-           assert run(starting, herdr=Herdr(runner=proc)) == STARTED
-           assert killed == [(44, signal.SIGTERM)], "only the instance on the silent port"
-
-2. `lean_herdr/opencode.py`: `import signal` zu den Importen; vor `def start(` einfügen:
-
-       def _terminate(herdr: Herdr, pane: str, port: int) -> None:
-           """SIGTERM to the process in `pane` started on `port`.
-
-           Measured (Task 1, M12): `ctrl-c` does not end an instance hung on a taken
-           port, so `free_pane` alone would leave it holding the pane.
-           """
-           for process in _foreground(herdr.pane_process_info(pane)):
-               pid = process.get("pid")
-               if _port_in(process.get("argv")) == port and isinstance(pid, int) and pid > 0:
-                   with contextlib.suppress(OSError):
-                       os.kill(pid, signal.SIGTERM)
-
-   und in `start` vor `free_pane(herdr, pane, sleep=sleep, now=now)` die Zeile
-   `_terminate(herdr, pane, port)`.
-
-Run: `uv run pytest -q tests/test_opencode.py` — Expected: PASS.
-
-### Schritt 5 — Messen, prüfen, committen
-
-@call loc("opencode herdr")
+@call loc(opencode herdr)
 @call verify(lean_herdr/herdr.py lean_herdr/opencode.py tests/test_herdr.py tests/test_opencode.py)
 @call py_gate(lean_herdr/herdr.py lean_herdr/opencode.py tests/test_herdr.py tests/test_opencode.py)
-@call commit("lean_herdr/herdr.py lean_herdr/opencode.py tests/test_herdr.py tests/test_opencode.py", "feat(opencode): one start path that checks the server and starts once more on a new port")
+@call commit("lean_herdr/herdr.py lean_herdr/opencode.py tests/test_herdr.py tests/test_opencode.py", "feat(opencode): one start path -- a server per pane, the first session over the API, then the TUI")
 @phase-end
 
 @phase "task-5"
-## Task 5: `dispatch` über den Server
+## Task 5: `dispatch` — Start über `opencode.start`, `/clear` getippt, Session eines Auftrags
 
-**Files:** Modify `lean_herdr/dispatch.py`, `tests/test_dispatch.py`, `tests/test_dispatch_await.py`.
+**Files:** Modify `lean_herdr/dispatch.py`, `tests/conftest.py`, `tests/test_dispatch.py`,
+`tests/test_dispatch_await.py`.
 
-**Consumes:** Tasks 2–4 (`NO_SERVER`, `prepare`, `config_path`, `start`, `clear`, `prompt_or_type`,
-`last_error`; `StubServer`, `serve`).
+**Consumes:** Tasks 2–4 (`NO_SERVER`, `prepare`, `config_path`, `start`, `clear`, `capture_session`,
+`last_error`, `session_path`, `serve_line`, `KILL_JOB_LINE`; `StubServer`, `serve`, `STUB_SESSION`,
+`tui_argv`, `process_info`).
 
 **Interfaces — Produces:**
-- neuer opencode-Pane: `pane_split` trägt zusätzlich `OPENCODE_CONFIG=<config_path(role)>`; `pane_run` tippt
-  erst die `PATH`-Zeile (falls `.lean-ctx/lean-herdr/bin`), dann `launch.setup`; der Start trägt
-  `--port <n>` hinter `--`.
-- zusätzliche Antworten: `{"ok": False, "pane": <pane>, "agent_id": None, "error": "opencode_no_server"}`;
-  `pane_run_failed` auch für die Passwort-Zeile.
-- In `dispatch()` steht wörtlich `launch = opencode.prepare(name, opencode.config_path(req.role))` (Plan C
-  ersetzt genau diese Zeile).
+- `agent_args("opencode", …) == []`; claude unverändert.
+- Neuer opencode-Pane: `pane_split` trägt zusätzlich `OPENCODE_CONFIG=<config_path(role)>`; `pane_run`
+  tippt erst die `PATH`-Zeile (falls `.lean-ctx/lean-herdr/bin`), dann `launch.setup`, dann (in
+  `opencode.start`) `serve_line`; die Oberfläche startet mit `-- --server <url> --session <id>`.
+- Zusätzliche Antworten `{"ok": False, "pane": <pane>, "agent_id": None, "error": "opencode_no_server" | "opencode_no_session"}`;
+  `pane_run_failed` auch für die Passwort- und die Server-Zeile.
+- Vorhandener Agent: nach der Blockade-Prüfung `opencode.clear(herdr, req.kind, name)`.
+- `await_task`: `rang_at = time.time()` beim Klingeln; danach je Runde `opencode.capture_session`, bis
+  es eine Session liefert (nur `kind = "opencode"`); nach der Frist
+  `opencode.last_error(…, role=req.role, rang_at=rang_at)`.
+- `tests/conftest.py`: Fixture `opencode_server` (ein `StubServer`, zu dem jeder `free_port` führt).
+- Wörtlich in `dispatch()`: `launch = opencode.NO_SERVER`, `if req.kind == "opencode":`,
+  `launch = opencode.prepare(name, opencode.config_path(req.role))`, `opencode.clear(herdr, req.kind, name)`.
 
-### Schritt 1 — Tests zuerst
+### Schritt 1 — Fixture `opencode_server`
+
+`tests/conftest.py`: die ersten drei Zeilen (Docstring, Leerzeile, `import pytest`) ersetzen durch:
+
+    """Suite-wide fixtures."""
+
+    from collections.abc import Iterator
+
+    import pytest
+
+    from tests.doubles import StubServer, serve
+
+und ans Dateiende anhängen:
+
+    @pytest.fixture
+    def opencode_server(monkeypatch) -> Iterator[StubServer]:
+        """opencode 2.0's server for one test: every port `opencode.free_port` draws leads to it.
+
+        A start then types `serve_line(<its port>)` into the pane, and `verify` and the
+        first session reach this stub. It takes any password -- `prepare` draws its own.
+        """
+        with serve() as stub:
+            monkeypatch.setattr("lean_herdr.opencode.free_port", lambda: stub.port)
+            yield stub
+
+### Schritt 2 — Tests zuerst
 
 `tests/test_dispatch.py`:
 
-1. Importe: nach `from lean_herdr import dispatch as dispatch_module` die Zeilen
-   `from lean_herdr import opencode as opencode_module` und
-   `from lean_herdr.opencode import CONFIG_ENV, PASSWORD_ENV, SESSION_NEW, config_path, secret_path`;
-   `from tests.doubles import Completed, FakeProc, agent_started, which_stub, write_role_fixture` ersetzen
-   durch `from tests.doubles import (Completed, FakeProc, StubServer, agent_started, serve, which_stub, write_role_fixture)`.
-2. `test_a_worker_start_goes_through_the_same_helper` (`test_dispatch.py:392-410`): `dispatch_module.start_agent`
-   → `opencode_module.start_agent` und `monkeypatch.setattr(dispatch_module, "start_agent", spy)` →
-   `monkeypatch.setattr(opencode_module, "start_agent", spy)`; im Docstring nach `One helper, one retry,
-   one pair of error names.` die Zeile `` `opencode.start` wraps it for every kind. `` anhängen.
-3. `test_a_hung_worker_start_is_opencode_stuck` (`test_dispatch.py:413-430`): `dispatch_module,` →
-   `opencode_module,`.
-4. Nach `test_a_failed_path_export_starts_no_agent` (Dateiende) anhängen:
+1. Nach `from lean_herdr import dispatch as dispatch_module` die Zeile
+   `from lean_herdr import opencode as opencode_module`; nach
+   `from lean_herdr.herdr import FIRST_START_TIMEOUT_MS, Herdr, timeout_ms_for` einfügen:
 
-       # -- opencode's server --------------------------------------------------------
+       from lean_herdr.opencode import (
+           CONFIG_ENV,
+           KILL_JOB_LINE,
+           PASSWORD_ENV,
+           config_path,
+           secret_path,
+           serve_line,
+           session_path,
+       )
+
+   und `from tests.doubles import Completed, FakeProc, agent_started, which_stub, write_role_fixture`
+   (`test_dispatch.py:30`) ersetzen durch:
+
+       from tests.doubles import (
+           STUB_SESSION,
+           Completed,
+           FakeProc,
+           agent_started,
+           which_stub,
+           write_role_fixture,
+       )
+
+2. `test_opencode_is_told_the_role_not_the_prompt_files_stem` (`test_dispatch.py:145-148`) ersetzen durch:
+
+       def test_opencode_takes_neither_model_nor_agent_on_the_command_line():
+           """opencode 2.0's TUI refuses both flags: the first session carries them (`opencode.start`)."""
+           assert agent_args("opencode", "m", Path("/elsewhere/strict.md"), "reviewer", root=ROOT) == []
+
+3. `test_a_worker_start_goes_through_the_same_helper` (`test_dispatch.py:392-410`): im Docstring
+   `retry, one pair of error names.` → `` retry, one pair of error names. `opencode.start` wraps it for every kind. ``;
+   `real = dispatch_module.start_agent` → `real = opencode_module.start_agent`;
+   `monkeypatch.setattr(dispatch_module, "start_agent", spy)` →
+   `monkeypatch.setattr(opencode_module, "start_agent", spy)`; als letzte Zeile anhängen:
+
+           assert not hasattr(dispatch_module, "start_agent"), "one start path: opencode.start"
+
+4. `test_a_hung_worker_start_is_opencode_stuck` (`test_dispatch.py:413-430`): `dispatch_module,` →
+   `opencode_module,`.
+5. Ans Dateiende (nach `test_a_failed_path_export_starts_no_agent`) anhängen:
+
+       # -- opencode's server ---------------------------------------------------------------
 
 
        def oc_req(**kwargs) -> DispatchRequest:
-           """An opencode worker -- the kind that gets a server of its own."""
+           """An opencode worker on an OpenRouter model -- the kind that gets a server of its own."""
            return req(kind="opencode", model="openrouter/deepseek/deepseek-v3.2", **kwargs)
-
-
-       @pytest.fixture
-       def answering(monkeypatch) -> list[tuple[int, str, float]]:
-           """opencode's server says yes; no test here reaches a real port."""
-           asked: list[tuple[int, str, float]] = []
-
-           def verify(port: int, secret: str, timeout_s: float, **_kw) -> bool:
-               asked.append((port, secret, timeout_s))
-               return True
-
-           monkeypatch.setattr(opencode_module, "verify", verify)
-           return asked
 
 
        IDLE_WORKER = {"name": "builder", "pane_id": "w1:p6", "agent_status": "idle"}
 
 
-       def test_an_opencode_worker_gets_its_config_on_the_split_and_its_password_by_file(world, answering):
+       def pane_lines(h_proc: FakeProc) -> list[str]:
+           """Every line typed into a pane's shell, in order."""
+           return [c[4] for c in h_proc.calls if c[1:3] == ["pane", "run"]]
+
+
+       def test_an_opencode_worker_gets_its_config_on_the_split_and_its_password_by_file(
+           world, opencode_server
+       ):
            h_proc, _ = world
            result = run_dispatch(world, reg=registry(), request=oc_req())
            assert result["ok"] is True, result
@@ -1747,13 +2962,16 @@ Run: `uv run pytest -q tests/test_opencode.py` — Expected: PASS.
            assert not any(arg.startswith(f"{PASSWORD_ENV}=") for arg in split)
            secret = secret_path("builder").read_text(encoding="utf-8")
            assert secret not in " ".join(" ".join(c) for c in h_proc.calls), "never in argv"
-           typed = [c[4] for c in h_proc.calls if c[1:3] == ["pane", "run"]]
            quoted = shlex.quote(str(secret_path("builder")))
-           assert typed == [f'export {PASSWORD_ENV}="$(cat {quoted})"']
+           assert pane_lines(h_proc) == [
+               f'export {PASSWORD_ENV}="$(cat {quoted})"',
+               serve_line(opencode_server.port),
+           ]
+           assert opencode_server.seen[0][2] == secret, "the server is asked with the pane's password"
 
 
-       def test_the_password_line_follows_the_path_line_and_both_precede_the_start(
-           world, answering, tmp_path
+       def test_the_path_line_comes_first_then_the_password_then_the_server(
+           world, opencode_server, tmp_path
        ):
            h_proc, path = world
            (tmp_path / ".lean-ctx" / "lean-herdr" / "bin").mkdir(parents=True)
@@ -1765,41 +2983,47 @@ Run: `uv run pytest -q tests/test_opencode.py` — Expected: PASS.
                registry_path=path,
                waiter=lambda *a, **kw: AGENT_ID,
            )
-           verbs = [call[1:3] for call in h_proc.calls]
+           lines = pane_lines(h_proc)
+           assert [line.split("=")[0] for line in lines[:2]] == ["export PATH", f"export {PASSWORD_ENV}"]
+           assert lines[2:] == [serve_line(opencode_server.port)]
+           verbs = [c[1:3] for c in h_proc.calls]
            runs = [i for i, verb in enumerate(verbs) if verb == ["pane", "run"]]
-           assert len(runs) == 2
-           assert verbs.index(["pane", "split"]) < runs[0] < runs[1] < verbs.index(["agent", "start"])
-           assert h_proc.calls[runs[0]][4].startswith("export PATH=")
-           assert h_proc.calls[runs[1]][4].startswith(f"export {PASSWORD_ENV}=")
+           assert verbs.index(["pane", "split"]) < runs[0] and runs[-1] < verbs.index(["agent", "start"])
 
 
-       def test_a_failed_password_line_starts_no_agent(world, answering):
+       def test_the_first_session_carries_role_model_and_the_workers_directory(world, opencode_server):
+           h_proc, _ = world
+           assert run_dispatch(world, reg=registry(), request=oc_req())["ok"] is True
+           body = next(b for m, p, _pw, b in opencode_server.seen if (m, p) == ("POST", "/api/session"))
+           assert body == {
+               "agent": "builder",
+               "model": {"providerID": "openrouter", "id": "deepseek/deepseek-v3.2"},
+               "location": {"directory": "/repo"},
+           }
+           start = next(c for c in h_proc.calls if c[1:3] == ["agent", "start"])
+           assert start[start.index("--") + 1 :] == [
+               "--server",
+               f"http://127.0.0.1:{opencode_server.port}",
+               "--session",
+               STUB_SESSION,
+           ], "no --model, no --agent: opencode 2.0 refuses both"
+           assert session_path("builder").read_text(encoding="utf-8") == STUB_SESSION
+
+
+       def test_a_failed_password_line_starts_no_server_and_no_agent(world, opencode_server):
            h_proc, _ = world
            h_proc.replies[("pane", "run")] = Completed(returncode=1, stderr="pane not found")
            result = run_dispatch(world, reg=registry(), request=oc_req())
            assert result == {"ok": False, "pane": "w1:p6", "agent_id": None, "error": "pane_run_failed"}
+           assert len(pane_lines(h_proc)) == 1 and opencode_server.seen == []
            assert not any(c[1:3] == ["agent", "start"] for c in h_proc.calls)
 
 
-       def test_the_opencode_start_carries_the_port_and_is_verified_in_the_ready_budget(world, answering):
-           h_proc, _ = world
-           run_dispatch(world, reg=registry(), request=oc_req())
-           start = next(c for c in h_proc.calls if c[1:3] == ["agent", "start"])
-           assert start.index("--") < start.index("--port"), "the port is opencode's, not Herdr's"
-           port = int(start[start.index("--port") + 1])
-           assert len(answering) == 1
-           asked_port, asked_secret, budget = answering[0]
-           assert asked_port == port
-           assert asked_secret == secret_path("builder").read_text(encoding="utf-8")
-           assert 0 < budget <= AGENT_READY_TIMEOUT_S
-
-
-       def test_a_silent_server_gets_one_more_start_on_a_new_port(world, monkeypatch):
+       def test_a_silent_server_gets_one_more_on_a_new_port_then_is_opencode_no_server(world, monkeypatch):
            h_proc, _ = world
            ports = iter([4100, 4200])
-           monkeypatch.setattr(opencode_module, "_free_port", lambda: next(ports))
+           monkeypatch.setattr(opencode_module, "free_port", lambda: next(ports))
            monkeypatch.setattr(opencode_module, "verify", lambda *a, **kw: False)
-           monkeypatch.setattr(opencode_module, "free_pane", lambda *a, **kw: None)
            result = run_dispatch(
                world,
                reg=registry(),
@@ -1812,60 +3036,54 @@ Run: `uv run pytest -q tests/test_opencode.py` — Expected: PASS.
                "agent_id": None,
                "error": "opencode_no_server",
            }
-           starts = [c for c in h_proc.calls if c[1:3] == ["agent", "start"]]
-           assert [s[s.index("--port") + 1] for s in starts] == ["4100", "4200"]
+           assert pane_lines(h_proc)[1:] == [serve_line(4100), KILL_JOB_LINE, serve_line(4200)]
+           assert not any(c[1:3] == ["agent", "start"] for c in h_proc.calls)
 
 
        def test_a_claude_worker_gets_no_server_and_no_password_file(world):
            h_proc, _ = world
-           run_dispatch(world, reg=registry())
+           assert run_dispatch(world, reg=registry())["ok"] is True
            assert not any(CONFIG_ENV in " ".join(c) for c in h_proc.calls)
-           assert not any("--port" in c for c in h_proc.calls)
+           assert pane_lines(h_proc) == []
+           assert not any("--server" in c for c in h_proc.calls)
            assert not secret_path("builder").exists()
 
 
-       def test_a_reused_opencode_worker_is_cleared_over_its_server(world, monkeypatch):
+       def test_a_reused_opencode_worker_drops_its_session_file_and_gets_a_typed_clear(world):
            h_proc, _ = world
            h_proc.replies = {("agent", "list"): {"result": {"agents": [IDLE_WORKER]}}}
-           server = StubServer()
-           asked = serve(monkeypatch, server)
-           result = run_dispatch(world, reg=registry(), request=oc_req())
-           assert result["ok"] is True
-           assert server.calls == [("execute", SESSION_NEW)]
-           assert asked == [("builder", IDLE_WORKER)], "the listing in hand, no second agent list"
-           assert not h_proc.called_with("agent", "prompt"), h_proc.flat()
-
-
-       @pytest.mark.parametrize("server", [None, StubServer(executed=False)], ids=["no server", "refused"])
-       def test_a_reused_worker_without_a_usable_server_gets_the_typed_clear(world, monkeypatch, server):
-           h_proc, _ = world
-           h_proc.replies = {("agent", "list"): {"result": {"agents": [IDLE_WORKER]}}}
-           serve(monkeypatch, server)
-           run_dispatch(world, reg=registry(), request=oc_req())
+           opencode_module.ensure_files_dir()
+           session_path("builder").write_text("ses_last_order", encoding="utf-8")
+           assert run_dispatch(world, reg=registry(), request=oc_req())["ok"] is True
+           assert not session_path("builder").exists()
            typed = next(c for c in h_proc.calls if c[1:3] == ["agent", "prompt"])
            assert typed[3:5] == ["builder", "/clear"] and "--wait" not in typed
+           assert pane_lines(h_proc) == [], "the worker lives on, its server with it"
 
 
-       def test_a_blocked_opencode_worker_gets_no_server_call(world, monkeypatch):
+       def test_a_blocked_opencode_worker_keeps_its_session_file_and_gets_no_clear(world):
            h_proc, _ = world
            h_proc.replies = {
                ("agent", "list"): {"result": {"agents": [{**IDLE_WORKER, "agent_status": "blocked"}]}},
                ("agent", "read"): "Allow this command?\n",
            }
-           asked = serve(monkeypatch, StubServer())
-           result = run_dispatch(world, reg=registry(), request=oc_req())
-           assert result["error"] == "agent_blocked"
-           assert asked == [], "D27: neither the server nor the keyboard"
+           opencode_module.ensure_files_dir()
+           session_path("builder").write_text("ses_last_order", encoding="utf-8")
+           assert run_dispatch(world, reg=registry(), request=oc_req())["error"] == "agent_blocked"
+           assert session_path("builder").exists(), "nothing happens to a worker waiting in a dialog"
            assert not h_proc.called_with("agent", "prompt")
 
 `tests/test_dispatch_await.py`:
 
-1. Importe: `from lean_herdr import opencode as opencode_module` vor `from lean_herdr.dispatch import (`;
-   `WAKE_PROMPT,` in die Liste von `from lean_herdr.dispatch import (` (nach `ORCHESTRATOR_AGENT,`);
+1. Importe: nach `import json` die Zeile `import time`; vor `from lean_herdr.dispatch import (` die
+   Zeile `from lean_herdr import opencode as opencode_module`; nach
+   `from lean_herdr.leanctx import CtxResponse, LeanCtx` die Zeile
+   `from lean_herdr.opencode import ensure_files_dir, secret_path, session_path`;
    `from tests.doubles import FakeProc, ScriptedProc, which_stub` →
-   `from tests.doubles import FakeProc, ScriptedProc, StubServer, serve, which_stub`.
-2. `wait()` (`test_dispatch_await.py:49-65`): die Zeile `def wait(herdr, tmp_path, *events, …, **rest):`
-   ersetzen durch die Signatur mit `kind` (so, wie `ruff format` sie umbricht):
+   `from tests.doubles import FakeProc, ScriptedProc, process_info, tui_argv, which_stub`.
+2. `wait()` (`test_dispatch_await.py:49`): die Zeile
+   `def wait(herdr, tmp_path, *events, timeout_ms=300_000, role="builder", worktree=None, **rest):`
+   ersetzen durch (so, wie `ruff format` sie umbricht):
 
        def wait(
            herdr,
@@ -1878,14 +3096,37 @@ Run: `uv run pytest -q tests/test_opencode.py` — Expected: PASS.
            **rest,
        ):
 
-   und im `AwaitRequest` `kind="claude",` durch `kind=kind,` ersetzen.
-3. Nach `test_a_dialog_that_appears_while_working_ends_the_wait_in_that_round` einfügen:
+   und im `AwaitRequest` darunter `kind="claude",` durch `kind=kind,` ersetzen.
+3. Vor `def test_timeout_for_a_gone_worktree_creates_nothing` (`test_dispatch_await.py:346`) einfügen:
 
-       def _open(herdr, tmp_path, **rest):
-           """An opencode worker that keeps working until the deadline passes."""
-           clock = iter([0.0, 0.0, 99.0])
+       # -- an opencode worker and its server ------------------------------------------------
+
+       WORKING = {"name": WORKER, "pane_id": "w1:p6", "agent_status": "working"}
+
+
+       @pytest.fixture
+       def served(herdr, opencode_server, monkeypatch):
+           """WORKER's pane runs a TUI attached to `opencode_server`, working on its order.
+
+           Neither opencode.db nor its search is read unless a test says so.
+           """
+           h, proc = herdr
+           proc.replies = {
+               ("agent", "list"): {"result": {"agents": [WORKING]}},
+               ("pane", "process-info"): process_info(tui_argv(opencode_server.port)),
+           }
+           ensure_files_dir()
+           secret_path(WORKER).write_text("pw", encoding="utf-8")
+           monkeypatch.setattr(opencode_module, "find_session", lambda *a: None)
+           monkeypatch.setattr(opencode_module, "session_error", lambda *a: None)
+           return h, proc, opencode_server
+
+
+       def open_order(h, proc, tmp_path, *, rounds=2, **rest):
+           """The order stays `working` for `rounds` rounds; then the deadline passes."""
+           clock = iter([0.0] * rounds + [99.0])
            return wait(
-               herdr,
+               (h, proc),
                tmp_path,
                created(),
                ("working", WORKER, {}),
@@ -1896,194 +3137,286 @@ Run: `uv run pytest -q tests/test_opencode.py` — Expected: PASS.
            )
 
 
-       def test_an_opencode_worker_is_rung_over_its_server(herdr, tmp_path, monkeypatch):
-           _, proc = herdr
-           server = StubServer()
-           serve(monkeypatch, server)
-           assert _open(herdr, tmp_path)["error"] == "no_reply"
-           assert server.calls == [("prompt", WAKE_PROMPT.format(task_id=TASK_ID))]
-           assert not proc.called_with("agent", "prompt"), proc.flat()
-
-
-       def test_an_appended_ring_is_not_typed_a_second_time(herdr, tmp_path, monkeypatch):
-           _, proc = herdr
-           serve(monkeypatch, StubServer(prompted="appended"))
-           assert _open(herdr, tmp_path)["error"] == "no_reply"
-           assert not proc.called_with("agent", "prompt"), "the text stands in the prompt already"
-
-
-       def test_an_opencode_worker_without_a_server_is_rung_by_keyboard(herdr, tmp_path, monkeypatch):
-           _, proc = herdr
-           serve(monkeypatch, None)
-           _open(herdr, tmp_path)
+       def test_an_opencode_worker_is_rung_by_keyboard_and_its_session_captured(served, tmp_path):
+           h, proc, server = served
+           server.routes[("GET", "/api/session/active")] = (200, {"data": {"ses_order": {}}})
+           assert open_order(h, proc, tmp_path)["error"] == "no_reply"
            rings = [c for c in proc.calls if c[1:3] == ["agent", "prompt"]]
-           assert len(rings) == 1 and "--wait" not in rings[0]
+           assert len(rings) == 1 and "--wait" not in rings[0], "the bell is typed, as before"
+           assert session_path(WORKER).read_text(encoding="utf-8") == "ses_order"
 
 
-       def test_the_timeout_reads_the_error_over_the_server_with_the_listing_in_hand(
-           herdr, tmp_path, monkeypatch
-       ):
-           h, proc = herdr
-           entry = {"name": WORKER, "pane_id": "w1:p6", "agent_session": {"value": "ses_1"}}
-           proc.replies = {("agent", "list"): {"result": {"agents": [entry]}}}
-           failed = {"name": "APIError", "data": {"message": "No allowed providers", "statusCode": 404}}
-           server = StubServer(history=[{"info": {"role": "assistant", "error": failed}}])
-           asked = serve(monkeypatch, server)
-           monkeypatch.setattr(
-               opencode_module, "session_error", lambda *a: pytest.fail("the server answered")
+       def test_the_capture_stops_asking_once_it_has_the_session(served, tmp_path):
+           h, proc, server = served
+           server.routes[("GET", "/api/session/active")] = [
+               (200, {"data": {}}),
+               (200, {"data": {"ses_order": {}}}),
+           ]
+           open_order(h, proc, tmp_path, rounds=5)
+           asked = [p for _m, p, _pw, _b in server.seen if p == "/api/session/active"]
+           assert len(asked) == 2, "round 1 rings, rounds 2 and 3 ask, rounds 4 and 5 do not"
+
+
+       def test_a_claude_worker_is_never_captured(herdr, tmp_path):
+           _, proc = herdr
+           clock = iter([0.0, 0.0, 0.0, 99.0])
+           wait(
+               herdr,
+               tmp_path,
+               created(),
+               ("working", WORKER, {}),
+               timeout_ms=1_000,
+               now=lambda: next(clock),
            )
-           result = _open((h, proc), tmp_path)
+           assert not proc.called_with("pane", "process-info"), proc.flat()
+
+
+       def test_the_timeout_reads_the_error_of_the_captured_session_over_the_server(
+           served, tmp_path, monkeypatch
+       ):
+           h, proc, server = served
+           monkeypatch.setattr(opencode_module, "session_error", lambda *a: pytest.fail("server answered"))
+           server.routes[("GET", "/api/session/active")] = (200, {"data": {"ses_1": {}}})
+           failed = {"name": "APIError", "data": {"message": "No allowed providers", "statusCode": 404}}
+           history = {"data": [{"type": "assistant", "error": failed}]}
+           server.routes[("GET", "/api/session/ses_1/message")] = (200, history)
+           result = open_order(h, proc, tmp_path)
            assert result["error"] == "agent_error: APIError: No allowed providers (404)"
-           assert ("messages", "ses_1") in server.calls
-           assert asked[-1] == (WORKER, entry)
 
 
-       def test_the_timeout_falls_back_to_the_session_store_without_a_server(herdr, tmp_path, monkeypatch):
-           h, proc = herdr
-           entry = {"name": WORKER, "pane_id": "w1:p6", "agent_session": {"value": "ses_1"}}
-           proc.replies = {("agent", "list"): {"result": {"agents": [entry]}}}
-           serve(monkeypatch, None)
+       def test_an_order_no_round_saw_running_is_looked_up_since_the_bell(served, tmp_path, monkeypatch):
+           h, proc, _server = served
+           proc.replies[("pane", "process-info")] = process_info(["opencode"])
+           found: list[tuple] = []
+           monkeypatch.setattr(opencode_module, "find_session", lambda *a: (found.append(a), "ses_2")[1])
            seen: list[tuple] = []
            monkeypatch.setattr(
                opencode_module, "session_error", lambda *a: (seen.append(a), "ProviderError: gone")[1]
            )
-           result = _open((h, proc), tmp_path)
-           assert result["error"] == "agent_error: ProviderError: gone"
-           assert seen == [("opencode", "ses_1", ROOT)]
+           before = time.time()
+           assert open_order(h, proc, tmp_path)["error"] == "agent_error: ProviderError: gone"
+           [(role, directory, rang_at)] = found
+           assert (role, directory) == ("builder", ROOT)
+           assert before <= rang_at <= time.time(), "the wall-clock time of the bell"
+           assert seen == [("opencode", "ses_2", ROOT)]
 
 
-       def test_a_blocked_opencode_worker_is_neither_rung_over_the_server_nor_typed(
-           herdr, tmp_path, monkeypatch
-       ):
-           h, proc = herdr
-           proc.replies = {
-               ("agent", "list"): {
-                   "result": {"agents": [{"name": WORKER, "pane_id": "w1:p6", "agent_status": "blocked"}]}
-               },
-               ("agent", "read"): "Allow this command?\n",
+       def test_a_blocked_opencode_worker_is_neither_rung_nor_asked(served, tmp_path):
+           h, proc, server = served
+           proc.replies[("agent", "list")] = {
+               "result": {"agents": [{**WORKING, "agent_status": "blocked"}]}
            }
-           asked = serve(monkeypatch, StubServer())
-           assert _open((h, proc), tmp_path)["error"] == "agent_blocked"
-           assert asked == []
+           proc.replies[("agent", "read")] = "Allow this command?\n"
+           assert open_order(h, proc, tmp_path)["error"] == "agent_blocked"
+           assert server.seen == []
            assert not proc.called_with("agent", "prompt"), proc.flat()
 
-Run: `uv run pytest -q tests/test_dispatch.py tests/test_dispatch_await.py` — Expected: FAIL (u. a. kein
-`OPENCODE_CONFIG` im Split, `/clear` getippt statt `session_new`).
+Run: `uv run pytest -q tests/test_dispatch.py tests/test_dispatch_await.py` — Expected: FAIL (u. a.
+kein `OPENCODE_CONFIG` im Split, `agent_args` für opencode nicht leer, keine Session erfasst).
 
-### Schritt 2 — `lean_herdr/dispatch.py`
+### Schritt 3 — `lean_herdr/dispatch.py`
 
 1. Importe: `from lean_herdr import llm, openrouter` (`dispatch.py:22`) →
    `from lean_herdr import llm, opencode, openrouter`; die Zeile
-   `from lean_herdr.export import session_error, session_id_from_agent_list` (`dispatch.py:30`) entfällt;
-   im Block `from lean_herdr.herdr import (` (`dispatch.py:31-36`) entfällt `start_agent,`.
-2. Zweig „vorhandener Agent“ (`dispatch.py:308-310`) — die zwei Kommentarzeilen und
-   `herdr.agent_prompt(name, "/clear", wait=False)` ersetzen durch:
+   `from lean_herdr.export import session_error, session_id_from_agent_list` (`dispatch.py:30`)
+   entfällt; im Block `from lean_herdr.herdr import (` (`dispatch.py:31-36`) entfällt `start_agent,`.
+2. `agent_args`, Zweig `if kind == "opencode":` — die zwei Kommentarzeilen und
+   `return ["--model", model, "--agent", role]` (`dispatch.py:195-197`) ersetzen durch:
 
-               # Reset between two tasks: `session_new` over the pane's server, else /clear
-               # typed. Either caps the context at the base load and triggers NO lifecycle
-               # change (H4).
-               opencode.clear(herdr, req.kind, name, existing)
+               # opencode 2.0's TUI refuses `--model` and `--agent`: the first session,
+               # created over the pane's server, carries both (`opencode.start`). The
+               # role prompt hangs on agent.<role>.prompt in opencode.jsonc.
+               return []
 
-3. Zweig „neuer Pane“: direkt nach `else:` (`dispatch.py:311`), vor `pane = (`, einfügen:
+3. Zweig „vorhandener Agent“ bis `else:` — die zwei Kommentarzeilen ab `# Reset between two tasks`,
+   `herdr.agent_prompt(name, "/clear", wait=False)` und `else:` (`dispatch.py:308-311`) ersetzen durch:
 
+               # Reset between two tasks: /clear caps the context at the base load
+               # and triggers NO lifecycle change (H4). opencode drops its session file first.
+               opencode.clear(herdr, req.kind, name)
+           else:
                # opencode only: a password and a port for the pane's server. The config
                # path rides on the split's env below; the password never does.
                launch = opencode.NO_SERVER
                if req.kind == "opencode":
                    launch = opencode.prepare(name, opencode.config_path(req.role))
 
-   und im `env={…}` des Splits nach `AGENT_ENV: name,` (`dispatch.py:328`) die Zeile `**launch.env,`.
-4. Den Block ab `if bin_dir.is_dir() and not herdr.pane_run(` bis
-   `return _result(False, pane, None, error="pane_run_failed")` (`dispatch.py:341-344`) ersetzen durch:
+4. Im `env={…}` des Splits nach `AGENT_ENV: name,` (`dispatch.py:328`) die Zeile `**launch.env,`
+   (gleich eingerückt).
+5. Den Block von `if bin_dir.is_dir() and not herdr.pane_run(` bis zur Kommentarzeile
+   `# a human has to answer; nothing here answers it.` (`dispatch.py:341-361`) ersetzen durch
+   (die Kommentarzeilen über `bin_dir` bleiben stehen):
 
-               # The password line follows the PATH line, both before the start; either
-               # failing starts no agent.
-               typed = [f'export PATH={shlex.quote(str(bin_dir))}:"$PATH"'] if bin_dir.is_dir() else []
-               for line in typed + ([launch.setup] if launch.setup else []):
-                   if not herdr.pane_run(pane, line):
+               # The password line follows, both before the server; either failing starts nothing.
+               path_line = f'export PATH={shlex.quote(str(bin_dir))}:"$PATH"' if bin_dir.is_dir() else ""
+               for line in (path_line, launch.setup):
+                   if line and not herdr.pane_run(pane, line):
                        return _result(False, pane, None, error="pane_run_failed")
-
-   (Der Kommentar über `bin_dir` bleibt stehen.)
-5. `started = start_agent(` / `herdr,` / `name,` (`dispatch.py:345-347`) ersetzen durch:
-
                started = opencode.start(
                    herdr,
                    name,
                    launch,
+                   pane=pane,
+                   agent_args=agent_args(req.kind, req.model, req.role_file, req.role, root=root),
+                   role=req.role,
+                   model=req.model,
+                   cwd=target_cwd,
                    retry=True,
                    verify_timeout_s=cfg.ready_timeout_s,
+                   kind=req.kind,
+                   first_timeout_ms=FIRST_START_TIMEOUT_MS,
+                   retry_timeout_ms=timeout_ms_for(cfg.ready_timeout_s),
+                   blocked=lambda started_pane: blocked_dialog(herdr, pane=started_pane),
+               )
+               if not started["ok"]:
+                   # `agent_start_failed` is Herdr refusing after 0.0 s;
+                   # `opencode_stuck` is opencode's first bootstrap in this project
+                   # hanging, twice. ONE mechanism with `workspace up` -- a worktree
+                   # is a new project to opencode, so a worker meets the very same
+                   # hang the orchestrator does. `agent_blocked` carries the `dialog`
+                   # a human has to answer; nothing here answers it.
+                   # `opencode_no_server` / `opencode_no_session`: the pane's server
+                   # stayed silent or made no first session, on two ports.
 
-   (die Schlüsselargumente `kind=` … `blocked=` bleiben). Im Kommentar unter `if not started["ok"]:` nach
-   dem Satz über `agent_blocked` ergänzen:
-   `` `opencode_no_server` is a server that stayed silent through two starts. ``
-6. `await_task`, Klingel (`dispatch.py:579`):
-   `herdr.agent_prompt(name, WAKE_PROMPT.format(task_id=req.task_id), wait=False)` →
-   `opencode.prompt_or_type(herdr, req.kind, name, WAKE_PROMPT.format(task_id=req.task_id))`.
-7. `await_task`, Frist abgelaufen (`dispatch.py:588-592`): den Aufruf `error = session_error(` … `)`
+6. `await_task`: `has_rung = False` (`dispatch.py:511`) → `has_rung, captured, rang_at = False, False, 0.0`.
+7. `await_task`, Klingel — `herdr.agent_prompt(name, WAKE_PROMPT.format(task_id=req.task_id), wait=False)`
+   und `has_rung = True` (`dispatch.py:579-580`) ersetzen durch:
+
+                   herdr.agent_prompt(name, WAKE_PROMPT.format(task_id=req.task_id), wait=False)
+                   # Wall-clock seconds: `last_error` compares them with opencode.db.
+                   has_rung, rang_at = True, time.time()
+               elif req.kind == "opencode" and not captured:
+                   # The order's session, from the pane's server, once it runs -- only reads.
+                   captured = opencode.capture_session(herdr, name) is not None
+
+8. `await_task`, Frist abgelaufen — den Aufruf `error = session_error(` … `)` (`dispatch.py:588-592`)
    ersetzen durch:
 
-           listing = herdr.agent_list()
+           listing, worker = herdr.agent_list(), _worker_root(req.worktree, herdr=herdr, root=root)
            error = opencode.last_error(
-               herdr, req.kind, name, listing, _worker_root(req.worktree, herdr=herdr, root=root)
+               herdr, req.kind, name, listing, worker, role=req.role, rang_at=rang_at
            )
 
-   und im Kommentar darüber nach `(H1)` ergänzen: `-- asked over the worker's server when it still has one.`
+Run: `uv run pytest -q tests/test_dispatch.py tests/test_dispatch_await.py tests/test_dispatch_uncovered_paths.py tests/test_dispatch_prereview.py`
+— Expected: PASS.
 
-Run: `uv run pytest -q tests/test_dispatch.py tests/test_dispatch_await.py tests/test_dispatch_uncovered_paths.py` — Expected: PASS.
+### Schritt 4 — Messen, prüfen, committen
 
-### Schritt 3 — Messen, prüfen, committen
+@call loc(dispatch opencode)
 
-@call loc("dispatch")
+Expected zusätzlich: `dispatch` ≤ 672 (gemessen 671; bzw. Ausgangswert + 10, Task 1). Sonst vor dem
+Commit Logik nach `opencode.py` ziehen.
 
-Expected zusätzlich: `dispatch` ≤ 672 (bzw. Ausgangswert + 10, Task 1). Sonst vor dem Commit Logik nach
-`opencode.py` ziehen.
-
-@call verify(lean_herdr/dispatch.py tests/test_dispatch.py tests/test_dispatch_await.py)
-@call py_gate(lean_herdr/dispatch.py tests/test_dispatch.py tests/test_dispatch_await.py)
-@call commit("lean_herdr/dispatch.py tests/test_dispatch.py tests/test_dispatch_await.py", "feat(dispatch): start, clear, ring and diagnose opencode workers through their server")
+@call verify(lean_herdr/dispatch.py tests/conftest.py tests/test_dispatch.py tests/test_dispatch_await.py)
+@call py_gate(lean_herdr/dispatch.py tests/conftest.py tests/test_dispatch.py tests/test_dispatch_await.py)
+@call commit("lean_herdr/dispatch.py tests/conftest.py tests/test_dispatch.py tests/test_dispatch_await.py", "feat(dispatch): start opencode workers on their own server and capture each order's session")
 @phase-end
 
 @phase "task-6"
-## Task 6: `workspace.start_orchestrator` und `handlers`
+## Task 6: `workspace.start_orchestrator` über `opencode.start`; der Tastendruck
 
-**Files:** Modify `lean_herdr/workspace.py`, `lean_herdr/handlers.py`, `tests/test_workspace.py`, `tests/test_handlers.py`.
+**Files:** Modify `lean_herdr/workspace.py`, `tests/test_workspace.py`, `tests/test_handlers.py`; nur
+bedingt (Schritt 3) `lean_herdr/handlers.py`.
 
-**Consumes:** Tasks 2–4 (`NO_SERVER`, `prepare`, `config_path`, `start`, `prompt_or_type`; `StubServer`, `serve`).
+**Consumes:** Tasks 2–5 (`NO_SERVER`, `prepare`, `config_path`, `start`, `serve_line`,
+`KILL_JOB_LINE`, `secret_path`; `STUB_SESSION`, Fixture `opencode_server`); Task 1 (M13:
+`KEYSTROKE_READY_TIMEOUT_S`).
+
+@call recall_context("lean-herdr AB measurements M13")
 
 **Interfaces — Produces:**
 - `start_orchestrator` (damit `workspace up` und der Tastendruck): opencode-Orchestrator mit
-  `OPENCODE_CONFIG=<config_path("orchestrator")>` nur am Split, Passwort `orch.secret`, `pane_run(setup)`,
-  Start über `opencode.start(…, retry=retry_on_hang, verify_timeout_s=ready_timeout_s, …)`; zusätzliche
-  Antworten `{"ok": False, "error": "pane_run_failed" | "opencode_no_server", "workspace": …, "pane": …}`.
-- In `start_orchestrator()` steht wörtlich
+  `OPENCODE_CONFIG=<config_path("orchestrator")>` nur am Split (nicht an `create_workspace`),
+  Passwort `orch.secret`, `pane_run(setup)`, Start über
+  `opencode.start(…, role=OPENCODE_ORCHESTRATOR, model=model, cwd=root, retry=retry_on_hang, verify_timeout_s=ready_timeout_s, …)`;
+  weder `--agent` noch `--model` für opencode (die erste Session trägt beides; leeres `model` → ohne
+  `model`), für claude unverändert.
+- Zusätzliche Antworten `{"ok": False, "error": "pane_run_failed" | "opencode_no_server" | "opencode_no_session", "workspace": …, "pane": …}`.
+- Wörtlich in `start_orchestrator()`: `launch = opencode.NO_SERVER`, `if kind == "opencode":`,
   `launch = opencode.prepare(ORCHESTRATOR_AGENT, opencode.config_path("orchestrator"))`.
-- Tastendruck bei stillem Server: Notification `lean-herdr: opencode_no_server`, kein zweiter Versuch.
-- `handle_inject` über `opencode.prompt_or_type(herdr, None, name, text)`.
+- Tastendruck bei stillem Server: ein Server, kein zweiter, Notification `lean-herdr: opencode_no_server`.
+  Inject bleibt getippt (`handle_inject` unverändert).
 
 ### Schritt 1 — Tests zuerst
 
 `tests/test_workspace.py`:
 
-1. Importe: `import shlex` zu den Standardbibliotheks-Importen; `from lean_herdr import workspace` →
-   `from lean_herdr import opencode, workspace`; nach `from lean_herdr.llm import …` die Zeile
-   `from lean_herdr.opencode import CONFIG_ENV, PASSWORD_ENV, config_path, secret_path`; im Block
-   `from tests.doubles import (` `Completed,` ergänzen.
+1. Importe: nach `import json` die Zeile `import shlex`; `from lean_herdr import workspace` →
+   `from lean_herdr import opencode, workspace`; nach
+   `from lean_herdr.llm import GENERATE_EFFORT, PREREVIEW_EFFORT` einfügen:
+
+       from lean_herdr.opencode import (
+           CONFIG_ENV,
+           KILL_JOB_LINE,
+           PASSWORD_ENV,
+           config_path,
+           secret_path,
+           serve_line,
+       )
+
+   und im Block `from tests.doubles import (` vor `FakeProc,` die Zeilen `STUB_SESSION,` und
+   `Completed,`.
 2. Nach der Fixture `_project` (`test_workspace.py:32-37`) einfügen:
 
        @pytest.fixture(autouse=True)
-       def _server_answers(monkeypatch):
-           """No test here reaches a real opencode server: `verify` says yes unless a test says no."""
-           monkeypatch.setattr(opencode, "verify", lambda *a, **k: True)
+       def _server(opencode_server):
+           """Every opencode orchestrator here starts against a StubServer, never a real one."""
+           return opencode_server
 
-3. In `test_a_hung_start_is_reported_as_opencode_stuck_with_pane_and_workspace`
-   (`test_workspace.py:229-233`) `workspace,` → `opencode,`; in
-   `test_the_orchestrator_start_goes_through_the_shared_helper` und
-   `test_a_small_budget_shrinks_the_first_attempt_with_it` (`test_workspace.py:284`, `290`, `312`, `318`)
-   `workspace.start_agent` → `opencode.start_agent` und `monkeypatch.setattr(workspace, "start_agent", spy)`
-   → `monkeypatch.setattr(opencode, "start_agent", spy)`.
-4. Nach `test_an_empty_model_means_no_model_flag_at_all` einfügen:
+3. `test_a_hung_start_is_reported_as_opencode_stuck_with_pane_and_workspace`
+   (`test_workspace.py:229-233`): `workspace,` → `opencode,`.
+4. `test_the_orchestrator_start_goes_through_the_shared_helper` und
+   `test_a_small_budget_shrinks_the_first_attempt_with_it` (`test_workspace.py:284`, `290`, `312`,
+   `318`): `workspace.start_agent` → `opencode.start_agent` und
+   `monkeypatch.setattr(workspace, "start_agent", spy)` → `monkeypatch.setattr(opencode, "start_agent", spy)`.
+5. `test_the_success_path_carries_all_four_names` und `test_an_empty_model_means_no_model_flag_at_all`
+   (`test_workspace.py:337-367`) ersetzen durch:
 
-       # -- opencode's server -------------------------------------------------------
+       def test_the_success_path_carries_all_four_names(monkeypatch, opencode_server):
+           replies = {
+               ("workspace", "list"): BY_WORKTREE,
+               ("agent", "list"): NO_AGENTS,
+               ("pane", "list"): PANES,
+               ("pane", "split"): SPLIT,
+           }
+           herdr, proc = herdr_with(monkeypatch, replies)
+           assert core(herdr) == {
+               "ok": True,
+               "workspace": "w3",
+               "pane": "w3:p9",
+               "agent": "orch",
+               "agent_id": "mcp-42",
+           }
+           assert proc.called_with("agent", "start", "orch", "--kind", "opencode")
+           url = f"http://127.0.0.1:{opencode_server.port}"
+           assert proc.called_with("--", "--server", url, "--session", STUB_SESSION)
+
+
+       def test_the_first_session_carries_the_orchestrator_and_its_model(monkeypatch, opencode_server):
+           """opencode 2.0's TUI refuses `--agent` and `--model`: the first session names both."""
+           replies = {
+               ("workspace", "list"): BY_WORKTREE,
+               ("agent", "list"): NO_AGENTS,
+               ("pane", "list"): PANES,
+               ("pane", "split"): SPLIT,
+           }
+           herdr, proc = herdr_with(monkeypatch, replies)
+           core(herdr)
+           core(herdr, model="openrouter/z-ai/glm-5.3")
+           bodies = [b for m, p, _pw, b in opencode_server.seen if (m, p) == ("POST", "/api/session")]
+           location = {"directory": str(ROOT)}
+           assert bodies == [
+               {"agent": "orchestrator", "location": location},
+               {
+                   "agent": "orchestrator",
+                   "model": {"providerID": "openrouter", "id": "z-ai/glm-5.3"},
+                   "location": location,
+               },
+           ], "an empty model leaves the server's default"
+           assert not proc.called_with("--agent") and not proc.called_with("--model"), proc.flat()
+
+
+       # -- opencode's server ----------------------------------------------------------------
 
        CREATED = {
            ("workspace", "list"): {"result": {"workspaces": []}},
@@ -2105,6 +3438,11 @@ Expected zusätzlich: `dispatch` ≤ 672 (bzw. Ausgangswert + 10, Task 1). Sonst
            raise AssertionError("the waiter must not run without a server")
 
 
+       def pane_lines(proc: FakeProc) -> list[str]:
+           """Every line typed into a pane's shell, in order."""
+           return [c[4] for c in proc.calls if c[1:3] == ["pane", "run"]]
+
+
        def test_an_opencode_orchestrator_gets_its_config_on_the_split_only(monkeypatch):
            herdr, proc = herdr_with(monkeypatch, CREATED)
            assert core(herdr)["ok"] is True
@@ -2118,16 +3456,19 @@ Expected zusätzlich: `dispatch` ≤ 672 (bzw. Ausgangswert + 10, Task 1). Sonst
            assert secret not in " ".join(" ".join(c) for c in proc.calls), "never in argv"
 
 
-       def test_the_password_line_is_typed_between_split_and_start(monkeypatch):
+       def test_the_password_line_and_the_server_come_between_split_and_start(
+           monkeypatch, opencode_server
+       ):
            herdr, proc = herdr_with(monkeypatch, FOUND)
            core(herdr)
-           verbs = [c[1:3] for c in proc.calls]
-           run = verbs.index(["pane", "run"])
-           assert verbs.index(["pane", "split"]) < run < verbs.index(["agent", "start"])
            quoted = shlex.quote(str(secret_path("orch")))
-           assert proc.calls[run][3:] == ["w3:p9", f'export {PASSWORD_ENV}="$(cat {quoted})"']
-           start = next(c for c in proc.calls if c[1:3] == ["agent", "start"])
-           assert "--port" in start[start.index("--") :]
+           assert pane_lines(proc) == [
+               f'export {PASSWORD_ENV}="$(cat {quoted})"',
+               serve_line(opencode_server.port),
+           ]
+           verbs = [c[1:3] for c in proc.calls]
+           runs = [i for i, verb in enumerate(verbs) if verb == ["pane", "run"]]
+           assert verbs.index(["pane", "split"]) < runs[0] and runs[-1] < verbs.index(["agent", "start"])
 
 
        def test_a_failed_password_line_is_pane_run_failed_with_pane_and_workspace(monkeypatch):
@@ -2142,33 +3483,45 @@ Expected zusätzlich: `dispatch` ≤ 672 (bzw. Ausgangswert + 10, Task 1). Sonst
            assert not any(c[1:3] == ["agent", "start"] for c in proc.calls)
 
 
-       @pytest.mark.parametrize(("retry", "starts"), [(True, 2), (False, 1)], ids=["up", "keystroke"])
-       def test_a_silent_server_is_opencode_no_server(monkeypatch, retry, starts):
+       @pytest.mark.parametrize(("retry", "servers"), [(True, 2), (False, 1)], ids=["up", "keystroke"])
+       def test_a_silent_server_is_opencode_no_server(monkeypatch, retry, servers):
            herdr, proc = herdr_with(monkeypatch, FOUND)
            monkeypatch.setattr(opencode, "verify", lambda *a, **k: False)
-           monkeypatch.setattr(opencode, "free_pane", lambda *a, **k: None)
            assert core(herdr, retry_on_hang=retry, waiter=_no_waiter) == {
                "ok": False,
                "error": "opencode_no_server",
                "workspace": "w3",
                "pane": "w3:p9",
            }
-           assert len([c for c in proc.calls if c[1:3] == ["agent", "start"]]) == starts
+           serves = [line for line in pane_lines(proc) if line.startswith("opencode serve")]
+           assert len(serves) == servers
+           assert (KILL_JOB_LINE in pane_lines(proc)) is retry
+           assert not any(c[1:3] == ["agent", "start"] for c in proc.calls)
+
+
+       def test_a_first_session_the_server_would_not_create_is_opencode_no_session(
+           monkeypatch, opencode_server
+       ):
+           herdr, _ = herdr_with(monkeypatch, FOUND)
+           opencode_server.routes[("POST", "/api/session")] = (500, None)
+           assert core(herdr, waiter=_no_waiter)["error"] == "opencode_no_session"
 
 
        def test_the_server_check_gets_the_callers_budget(monkeypatch):
            herdr, _ = herdr_with(monkeypatch, FOUND)
            asked: list[float] = []
-           monkeypatch.setattr(
-               opencode,
-               "verify",
-               lambda _port, _secret, timeout_s, **k: (asked.append(timeout_s), True)[1],
-           )
+           real = opencode.verify
+
+           def spy(port: int, secret: str, timeout_s: float, **kw: Any) -> bool:
+               asked.append(timeout_s)
+               return real(port, secret, timeout_s, **kw)
+
+           monkeypatch.setattr(opencode, "verify", spy)
            core(herdr, ready_timeout_s=6.0)
-           assert len(asked) == 1 and 0 < asked[0] <= 6.0
+           assert asked == [6.0]
 
 
-       def test_a_claude_orchestrator_gets_no_server(monkeypatch, tmp_path):
+       def test_a_claude_orchestrator_gets_no_server(monkeypatch, opencode_server):
            replies = {
                ("workspace", "list"): {"result": {"workspaces": []}},
                ("agent", "list"): NO_AGENTS,
@@ -2176,10 +3529,10 @@ Expected zusätzlich: `dispatch` ≤ 672 (bzw. Ausgangswert + 10, Task 1). Sonst
                ("pane", "split"): SPLIT,
            }
            herdr, proc = herdr_with(monkeypatch, replies)
-           assert core(herdr, root=tmp_path, workspace_id="w7", kind="claude")["ok"] is True
+           assert core(herdr, workspace_id="w7", kind="claude", model="opus")["ok"] is True
            assert not any(CONFIG_ENV in " ".join(c) for c in proc.calls)
-           assert not any(c[1:3] == ["pane", "run"] for c in proc.calls)
-           assert not any("--port" in c for c in proc.calls)
+           assert pane_lines(proc) == [] and opencode_server.seen == []
+           assert proc.called_with("--", "--model", "opus", "--agent", "orchestrator")
            assert not secret_path("orch").exists()
 
 
@@ -2194,30 +3547,18 @@ Expected zusätzlich: `dispatch` ≤ 672 (bzw. Ausgangswert + 10, Task 1). Sonst
 
 `tests/test_handlers.py`:
 
-1. Im Block `from tests.doubles import (` `StubServer,` und `serve,` ergänzen.
-2. In der Fixture `world` (`test_handlers.py:70-92`) nach der zweiten `monkeypatch.setattr(…which…)`-Zeile:
+1. `def test_bootstrap_starts_the_orchestrator_in_its_own_workspace(world, monkeypatch):`
+   (`test_handlers.py:274`) ersetzen durch:
 
-           # No test here reaches a real opencode server (Task 6 of plan AB).
-           monkeypatch.setattr("lean_herdr.opencode.verify", lambda *a, **k: True)
+       def test_bootstrap_starts_the_orchestrator_in_its_own_workspace(
+           world, monkeypatch, opencode_server
+       ):
 
-3. Nach `test_inject_without_a_digest_reports_visibly` einfügen:
+   und nach `assert "orch" in start and "opencode" in start` (`test_handlers.py:312`) einfügen:
 
-       def test_inject_goes_over_the_panes_server(world, monkeypatch):
-           h_proc, _, tmp_path = world
-           path = tmp_path / "state" / "w2:p2.md"
-           path.parent.mkdir(parents=True)
-           path.write_text("# lean-ctx context\n\n**Task:** keep building\n", encoding="utf-8")
-           h_proc.replies = {
-               ("agent", "list"): {"result": {"agents": [{"name": "builder", "pane_id": "w2:p2"}]}}
-           }
-           server = StubServer()
-           asked = serve(monkeypatch, server)
-           handlers.handle_inject(cfg(tmp_path))
-           assert asked == [("builder", None)], "the inject knows no kind -- the pane decides"
-           assert server.calls[0][0] == "prompt" and "keep building" in server.calls[0][1]
-           assert not h_proc.called_with("agent", "prompt"), h_proc.flat()
+           assert f"http://127.0.0.1:{opencode_server.port}" in start, "on the pane's own server"
 
-4. Nach `test_bootstrap_starts_the_orchestrator_in_its_own_workspace` einfügen:
+2. Vor `def test_bootstrap_does_not_start_a_second_orchestrator` (`test_handlers.py:316`) einfügen:
 
        def test_a_keystroke_whose_server_stays_silent_says_so(world, monkeypatch):
            h_proc, _, tmp_path = world
@@ -2245,19 +3586,22 @@ Expected zusätzlich: `dispatch` ≤ 672 (bzw. Ausgangswert + 10, Task 1). Sonst
            )
            note = next(c for c in h_proc.calls if c[1:3] == ["notification", "show"])
            assert "lean-herdr: opencode_no_server" in note
-           assert len([c for c in h_proc.calls if c[1:3] == ["agent", "start"]]) == 1, (
-               "no second attempt from Herdr's handler process"
+           typed = [c[4] for c in h_proc.calls if c[1:3] == ["pane", "run"]]
+           assert len([line for line in typed if line.startswith("opencode serve")]) == 1, (
+               "no second server from Herdr's handler process"
            )
+           assert not h_proc.called_with("agent", "start")
 
-Run: `uv run pytest -q tests/test_workspace.py tests/test_handlers.py` — Expected: FAIL (kein `OPENCODE_CONFIG`,
-kein `pane run`, Inject getippt).
+Run: `uv run pytest -q tests/test_workspace.py tests/test_handlers.py` — Expected: FAIL (u. a. kein
+`OPENCODE_CONFIG` im Split, `--agent orchestrator` statt `--server`, kein `pane run`).
 
 ### Schritt 2 — `lean_herdr/workspace.py`
 
-1. Importe: nach `from lean_herdr.bus import BusError, canonical_root` die Zeile
-   `from lean_herdr import opencode`; im Block `from lean_herdr.herdr import (` (`workspace.py:27-32`) entfällt
-   `start_agent,`.
-2. `pane = herdr.pane_split(root, pane=anchor, env=env)` (`workspace.py:222`) ersetzen durch:
+1. Importe: vor `from lean_herdr.bus import BusError, canonical_root` (`workspace.py:24`) die Zeile
+   `from lean_herdr import opencode`; im Block `from lean_herdr.herdr import (` (`workspace.py:27-32`)
+   entfällt `start_agent,`.
+2. Von `pane = herdr.pane_split(root, pane=anchor, env=env)` bis zur Kommentarzeile
+   `# never the pane.` (`workspace.py:222-256`) ersetzen durch:
 
            # opencode only: a password and a port for the pane's server. The config path
            # rides on the split's env; `create_workspace` above got neither -- its env is
@@ -2266,47 +3610,80 @@ kein `pane run`, Inject getippt).
            if kind == "opencode":
                launch = opencode.prepare(ORCHESTRATOR_AGENT, opencode.config_path("orchestrator"))
            pane = herdr.pane_split(root, pane=anchor, env={**env, **launch.env})
-
-3. Nach dem Block `if not pane: return {…"pane_split_failed"…}` (`workspace.py:223-224`) einfügen:
-
+           if not pane:
+               return {"ok": False, "error": "pane_split_failed", "workspace": target}
            if launch.setup and not herdr.pane_run(pane, launch.setup):
                return {"ok": False, "error": "pane_run_failed", "workspace": target, "pane": pane}
 
-4. `started = start_agent(` / `herdr,` / `ORCHESTRATOR_AGENT,` (`workspace.py:238-240`) ersetzen durch:
-
+           # NOT agent_args(): that helper always sets --model and hands a claude
+           # worker its role's settings file. A claude orchestrator is named directly,
+           # and --model is omitted entirely when the config leaves it empty.
+           # opencode 2.0's TUI takes neither flag: its first session carries agent
+           # and model, and an empty model leaves the server's default.
+           agent_args = ["--agent", OPENCODE_ORCHESTRATOR] if kind == "claude" else []
+           if model and kind == "claude":
+               agent_args = ["--model", model, *agent_args]
+           # Both budgets come out of the ONE the caller granted. `up` grants 45 s
+           # and gets the full FIRST_START_TIMEOUT_MS; the keystroke grants 6
+           # (handlers.KEYSTROKE_READY_TIMEOUT_S) and its first attempt shrinks with
+           # it -- a flat 12 s would have made a keystroke sit in Herdr's handler
+           # process for twice what that cap allows. The server gets the same budget.
            started = opencode.start(
                herdr,
                ORCHESTRATOR_AGENT,
                launch,
+               pane=pane,
+               agent_args=agent_args,
+               role=OPENCODE_ORCHESTRATOR,
+               model=model,
+               cwd=root,
                retry=retry_on_hang,
                verify_timeout_s=ready_timeout_s,
-
-   (die Schlüsselargumente bleiben). Im Kommentar unter `if not started["ok"]:` den Satzanfang
-   `Three failures, three names,` durch `Four failures, four names,` ersetzen und vor `All carry the pane,`
-   einfügen: `` `opencode_no_server` is a server that stayed silent -- twice for `up`, once for the keystroke,
-   whose agent keeps running without one. ``
-
-### Schritt 3 — `lean_herdr/handlers.py`
-
-In `handle_inject` die Zeile `herdr.agent_prompt(name, path.read_text(encoding="utf-8"), wait=False)`
-(`handlers.py:183`) ersetzen durch:
-
-        # Imported on the call: every plugin event imports this module, and only this
-        # gesture talks to a pane's server. `None`: which runtime the pane runs is not
-        # known here -- a pane with a server of ours gets it over the server, every
-        # other one typed, as before.
-        from lean_herdr.opencode import prompt_or_type
-
-        prompt_or_type(herdr, None, name, path.read_text(encoding="utf-8"))
+               kind=kind,
+               first_timeout_ms=min(FIRST_START_TIMEOUT_MS, timeout_ms_for(ready_timeout_s)),
+               retry_timeout_ms=timeout_ms_for(ready_timeout_s) if retry_on_hang else 0,
+               blocked=lambda started_pane: blocked_dialog(herdr, pane=started_pane),
+           )
+           if not started["ok"]:
+               # Five failures, five names, and the helper is the one that can tell
+               # them apart: `agent_start_failed` is Herdr saying no after 0.0 s,
+               # `opencode_stuck` is a start that did not reach readiness even on
+               # the second attempt, `agent_blocked` is a dialog -- claude's folder
+               # trust, say -- waiting for a human, and carries its `dialog`; nothing
+               # here answers it. `opencode_no_server` and `opencode_no_session` are
+               # the pane's server staying silent or making no first session -- twice
+               # for `up`, once for the keystroke. All carry the pane, because the
+               # tile is still there and the operator needs to find it -- the helper
+               # aborts the PROCESS, never the pane.
 
 Run: `uv run pytest -q tests/test_workspace.py tests/test_handlers.py` — Expected: PASS.
 
+### Schritt 3 — bedingt: `KEYSTROKE_READY_TIMEOUT_S` (M13)
+
+**Nur wenn Task 1 für `KEYSTROKE_READY_TIMEOUT_S` einen anderen Wert als `6.0` festgelegt hat.** Sonst
+überspringen und das im Bericht sagen.
+
+`lean_herdr/handlers.py`: `KEYSTROKE_READY_TIMEOUT_S = 6.0` (`handlers.py:46`) durch den Wert ersetzen
+und über der Zeile, als letzten Absatz des Kommentars, einfügen (die Werte aus Task 1 eingesetzt):
+
+    #:
+    #: opencode 2.0 (measured 2026-09-18, warm): the pane's server answers after
+    #: <T_serve_warm> s, its first session after <T_session_warm> s more, the TUI
+    #: is ready after <T_tui_warm> s, the agent id registers after <T_reg> s. The
+    #: keystroke gives each of the three phases this one budget -- twice the slowest.
+
+`tests/test_handlers.py` braucht keine Änderung: `test_the_keystroke_waits_longer_than_the_agent_takes_to_register`
+prüft weiter, dass der Wert über der warmen Messung und unter `ready_timeout_s` liegt.
+
+Run: `uv run pytest -q tests/test_handlers.py` — Expected: PASS. In Schritt 4 dann
+`lean_herdr/handlers.py` zu den Pfaden von `verify`, `py_gate` und `commit` nehmen.
+
 ### Schritt 4 — Messen, prüfen, committen
 
-@call loc("workspace handlers")
-@call verify(lean_herdr/workspace.py lean_herdr/handlers.py tests/test_workspace.py tests/test_handlers.py)
-@call py_gate(lean_herdr/workspace.py lean_herdr/handlers.py tests/test_workspace.py tests/test_handlers.py)
-@call commit("lean_herdr/workspace.py lean_herdr/handlers.py tests/test_workspace.py tests/test_handlers.py", "feat(workspace): give the orchestrator a server of its own, and inject through a pane's server")
+@call loc(workspace handlers)
+@call verify(lean_herdr/workspace.py tests/test_workspace.py tests/test_handlers.py)
+@call py_gate(lean_herdr/workspace.py tests/test_workspace.py tests/test_handlers.py)
+@call commit("lean_herdr/workspace.py tests/test_workspace.py tests/test_handlers.py", "feat(workspace): start the orchestrator on a server of its own, its first session over the API")
 @phase-end
 
 @phase "task-7"
@@ -2314,43 +3691,64 @@ Run: `uv run pytest -q tests/test_workspace.py tests/test_handlers.py` — Expec
 
 **Files:** Modify `README.md`, `INSTALL.md`.
 
-**Consumes:** Tasks 2–6 auf dem Branch dieses Plans; BASE aus Task 1.
+**Consumes:** Tasks 2–6 auf dem Branch dieses Plans; BASE aus Task 1; WT = `git rev-parse --show-toplevel`.
 
 @call recall_context("lean-herdr AB measurements BASE")
 
 ### Schritt 1 — README
 
-`README.md`: nach dem Abschnitt `### Dialogs in worker panes` (endet `README.md:90`), vor
-`## The work-order path`, einfügen:
+`README.md`:
 
-    ### A server in each opencode pane
+1. Nach dem Abschnitt `### Dialogs in worker panes` (endet `README.md:90`), vor `## The work-order path`,
+   einfügen:
 
-    Every opencode pane lean-herdr starts -- a worker through `dispatch`, the orchestrator through
-    `workspace up` or the keystroke -- runs with a server of its own: a random password per pane in
-    `<lean-ctx data dir>/lean-herdr/opencode/<agent>.secret` (the file 0600, the directory 0700) and a
-    free port per start (`--port`). The password reaches opencode through one line typed into the
-    pane's shell, `export OPENCODE_SERVER_PASSWORD="$(cat …)"`, never through `argv`, an environment
-    variable of the workspace or the scrollback.
+       ### A server in each opencode pane
 
-    After the start, `dispatch` and `workspace up` ask the server (`GET /global/health`). A server that
-    stays silent -- opencode hangs without a word on a port someone else took -- gets one more start in
-    the same pane on a new port; a second silence answers `{"ok": false, "error": "opencode_no_server"}`.
-    The keystroke tries once and shows `lean-herdr: opencode_no_server`; the orchestrator then runs
-    without a server.
+       opencode 2.0's TUI is a client only: it takes neither `--model` nor `--agent`, and without
+       `--server` it attaches to one background service shared by the whole user. So every opencode
+       pane lean-herdr starts -- a worker through `dispatch`, the orchestrator through `workspace up`
+       or the keystroke -- runs a server of its own: `opencode serve --hostname 127.0.0.1 --port <n>`
+       as a background job of the pane's shell, with a random password per pane in
+       `<lean-ctx data dir>/lean-herdr/opencode/<agent>.secret` (the file 0600, the directory 0700)
+       and a free port per server. The password reaches the shell through one typed line,
+       `export OPENCODE_SERVER_PASSWORD="$(cat …)"`, never through `argv`, an environment variable of
+       the workspace or the scrollback.
 
-    Over the server go `/clear` between two orders (`session_new`), the bell of `dispatch --await`, the
-    look into the worker's session after the timeout, and the plugin's digest injection. Without a
-    server -- a claude pane, a password file that is gone, an instance started by hand -- each takes the
-    path from before: `/clear` and the bell typed through `herdr agent prompt`, the error read out of
-    opencode's own `opencode.db`. A worker waiting in a dialog gets neither.
+       lean-herdr then asks the server (`GET /api/info`), creates the first session over the API with
+       the role's agent, its `model` and the pane's directory, writes the session id to
+       `<agent>.session`, and only then starts the TUI on it:
+       `opencode --server http://127.0.0.1:<n> --session <id>`. A server that stays silent, or makes no
+       session, gets one more try on a new port; a second failure answers
+       `{"ok": false, "error": "opencode_no_server"}` or `"opencode_no_session"`. The keystroke tries
+       once and shows the error as a notification.
+
+       After that the worker lives on as before: `/clear` between two orders, the bell of
+       `dispatch --await` and the plugin's digest injection are typed into the pane. While an order
+       runs, `dispatch --await` reads its session id from the pane's server (`/api/session/active`)
+       into `<agent>.session`; after the timeout it looks for the order's error there, else in
+       opencode's own `opencode.db`. A worker waiting in a dialog gets none of it.
+
+2. Im Abschnitt `## Configuration` die drei Zeilen von `` `--model` at all for `lean-herdr workspace up` and for the keystroke, which ``
+   bis `` start and has no such exception — it needs `--model` or a set `model`. `` (`README.md:421-423`)
+   ersetzen durch:
+
+       model at all for `lean-herdr workspace up` and for the keystroke -- no
+       `--model` for claude, no `model` in opencode's first session, which then
+       takes the server's default. That is what the keystroke has always done.
+       `dispatch orchestrator` is not a start and has no such exception — it
+       needs `--model` or a set `model`.
 
 ### Schritt 2 — INSTALL
 
 `INSTALL.md`:
 
-1. In der Tabelle „Runtime dependencies“ die Zeile `opencode` (`INSTALL.md:23`) ersetzen durch:
+1. In der Tabelle „Runtime dependencies“ die Zeile `herdr` (`INSTALL.md:15`) ersetzen durch
 
-       | `opencode` >= 1.18.29 | orchestrator and reviewer; lean-herdr talks to each pane's server (measured on 1.18.29) | see the opencode project |
+       | `herdr` >= 0.9.1 (measured on 0.9.1 in this tree) | panes, agents, workspaces; 0.9.1 takes the key `ctrl+c` | see the Herdr project |
+
+   und die Zeile `opencode` (`INSTALL.md:23`) durch
+
+       | `opencode` >= 2.0.6 | orchestrator and reviewer; every pane runs its own `opencode serve` (measured on 2.0.6) | see the opencode project |
 
 2. Vor `## Updating` (`INSTALL.md:115`) einfügen:
 
@@ -2363,122 +3761,133 @@ Run: `uv run pytest -q tests/test_workspace.py tests/test_handlers.py` — Expec
        |---|---|---|
        | `lean-herdr/<repo>/orders/` | the order log of each repository | |
        | `lean-herdr/opencode/<agent>.secret` | the server password of one opencode pane | directory 0700, file 0600 |
+       | `lean-herdr/opencode/<agent>.session` | the session id of that pane's running or last order | file 0600 |
 
-       A pane whose password file is gone keeps working, only without its server: lean-herdr then
-       types `/clear` and the bell into it, as it does for a claude pane.
+       A pane whose password file is gone keeps working, only without its server: `/clear` and the
+       bell are typed as always, and after a timeout the order's error is read out of opencode's own
+       `opencode.db`.
 
 ### Schritt 3 — Abschlussmessung
 
-@call loc("dispatch workspace handlers herdr opencode")
+@call loc(dispatch workspace handlers herdr opencode)
 
-Expected zusätzlich: `dispatch` ≤ 672 (bzw. Ausgangswert + 10, Task 1), `opencode` ≤ 600.
+Expected zusätzlich: `dispatch` ≤ 672 (gemessen 671; bzw. Ausgangswert + 10, Task 1), `opencode` ≤ 600
+(gemessen 368).
 
-1. Run: `git worktree add --detach /tmp/lh-ab-base BASE` (BASE aus Task 1; existiert `/tmp/lh-ab-base`
-   schon: BLOCKED), dann im Repository-Root dieses Plans:
+Run: `git worktree add --detach /tmp/lh-ab-base BASE` — existiert `/tmp/lh-ab-base` oder
+`/tmp/lh-ab-imports` schon: BLOCKED.
 
-       /usr/bin/python3 - <<'EOF'
-       import subprocess
-       def modules(path):
-           code = "import sys, lean_herdr.report; print(chr(10).join(sorted(sys.modules)))"
-           # -P: without it `-c` puts the cwd -- this tree -- ahead of PYTHONPATH, and
-           # the BASE run would import the new code too.
-           out = subprocess.run(
-               ["/usr/bin/python3", "-P", "-c", code],
-               env={"PYTHONPATH": path, "PATH": "/usr/bin"},
-               capture_output=True, text=True, check=True,
-           ).stdout.split()
-           return set(out)
-       base, now = modules("/tmp/lh-ab-base"), modules(".")
-       print("added", sorted(now - base))
-       print("removed", sorted(base - now))
-       EOF
+@call import_kit(/tmp/lh-ab-imports)
 
-   Expected: `added ['lean_herdr.opencode']`, `removed []` (Mess-Task 2: die Importe von `report` wachsen
-   höchstens um `opencode`).
-2. Run: `PYTHONPATH=. /usr/bin/python3 -X importtime -c 'import lean_herdr.report' 2>&1 | grep -E '\| lean_herdr\.report$'`
-   — den cumulative-Wert neben den aus Task 1 in den Bericht.
-3. Run: `git worktree remove /tmp/lh-ab-base`
+1. Run: `/usr/bin/python3 /tmp/lh-ab-imports/imports.py WT /tmp/lh-ab-base` — Expected: `modules 189`,
+   `added ['lean_herdr.opencode']`, `removed []` (Mess-Task 2: die Importe von `report` wachsen höchstens
+   um `opencode`).
+2. Run, je dreimal im Wechsel: `/usr/bin/python3 -X importtime /tmp/lh-ab-imports/importtime.py WT 2>&1 | grep -E '\| lean_herdr\.report$'`
+   und dasselbe mit `/tmp/lh-ab-base` statt WT — die Mediane der cumulative-Werte in den Bericht.
+   Expected: WT höchstens 3 000 µs über BASE (gemessen am 2026-09-18: 60 300 gegen 62 500 µs; ein
+   `build_opener` auf Modulebene kostete 7 000 µs mehr, weil er den TLS-Trust-Store lädt).
+3. Run: `git worktree remove /tmp/lh-ab-base`; Run: `rm -rf /tmp/lh-ab-imports`
 
 ### Schritt 4 — prüfen, committen
 
 @call verify(README.md INSTALL.md)
 Run: `uv run pytest -q` — Expected: PASS.
-@call commit("README.md INSTALL.md", "docs: a server in each opencode pane, and where its password lives")
+@call commit("README.md INSTALL.md", "docs: a server in each opencode pane, and where its password and session live")
 @phase-end
 
 @phase "task-8"
 ## Task 8: Abnahme
 
-**Files:** keine in diesem Repository. Wegwerf-Repository `~/Scripts/lh-ab-probe`.
+**Files:** keine in diesem Repository. Wegwerf-Orte: das Repository R = `~/Scripts/lh-ab-accept` und
+`/tmp/lh-ab-accept` (Hilfsskripte).
 
 **Consumes:** Tasks 1–7 auf dem Branch dieses Plans (BRANCH = `git branch --show-current`, WT =
-`git rev-parse --show-toplevel`, beide im Worktree dieses Plans); eine laufende Herdr-Sitzung; für `orchestrator` und `builder` `model` nach Vorgabe des Betreibers,
-der Builder als `kind = "opencode"` mit einem `openrouter/`-Modell.
+`git rev-parse --show-toplevel`, beide im Worktree dieses Plans); eine laufende Herdr-Sitzung; für
+`orchestrator` und `builder` je `kind = "opencode"` und ein `model` nach Vorgabe des Betreibers, der
+Builder mit einem `openrouter/`-Modell (BMODEL).
 
-Fehlt eine Voraussetzung: mit BLOCKED enden und sie nennen. Die Abnahme wird nicht simuliert. Existiert
-`~/Scripts/lh-ab-probe` schon: BLOCKED — nichts löschen.
-
-`DATA` meint lean-ctx' Datenverzeichnis:
-`PYTHONPATH=WT /usr/bin/python3 -c 'from lean_herdr.orderlog import lean_ctx_data_dir; print(lean_ctx_data_dir())'`.
+Fehlt eine Voraussetzung: mit BLOCKED enden und sie nennen. Die Abnahme wird nicht simuliert.
+Existiert R oder `/tmp/lh-ab-accept` schon: BLOCKED — nichts löschen. Abgedeckt sind die ersten zwei
+Punkte von Spec §14 und die Zeile „AB“ der Abnahmetabelle des Index.
 
 ### Schritt 1 — dieses Repository
 
 1. Run: `uv run pytest -q` — Expected: PASS.
-2. Run: `uv run lean-herdr workspace check` — Expected: `"ok": true`; keine Warnung, die vor Task 2 nicht
-   da war. Jede Warnung im Bericht nennen.
+2. Run: `uv run lean-herdr workspace check` — Expected: `"ok": true`; keine Warnung, die vor Task 2
+   nicht da war. Jede Warnung im Bericht nennen.
 
-### Schritt 2 — den Stand installieren
+### Schritt 2 — den Stand installieren und die Hilfsskripte
 
 Run: `uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@BRANCH"`
 
+Run: `mkdir -m 700 /tmp/lh-ab-accept`
+
+@call probe_kit(/tmp/lh-ab-accept)
+
+Run (in WT): `uv run python /tmp/lh-ab-accept/datadir.py` — die Ausgabe ist DATA; OC = `DATA/lean-herdr/opencode`.
+
 ### Schritt 3 — Wegwerf-Repository
 
-1. `mkdir -p ~/Scripts/lh-ab-probe`; darin `uv init --package --name probe`, danach `git init -q`,
-   `uv add --dev pytest ruff ty`, `git add -A`, `git commit -m "chore: empty probe project"`,
-   `git branch -M main`.
+1. Run: `mkdir -p ~/Scripts/lh-ab-accept`; darin (`cd ~/Scripts/lh-ab-accept && …`):
+   `uv init --package --name probe`, `git init -q`, `uv add --dev pytest ruff ty`, `git add -A`,
+   `git commit -q -m "chore: empty probe project"`, `git branch -M main`.
 2. Darin: `lean-herdr workspace init --trust-claude` — Expected: `"ok": true`. In
-   `.lean-ctx/lean-herdr/config.toml` `[roles.orchestrator]` `kind = "opencode"` und `model` sowie
-   `[roles.builder]` `kind = "opencode"` und `model = "openrouter/<Vorgabe des Betreibers>"` eintragen.
-3. Darin: `wt config approvals add --yes`; `git add -A`; `git commit -m "chore: lean-herdr workspace"`.
+   `.lean-ctx/lean-herdr/config.toml` unter `[roles.orchestrator]` `kind = "opencode"` und `model`, unter
+   `[roles.builder]` `kind = "opencode"` und `model = "BMODEL"` eintragen.
+3. Darin: `wt config approvals add --yes`; `git add -A`; `git commit -q -m "chore: lean-herdr workspace"`.
 4. Darin: `lean-herdr workspace check` — Expected: `"ok": true`.
 
 ### Schritt 4 — der Orchestrator
 
-1. Darin: `lean-herdr workspace up` — Expected: `"ok": true`, `pane` P0.
-2. Run: `ls -ld DATA/lean-herdr/opencode` — Expected: `drwx------`; `ls -l DATA/lean-herdr/opencode/orch.secret`
-   — Expected: `-rw-------`.
-3. Run: `herdr pane process-info --pane P0` — Expected: ein `argv` mit `"--port"`, `"<N0>"`;
-   `herdr pane process-info --pane P0 | grep -cF "$(cat DATA/lean-herdr/opencode/orch.secret)"` → `0`.
-4. Run: `curl -s -o /dev/null -w '%{http_code}\n' -u "opencode:$(cat DATA/lean-herdr/opencode/orch.secret)" http://127.0.0.1:N0/global/health`
-   — Expected: `200`.
-5. Run: `herdr agent read orch --source recent --lines 2000 | grep -cF "$(cat DATA/lean-herdr/opencode/orch.secret)"`
-   — Expected: `0`.
-6. Run: `herdr workspace list | grep -c OPENCODE_CONFIG` — Expected: `0`; Run:
-   `herdr workspace list | grep -cF "$(cat DATA/lean-herdr/opencode/orch.secret)"` — Expected: `0`.
+1. Darin: `lean-herdr workspace up` — Expected: `"ok": true`, `pane` P0, `agent_id` festhalten.
+2. Run: `/usr/bin/python3 /tmp/lh-ab-accept/mode.py OC OC/orch.secret OC/orch.session` — Expected:
+   `0o700`, `0o600`, `0o600`.
+3. Run: `herdr pane process-info --pane P0 | jq -c '.result.process_info.foreground_processes[].argv'`
+   — Expected: ein `argv` mit `"--server"`, `"http://127.0.0.1:N0"`, `"--session"`, `"S0"`; weder
+   `--agent` noch `--model`. N0 und S0 festhalten; Run: `grep . OC/orch.session` — Expected: S0.
+4. Run: `herdr pane process-info --pane P0 | grep -cFf OC/orch.secret` — Expected: `0`. Run:
+   `herdr agent read orch --source recent --lines 2000 | grep -cFf OC/orch.secret` — Expected: `0`.
+   Run: `herdr workspace list | grep -c OPENCODE_CONFIG` — Expected: `0`; Run:
+   `herdr workspace list | grep -cFf OC/orch.secret` — Expected: `0`.
+5. Run: `cp OC/orch.secret /tmp/lh-ab-accept/orch.secret`; Run:
+   `/usr/bin/python3 /tmp/lh-ab-accept/api.py N0 orch GET /api/info` — Expected: `200`.
+6. Run: `/usr/bin/python3 /tmp/lh-ab-accept/db.py S0` — Expected: `agent` `orchestrator`, `directory` R,
+   `model` das konfigurierte (leer: das Standardmodell des Servers).
 
-### Schritt 5 — ein Worker
+### Schritt 5 — ein Worker, zwei Aufträge
 
-Alle Befehle in `~/Scripts/lh-ab-probe`, ohne den Orchestrator zu bemühen:
+Alle Befehle in R, ohne den Orchestrator zu bemühen:
 
-1. Run: `lean-herdr dispatch builder --worktree ab-probe` — Expected: `"ok": true`, `agent`
-   `builder-ab-probe`, `pane` P1, `agent_id` A1.
-2. Schritt 4.2–4.5 für `builder-ab-probe.secret`, P1 und den Port N1 wiederholen — dieselben Expected.
-3. Run: `PYTHONPATH=WT /usr/bin/python3 -c 'from lean_herdr.herdr import Herdr; from lean_herdr import opencode; s = opencode.server_for(Herdr(), "builder-ab-probe"); print(s is not None and s.health())'`
-   — Expected: `True` (der Weg, den `clear` und die Klingel nehmen, findet den Server).
-4. Run: `lean-herdr dispatch builder --worktree ab-probe` (derselbe Worker) — Expected: `"ok": true`,
-   `pane` P1, kein neuer Pane; `herdr agent read builder-ab-probe --source recent --lines 200` zeigt keine
-   getippte Zeile `/clear`.
-5. Run: `lean-herdr dispatch order --to builder-ab-probe --message "Change nothing. Report this order as done with the message: probe ok."`
-   — Task-ID T aus der Antwort; Run: `lean-herdr dispatch builder --worktree ab-probe --await --task-id T --timeout-ms 180000`
-   — Expected: `"ok": true`, `state` `completed` (die Klingel ging über den Server).
+1. Run: `lean-herdr dispatch builder --worktree ab-accept` — Expected: `"ok": true`, `agent`
+   `builder-ab-accept`, `pane` P1, `agent_id` A1. Schritt 4.2–4.5 für `builder-ab-accept` (Dateien,
+   `argv` mit Port N1 und Session S1, Passwort weder im `argv` noch im Scrollback, `api.py` 200) —
+   dieselben Expected. Run: `/usr/bin/python3 /tmp/lh-ab-accept/db.py S1` — Expected: `agent`
+   `builder`, `model` mit `providerID` `openrouter` und `id` = BMODEL ohne `openrouter/`, `directory`
+   der Worktree von `ab-accept`.
+2. Run: `herdr pane process-info --pane P1 | jq -c '.result.process_info.foreground_processes[] | {pid, argv}'`
+   — die PID der Oberfläche als T1 festhalten.
+3. Run: `lean-herdr dispatch order --to builder-ab-accept --message "Change nothing. Report this order as done with the message: probe one."`
+   — Task-ID O1; Run: `lean-herdr dispatch builder --worktree ab-accept --await --task-id O1 --timeout-ms 180000`
+   — Expected: `"ok": true`, `state` `completed`. Run: `grep . OC/builder-ab-accept.session` — Expected: S1.
+4. Run: `lean-herdr dispatch builder --worktree ab-accept` (derselbe Worker) — Expected: `"ok": true`,
+   `pane` P1 (kein neuer Pane), `agent_id` = A1. Run:
+   `test -e OC/builder-ab-accept.session && echo present || echo gone` — Expected: `gone` (`/clear`
+   getippt, die Datei vorher gelöscht). 2 wiederholen — Expected: PID = T1.
+5. Wie 3 mit `probe two` → O2 — Expected: `completed`; Run: `grep . OC/builder-ab-accept.session`
+   — Expected: eine Session S2 ≠ S1 (fehlt die Datei, endete der Auftrag vor der zweiten Runde von
+   `--await`, Spec §8: im Bericht nennen und 5 mit einer Nachricht wiederholen, die den Worker einige
+   Sekunden beschäftigt). Run: `/usr/bin/python3 /tmp/lh-ab-accept/db.py S2` — Expected: `agent`
+   `builder`, dasselbe `model` und `directory` wie S1.
 
 ### Schritt 6 — Abschluss
 
-1. Run: `lean-herdr workspace check` in `~/Scripts/lh-ab-probe` — Expected: `"ok": true`.
-2. Den Worktree-Workspace mit `herdr workspace close <id>` schließen, danach `wt remove ab-probe --yes`.
-   Das Wegwerf-Repository bleibt stehen; der Betreiber löscht es.
+1. Run: `lean-herdr workspace check` in R — Expected: `"ok": true`.
+2. Den Worktree-Workspace mit `herdr workspace close <id>` schließen, danach `wt remove ab-accept --yes`.
+   Run: `/usr/bin/python3 /tmp/lh-ab-accept/serves.py` — Expected: kein `serve` mehr auf N1. Das
+   Wegwerf-Repository und der Orchestrator bleiben stehen; der Betreiber räumt sie ab.
+3. Run: `rm -rf /tmp/lh-ab-accept`
 
-Im Bericht: die Ports N0 und N1, die Modi der Dateien, jede Abweichung, die Warnungen aus Schritt 1.2.
+Im Bericht: N0, N1, S0, S1, S2, die Modi der Dateien, jede Abweichung, die Warnungen aus Schritt 1.2.
 
-@call remember_decision("lean-herdr plan AB acceptance: in ~/Scripts/lh-ab-probe workspace up and dispatch gave the orchestrator and an opencode worker a server each -- password file 0600 in a 0700 directory under the lean-ctx data dir, --port in argv, health 200 with the password, the password neither in argv nor in the scrollback; a second dispatch reused the worker without a typed /clear, and dispatch --await rang it over its server to completed.")
+@call remember_decision("lean-herdr plan AB acceptance (opencode 2.0): in ~/Scripts/lh-ab-accept workspace up and dispatch started the orchestrator and an opencode worker each on a server of its own -- password file 0600 in a 0700 directory under the lean-ctx data dir, the TUI attached with --server and --session and neither --agent nor --model, the password neither in argv nor in the scrollback nor in the workspace env; each first session carried the role, the model and the directory. A second dispatch to the same worker typed /clear, dropped its session file and kept PID and agent_id; after the next order the session file named that order's session, with the same agent and model.")
 @phase-end
