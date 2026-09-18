@@ -35,14 +35,24 @@ TOKEN = "ctx"
 #: by default). `lean-herdr workspace up` keeps the full wait -- its caller
 #: reads the id off stdout and has a use for it.
 #:
-#: Measured 2026-09-04, an opencode orchestrator in a Herdr pane, from the
-#: process appearing to its lean-ctx MCP server registering: **3.0 s warm**,
-#: 363.6 s on the FIRST start in a project. The cap stood at 2.0 s and was
-#: therefore below even the warm case -- the keystroke reported `no_agent_id`
-#: on a run that had worked. Six is twice the measurement and still an order
-#: of magnitude under the 45 s a handler must not sit out. The cold start
-#: stays a false alarm; it happens once per project, and covering it would
-#: mean blocking the handler for minutes.
+#: Measured 2026-09-04 under opencode 1.x, an orchestrator in a Herdr pane,
+#: from the process appearing to its lean-ctx MCP server registering:
+#: **3.0 s warm**, 363.6 s on the FIRST start in a project. The cap stood at
+#: 2.0 s and was therefore below even the warm case -- the keystroke reported
+#: `no_agent_id` on a run that had worked. Six is twice that measurement and
+#: still an order of magnitude under the 45 s a handler must not sit out. The
+#: cold start stays a false alarm; it happens once per project, and covering
+#: it would mean blocking the handler for minutes.
+#:
+#: opencode 2.0 (measured 2026-09-18, warm): the pane's server answers after
+#: 0.51 s, its first session after 0.04 s more, the TUI is ready after
+#: 3.53 s, the agent id registers after 0.01 s. The keystroke gives each of
+#: the three phases this one budget: the server with its first session (the
+#: session call gets what is left of it, never less than 1 s --
+#: opencode.VERIFY_CALL_TIMEOUT_S), the TUI's only attempt, and the wait for
+#: the agent id. Its worst case is therefore about 19 s, against 12 s when
+#: the TUI and the wait were the only two -- still under the 45 s, and each
+#: phase clears its warm measurement.
 KEYSTROKE_READY_TIMEOUT_S = 6.0
 
 

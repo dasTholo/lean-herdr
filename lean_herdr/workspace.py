@@ -46,8 +46,9 @@ from lean_herdr.worktree import anchor_pane
 
 #: The agent NAME `start_orchestrator` hands opencode, and the key it has to
 #: find under `agent` in `opencode.jsonc`. One truth for both: the guard and
-#: the `--agent` argument must ask for the same word, or the guard passes a
-#: run that opencode then refuses.
+#: the start must ask for the same word, or the guard passes a run that
+#: opencode then refuses. For opencode the word travels as the first session's
+#: `agent` (`opencode.start`'s `role`); claude still gets it as `--agent`.
 #:
 #: Deliberately not ORCHESTRATOR_AGENT: that one is `orch`, the name Herdr
 #: registers the agent under. These are two different namespaces that happen
@@ -154,19 +155,24 @@ def start_orchestrator(
     one" -- the `up` path. A given id means "use exactly this one and
     create nothing" -- the keystroke path.
 
-    `retry_on_hang=False` takes the second attempt away: a hang is then
-    reported at once instead of being sat out. That is the keystroke's path
-    -- `handle_bootstrap` runs inside Herdr's handler process, which is the
-    wrong place to block (handlers.KEYSTROKE_READY_TIMEOUT_S), and the cold
-    start is a deliberately accepted false alarm there. It costs that path
-    nothing: the aborted first attempt warms the project anyway, so the next
-    press is the one that carries.
+    `retry_on_hang=False` takes the second attempt away: a silent server, a
+    session it would not make or a hung TUI start is then reported at once
+    instead of being sat out. That is the keystroke's path --
+    `handle_bootstrap` runs inside Herdr's handler process, which is the
+    wrong place to block (handlers.KEYSTROKE_READY_TIMEOUT_S), and a cold
+    start is a deliberately accepted false alarm there. Nothing is aborted on
+    that path: without `retry` there is no KILL_JOB_LINE, and the pane's
+    `opencode serve` keeps running. Under 1.x an aborted first attempt warmed
+    the project for the next press; opencode 2.0 showed no first-start hang
+    to warm up from (Plan AB, Task 1, M17).
     """
     # FIRST, ahead of every other precondition: this is one stat and no
     # subprocess at all, and a run that cannot possibly work must cost
-    # nothing rather than a workspace, a pane and 45 s of waiting. It is a
-    # precondition, not a knob -- the core still has exactly one, and that
-    # one is `workspace_id`.
+    # nothing rather than a workspace, a pane and minutes of waiting: for
+    # `up` on opencode at the 45 s default, up to 2 x (45 + 12) s for the
+    # server and its first session, 12 + 6 + 45 s for the TUI and 45 s for
+    # the waiter -- about 222 s. It is a precondition, not a knob -- the core
+    # still has exactly one, and that one is `workspace_id`.
     #
     # `workspace_up` refuses a missing lean-herdr config with
     # `not_initialised` before it ever gets here, so on THAT path this only
@@ -231,7 +237,7 @@ def start_orchestrator(
     if launch.setup and not herdr.pane_run(pane, launch.setup):
         return {"ok": False, "error": "pane_run_failed", "workspace": target, "pane": pane}
 
-    # NOT agent_args(): that helper always sets --model and hands a claude
+    # NOT agent_args(): for claude that helper always sets --model and hands the
     # worker its role's settings file. A claude orchestrator is named directly,
     # and --model is omitted entirely when the config leaves it empty.
     # opencode 2.0's TUI takes neither flag: its first session carries agent

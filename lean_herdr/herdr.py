@@ -391,14 +391,14 @@ def free_pane(
     what keeps the layout still and the pane id in the result stable --
     closing and re-splitting would change both.
 
-    A second `ctrl-c` follows after half the deadline: a hung opencode
+    A second INTERRUPT_KEY follows after half the deadline: a hung opencode
     never drew its surface and therefore never grabbed the key, while one
     that did draw it did.
 
     The wait is not cut short by an empty `agent_list()`, and that is the
     whole point. A hung start never got as far as being an agent, so no
     entry carries this pane to begin with -- ending on that would give
-    `ctrl-c` a single poll interval to land and make both
+    INTERRUPT_KEY a single poll interval to land and make both
     PANE_FREE_TIMEOUT_S and the second key dead code. So the pane is only
     read as free once the second key has gone out; before that the
     deadline is what governs.
@@ -467,8 +467,8 @@ def start_agent(
 
     A refusal is answered at once and gets NO second attempt: it arrives
     after 0.0 s, the transient half of it was already repeated
-    AGENT_START_ATTEMPTS times inside `agent_start`, and a `ctrl-c` into a
-    pane where nothing runs is a gesture into the void.
+    AGENT_START_ATTEMPTS times inside `agent_start`, and INTERRUPT_KEY into
+    a pane where nothing runs is a gesture into the void.
 
     `retry_timeout_ms <= 0` switches the second attempt off entirely and
     turns the hang straight into `opencode_stuck`. That is for a caller
@@ -479,7 +479,7 @@ def start_agent(
     the next press is the one that carries.
 
     `blocked` is asked whenever an attempt ends without an agent: after the
-    first one BEFORE `free_pane`, whose `ctrl-c` would be a keystroke into a
+    first one BEFORE `free_pane`, whose INTERRUPT_KEY would be a keystroke into a
     dialog, and after the second one before the hang is named. A text back
     means a dialog waits for a human -- `agent_blocked`, no further attempt,
     and nothing here answers it. A claude start that meets its folder-trust

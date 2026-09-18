@@ -267,13 +267,16 @@ def dispatch(
     (tools/ctx_task.rs:12), and a `lean-ctx call` is exactly not that.
 
     Per worker, the worst case now costs FIRST_START_TIMEOUT_MS (12 s) plus
-    the `ctrl-c` deadline (PANE_FREE_TIMEOUT_S, 6 s) plus `ready_timeout_s`
+    the interrupt deadline (PANE_FREE_TIMEOUT_S, 6 s) plus `ready_timeout_s`
     for the second attempt plus `ready_timeout_s` again for the waiter --
-    about 108 s at the 45 s default -- and the orchestrator builds its
-    workers serially, one `dispatch()` call after another. That is
-    deliberate, the same trade `start_orchestrator` makes for the same
-    reason: a warm project pays none of it, because the first attempt
-    carries and the rest of the chain never runs.
+    about 108 s at the 45 s default. An opencode worker pays for its server
+    before the TUI starts: up to two attempts, each a `verify` of up to
+    `ready_timeout_s` plus the first session's SESSION_TIMEOUT_S (12 s) --
+    2 x (45 + 12) = 114 s more at the default, about 222 s in all. And the
+    orchestrator builds its workers serially, one `dispatch()` call after
+    another. That is deliberate, the same trade `start_orchestrator` makes
+    for the same reason: a warm project pays none of it, because the first
+    attempt carries and the rest of the chain never runs.
     """
     cfg = settings or RoleSettings(profile=PROFILE_BY_ROLE.get(req.role, DEFAULT_PROFILE))
     name = agent_name(req.role, req.worktree, settings=cfg)

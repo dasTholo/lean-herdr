@@ -437,7 +437,7 @@ def test_free_pane_sends_both_keys_before_it_may_end_on_an_empty_agent_list(monk
     )
     free_pane(Herdr(runner=proc), "w8:p5", sleep=clock.sleep, now=clock.now)
     keys = [c for c in proc.calls if c[1:3] == ["pane", "send-keys"]]
-    assert len(keys) == 2, "the second ctrl-c must still go out on an empty agent_list()"
+    assert len(keys) == 2, "the second INTERRUPT_KEY must still go out on an empty agent_list()"
     assert [key[3:] for key in keys] == [["w8:p5", INTERRUPT_KEY]] * 2
     assert clock.t >= PANE_FREE_TIMEOUT_S / 2, "must not return before the second key's deadline"
 
@@ -468,7 +468,7 @@ def test_a_second_attempt_that_fails_too_is_opencode_stuck(monkeypatch):
     )
     assert _helper(proc, clock) == {"ok": False, "error": "opencode_stuck"}
     keys = [c for c in proc.calls if c[1:3] == ["pane", "send-keys"]]
-    assert len(keys) == 2, "a second ctrl-c after half the deadline"
+    assert len(keys) == 2, "a second INTERRUPT_KEY after half the deadline"
 
 
 def test_without_a_retry_budget_the_hang_is_reported_at_once(monkeypatch):
