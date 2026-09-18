@@ -18,9 +18,13 @@ Die Anbieterwahl ist in drei Pläne geteilt, die nacheinander laufen. Jeder rend
 Task 1 und die letzte Task jedes Plans (Messungen, Abnahme) führt der Controller selbst aus, nicht ein
 Implementer-Subagent: sie brauchen eine laufende Herdr-Sitzung, echte Keys und den Betreiber.
 
-Stand der Pläne: v1.2 (opencode 1.18.29) war unabhängig reviewt und Task für Task auf einer Kopie des
-Repositorys eingespielt worden. Am 2026-09-18 zeigte Task 1 von AB opencode 2.0.6 (Spec §2.6); die
-Pläne werden für v1.3 angepasst und danach erneut auf einer Kopie eingespielt.
+Stand der Pläne (2026-09-18, Spec v1.3, opencode 2.0.6): AB neu geschrieben, C und D angepasst. Jeder
+Plan ist unabhängig reviewt (lmd-writing-plans, `plan-reviewer`), die Befunde sind eingearbeitet, und
+die Pläne sind nacheinander Task für Task nach Wortlaut auf einer Kopie eingespielt worden — AB ab
+`b12dc40`, C auf AB, D auf C; jeder bedingte Schritt einmal angewendet und zurückgenommen. Danach waren
+ruff, ty und die ganze Suite grün (zuletzt 1833 Tests), und `dispatch.py` stand bei 671 (AB), 688 (C)
+und 693 (D) Produktions-LOC. Der Code-Stand liegt auf den Branches `dryrun/ab-v13b`, `dryrun/abc-v13b`
+und `dryrun/abcd-v13b` (nur zum Nachsehen, nie mergen). Die Messungen von Task 1 jedes Plans stehen aus.
 
 ## Voraussetzungen
 

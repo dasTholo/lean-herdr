@@ -7,12 +7,43 @@ crp: compact
 @import .lean-ctx/lean-md/plan-recipes /
 
 @define py_gate(paths)
-<!-- Python pre-commit bar: ruff format on the paths, ruff check, ty check, full test suite -->
+<!-- Python pre-commit bar: ruff format on the paths, ruff check, ty check, new files into the index, full test suite -->
 1. Run: `uv run ruff check --select I --fix {{ paths }}` — sortiert die Importe (I001).
 2. Run: `uv run ruff format {{ paths }}`
 3. Run: `uv run ruff check .` — Expected: keine Befunde.
 4. Run: `uv run ty check` — Expected: keine Befunde.
-5. Run: `uv run pytest -q` — Expected: PASS.
+5. Run: `git add --intent-to-add {{ paths }}` — trägt neue Dateien ohne Inhalt in den Index ein:
+   `tests/test_language.py` liest nur `git ls-files` und prüft eine neue Datei so schon in diesem Gate,
+   nicht erst in der nächsten Task. Versionierte Dateien bleiben, wie sie sind; ein Verzeichnis wie
+   `lean_herdr/providers` nimmt seine neuen, nicht ignorierten Dateien mit.
+6. Run: `uv run pytest -q` — Expected: PASS.
+@define-end
+
+@define copies()
+<!-- Re-render the checked-in template copies and the lock in THIS worktree, without the opencode warm-up -->
+Nicht `uv run lean-herdr workspace init --update`: es findet seine Wurzel über
+`git rev-parse --git-common-dir` und schriebe aus einem verknüpften Worktree in den Haupt-Checkout, und
+sein Aufwärmen kann unter opencode 2.0 den geteilten Hintergrund-Service starten (Spec D28, §12).
+
+1. Die Datei `/tmp/lh-copies.py` anlegen (eine vorhandene überschreiben) — mit dem Werkzeug zum Anlegen
+   von Dateien, weder Heredoc noch `python -c` (die Shell-Allowlist lässt beides nicht durch):
+
+       """Re-render this worktree's template copies and lock -- no warm-up, no main checkout."""
+
+       import json
+       from pathlib import Path
+
+       from lean_herdr import initcmd
+
+       initcmd._warm_opencode = lambda root, **_: False
+       print(json.dumps(initcmd.workspace_init(root=Path.cwd(), update=True)))
+
+2. Run (im Root des Worktrees dieses Plans): `uv run python /tmp/lh-copies.py`
+3. Expected: eine JSON-Zeile mit `"ok": true` und `"root"` = `git rev-parse --show-toplevel` (dieser
+   Worktree, nicht der Haupt-Checkout); in `templates` steht kein Eintrag `edited`, `diverged` oder
+   `unknown`. Sonst: den Eintrag im Bericht nennen und mit BLOCKED enden — eine Handänderung an einer
+   Kopie wird nicht überschrieben.
+4. Run: `uv run pytest -q tests/test_templates.py` — Expected: PASS.
 @define-end
 
 @define loc(names)
@@ -60,7 +91,7 @@ Zeile ist ihre Summe).
 <!-- The helpers of Task 1 and Task 10: small scripts instead of commands the controller's allowlist refuses -->
 Die Shell-Allowlist des Controllers kennt weder `cat`, `head`, `awk`, `tr`, `sed`, `env`, `sleep`, `kill`,
 `find`, `ls`, `uniq` noch `python -c`, Heredocs, `$(cat …)` oder `$(< …)`. Was eine Messung davon bräuchte,
-erledigen kleine Skripte unter `{{ dir }}`: `serves.py` und `nokey.py` ohne `lean_herdr`-Import als
+erledigen kleine Skripte unter `{{ dir }}`: `serves.py`, `nokey.py` und `timed.py` ohne `lean_herdr`-Import als
 `/usr/bin/python3 {{ dir }}/<name>.py …`, alle übrigen als `uv run python {{ dir }}/<name>.py …` im Wurzelverzeichnis
 von lean-herdr (WT); der Store unter lean-ctx' Datenverzeichnis ist maschinenweit derselbe. Kein Skript nennt einen
 Schlüssel: `$OPENROUTER_API_KEY` und `$OPENROUTER_MANAGEMENT_KEY` kommen aus der Umgebung. Jede Datei mit dem
@@ -138,10 +169,11 @@ Werkzeug zum Anlegen von Dateien schreiben, Inhalt wörtlich:
 
 `{{ dir }}/tps.py`:
 
-    """tps.py -- Mess-Task 10: the tok/s estimate of the newest OpenRouter session against its top's p50.
+    """tps.py -- Mess-Task 10: the builder's newest OpenRouter session, own tok/s against its top's p50.
 
-    Reads opencode.db read-only, step by step as `observe._tps` will: output plus reasoning over the
-    span from the first text or reasoning start to the last end (else the last tool part).
+    Only `builder` sessions: the newest over OpenRouter could be the orchestrator's or an interactive
+    one. Reads opencode.db read-only, step by step as `observe._tps` will: output plus reasoning over
+    the span from the first text or reasoning start to the last end (else the last tool part).
     """
 
     import json
@@ -154,10 +186,10 @@ Werkzeug zum Anlegen von Dateien schreiben, Inhalt wörtlich:
     oc = sqlite3.connect(f"{OPENCODE_DB.as_uri()}?mode=ro", uri=True)
     head = oc.execute(
         "SELECT id, agent, model FROM session WHERE json_extract(model, '$.providerID') = 'openrouter'"
-        " ORDER BY time_updated DESC LIMIT 1"
+        " AND agent = 'builder' ORDER BY time_updated DESC LIMIT 1"
     ).fetchone()
     if head is None:
-        raise SystemExit("no opencode session over OpenRouter")
+        raise SystemExit("no opencode session of builder over OpenRouter")
     sid, agent, model = head
     slug = json.loads(model)["id"]
     steps: dict = {}
@@ -191,20 +223,24 @@ Werkzeug zum Anlegen von Dateien schreiben, Inhalt wörtlich:
 
 `{{ dir }}/pricelog.py`:
 
-    """pricelog.py SLUG -- per endpoint tag of SLUG: price_log rows, earliest first_seen, latest last_seen."""
+    """pricelog.py SLUG -- per tag of SLUG: price_log rows, then first_seen and last_seen of the newest.
+
+    The last column says whether a later fetch carried the newest row on (`last_seen > first_seen`).
+    """
 
     import sys
 
     from lean_herdr.providers import store
 
     con = store.connect()
-    query = (
-        "SELECT tag, COUNT(*), MIN(first_seen), MAX(last_seen) FROM price_log"
-        " WHERE model = ? GROUP BY tag"
-    )
-    for row in con.execute(query, (sys.argv[1],)):
-        print(tuple(row))
+    query = "SELECT tag, first_seen, last_seen FROM price_log WHERE model = ? ORDER BY tag, first_seen"
+    newest: dict = {}
+    for tag, first, last in con.execute(query, (sys.argv[1],)):
+        count = newest[tag][0] if tag in newest else 0
+        newest[tag] = (count + 1, first, last)
     con.close()
+    for tag, (count, first, last) in sorted(newest.items()):
+        print(tag, count, first, last, last > first)
 
 `{{ dir }}/bound.py`:
 
@@ -317,7 +353,23 @@ Werkzeug zum Anlegen von Dateien schreiben, Inhalt wörtlich:
         if "serve" in argv and "127.0.0.1" in argv and any("opencode" in a for a in argv):
             print(proc.name, " ".join(a for a in argv if a))
 
-Run: `/usr/bin/python3 -m py_compile {{ dir }}/usage.py {{ dir }}/endpoints.py {{ dir }}/activity.py {{ dir }}/tps.py {{ dir }}/pricelog.py {{ dir }}/bound.py {{ dir }}/observed.py {{ dir }}/llmgen.py {{ dir }}/llmrow.py {{ dir }}/activitydays.py {{ dir }}/nokey.py {{ dir }}/serves.py`
+`{{ dir }}/timed.py`:
+
+    """timed.py ROOT COMMAND... -- run COMMAND in ROOT: its wall time and exit code, then its answer.
+
+    A measured value for the report, with no limit; the answer is printed whole.
+    """
+
+    import subprocess
+    import sys
+    import time
+
+    start = time.monotonic()
+    done = subprocess.run(sys.argv[2:], cwd=sys.argv[1], capture_output=True, text=True, check=False)
+    print(f"{time.monotonic() - start:.2f} s, exit {done.returncode}")
+    print(done.stdout.strip())
+
+Run: `/usr/bin/python3 -m py_compile {{ dir }}/usage.py {{ dir }}/endpoints.py {{ dir }}/activity.py {{ dir }}/tps.py {{ dir }}/pricelog.py {{ dir }}/bound.py {{ dir }}/observed.py {{ dir }}/llmgen.py {{ dir }}/llmrow.py {{ dir }}/activitydays.py {{ dir }}/nokey.py {{ dir }}/serves.py {{ dir }}/timed.py`
 — Expected: keine Ausgabe.
 @define-end
 
@@ -429,7 +481,8 @@ Wiederverwendet: `pricing.Request`/`prices_at`/`request_cost`, `observe._request
 - Warnungen stehen nur in `providers list` und `check` und ändern weder Rangfolge noch `ok`; nie in der
   Rückmeldung von `dispatch` oder `workspace up` (D23, §12).
 - Nichts aus Teil D lässt einen Start, `dispatch`, `workspace up` oder einen Commit scheitern: `hooks` wirft nie,
-  `store.record_llm_request` wirft nie und legt die Datenbank nie an, `llm.complete` antwortet unverändert
+  `store.record_llm_request` und `hooks.bind` öffnen die Datenbank mit `mode=rw` ohne `c` und `LLM_BUSY_MS`, legen
+  sie also nie an, und werfen nie; `llm.complete` antwortet unverändert
   (D16, §8). `refresh` sammelt ohne `/activity` — ein Dispatch wartet nie auf `/activity` (§7.2).
 - Ein blockierter Agent bekommt weder Server- noch Tastendruck-Weg; `hooks.bind` liest nur die Session-Datei und
   läuft am Ende von `await_task` auch dann (D27).
@@ -480,20 +533,8 @@ und `providers/observe` im Bericht nennen: Tasks 2–6 legen dort zu.
 
 ### Schritt 3 — Ergebnisse von Mess-Task 9 und 15 aus Plan AB
 
-@call recall_context("lean-herdr AB measurements (opencode 2.0) M9 M15: /api/session/active shape, new session after /clear, PID and agent_id survive /clear")
-
-Expected, von Plan AB, Task 1 festgehalten:
-- M9: die Form von `GET /api/session/active` ist eine der Formen, die `Server.active()` liest; nach einem
-  getippten `/clear` läuft der nächste Prompt in einer neuen Session mit demselben Agent, Modell und Verzeichnis,
-  und `active` nennt sie.
-- M15: PID der Oberfläche und lean-ctx-`agent_id` überleben ein getipptes `/clear`.
-
-Regel: So trägt der Weg dieses Plans — `dispatch.await_task` bindet an jedem Ende die Session aus
-`<agent>.session` (beim Start aus der API, nach `/clear` von `capture_session` über `active` geschrieben; Task 7).
-Herdrs `agent_session` (für opencode 2.0 `null`) liest er nicht. Hätte Plan AB etwas anderes gemessen, wäre er mit
-BLOCKED geendet. Fehlt die Messung im Wissen: den Bericht von Plan AB, Task 1 lesen; steht sie auch dort nicht: im
-Bericht nennen und weiter — die Abnahme von Plan AB (Task 8) hat gezeigt, dass `<agent>.session` nach dem zweiten
-Dispatch die Session des neuen Auftrags nennt.
+Nichts zu tun: M9 und M15 hat Plan AB gemessen, eine Abweichung hätte ihn mit BLOCKED beendet, und kein Ergebnis
+ändert diesen Plan, der allein `<agent>.session` bindet (Task 7).
 
 ### Schritt 4 — Mess-Task 8: `usage.cost` ohne `usage.include`
 
@@ -538,11 +579,19 @@ Expected: eine Zeile mit `steps` ≥ 3, `p50` und `own` gesetzt, `ratio` zwische
 Regeln:
 - `ratio` < 0.5 oder > 2.0: die Näherung weicht systematisch ab — **Regel M10 = nur Drift**: `tps_own` zählt nur
   für `tps_drift`, nicht in §6.3/§6.4; Task 5 führt ihren bedingten Schritt aus.
-- Kein Ergebnis (`no opencode session …`, `steps` < 3, `p50` oder `top` leer): im Wegwerf-Repository aus Plan C,
-  Task 14 (`~/Scripts/lh-providers-probe`) einem `builder` einen weiteren Auftrag geben und abwarten, wie dort in
-  Schritt 4.3 und 5.6 (`lean-herdr dispatch builder --worktree probe-c`, `lean-herdr dispatch order --to
-  builder-probe-c --message …`, `lean-herdr dispatch builder --worktree probe-c --await --task-id <id>
-  --timeout-ms 180000`), dann diesen Schritt wiederholen. Bleibt es leer: BLOCKED.
+- Kein Ergebnis (`no opencode session …`, `steps` < 3, `p50` oder `top` leer): einen Auftrag nachholen, der
+  mindestens drei Schritte über 20 Ausgabetokens und 0,2 s braucht (Datei schreiben, committen, melden) — im
+  Wegwerf-Repository aus Plan C, Task 14 („Darin“: `cd ~/Scripts/lh-providers-probe && …`):
+  1. Darin: `lean-herdr dispatch builder --worktree probe-c` — Expected: `"ok": true`, `agent` `builder-probe-c`.
+  2. Darin: `lean-herdr dispatch order --to builder-probe-c --message "Create notes.txt with one line naming three
+     prime numbers, commit it, then report done."` → Task-ID O, danach
+     `lean-herdr dispatch builder --worktree probe-c --await --task-id O --timeout-ms 180000` — Expected:
+     `state: "completed"`.
+  3. Diesen Schritt (`tps.py`) wiederholen. Bleibt es leer: nach 4. mit BLOCKED enden.
+  4. Aufräumen, was 1. angelegt hat: `<id>` ist `open_workspace_id` des Eintrags mit `branch` `probe-c` in
+     `herdr worktree list --cwd ~/Scripts/lh-providers-probe`; `herdr workspace close <id>`, danach darin
+     `wt remove probe-c --yes`. Run: `/usr/bin/python3 /tmp/lh-d-probe/serves.py` — Expected: kein `serve` mehr aus
+     dem Pane von `builder-probe-c`.
 
 ### Schritt 7 — Festhalten und Aufräumen
 
@@ -550,7 +599,7 @@ Run: `rm -rf /tmp/lh-d-probe`
 
 Die Platzhalter in spitzen Klammern durch die Ergebnisse ersetzen, bevor der Aufruf läuft:
 
-@call remember_decision("lean-herdr providers plan D, task 1: M1 dispatch <n> production LOC after plan C, store <n>, observe <n>. M9/M15 (plan AB): /api/session/active <shape>; a typed /clear starts a new session named by active; TUI PID and agent_id survive it -- plan D binds <agent>.session at the end of await_task. M8 = <plain|include> (usage.cost <with|without> usage.include). M11 providers <equal|equal after normalisation>, activity model = <slug|permaslug|unchecked>. M10 ratio <x> over <n> steps = <counts|drift only>.")
+@call remember_decision("lean-herdr providers plan D, task 1: M1 dispatch <n> production LOC after plan C, store <n>, observe <n>. M8 = <plain|include> (usage.cost <with|without> usage.include). M11 providers <equal|equal after normalisation>, activity model = <slug|permaslug|unchecked>. M10 ratio <x> over <n> steps = <counts|drift only>.")
 @phase-end
 
 @phase "task-2"
@@ -2926,7 +2975,8 @@ Run: `uv run pytest -q tests/providers` — Expected: PASS.
 `tests/test_dispatch_await.py`.
 
 **Consumes:** Tasks 2–4 (`store.bind_session`, `store.bound_sessions`, `observe.collect`); aus Plan C
-`lean_herdr/providers/hooks.py` (`@symbol refresh_llm` mit der Markierung `# part D: collect with /activity here`;
+`store.path`, `store.LLM_BUSY_MS`, `store.SCHEMA_VERSION` und `@symbol read_provider` (Muster für `mode=rw` ohne
+`c`), `lean_herdr/providers/hooks.py` (`@symbol refresh_llm` mit der Markierung `# part D: collect with /activity here`;
 `@symbol reuse` bindet nichts und bleibt, wie es ist), `tests/providers/test_hooks.py` (`pane`, `given`, `reused`,
 `feedback_of`, `refreshes`, `AGENT`, `SLUG`, `AUTO`, `SETTINGS_PATH`); aus Plan AB `opencode.session_path` und
 `opencode.ensure_files_dir` (`<agent>.session`: beim Start aus der Antwort von `POST /api/session`, nach einem
@@ -2938,9 +2988,10 @@ D20, D27, D30.
 
 **Interfaces — Produces:**
 - `hooks.bind(agent: str) -> None` — liest `opencode.session_path(agent)`; steht dort eine Session, Upsert in
-  `session_bind` (`store.bind_session(…, at=time.time())`); keine Datei oder eine leere → nichts, und die Datenbank
-  entsteht nicht; wirft nie. Kein `agent list`, keine Herdr-`agent_session` (für opencode 2.0 `null`), nie
-  `find_session`.
+  `session_bind` (`store.bind_session(…, at=time.time())`) über eine eigene Verbindung wie `llm.py`: `mode=rw`
+  ohne `c`, `LLM_BUSY_MS`, nur bei `user_version == SCHEMA_VERSION`. Keine Datei oder eine leere → nichts; keine
+  Datenbank (kein `[providers]`, kein `openrouter/`-Modell) → nichts, und sie entsteht auch dann nicht; wirft nie.
+  Kein `agent list`, keine Herdr-`agent_session` (für opencode 2.0 `null`), nie `find_session`.
 - `hooks.reuse` bindet nichts (unverändert aus Plan C): die Session des letzten Auftrags ist am Ende von dessen
   `await_task` gebunden.
 - `hooks.refresh_llm` ruft nach den `refresh`-Aufrufen `observe.collect(…, with_activity=True)`; Rückgabe unverändert.
@@ -2970,7 +3021,13 @@ D20, D27, D30.
            opencode.session_path(agent).write_text(session, encoding="utf-8")
 
 
+       def a_store() -> None:
+           """The store a pane on an `openrouter/` model leaves: `bind` writes into it, never creates it."""
+           store.connect().close()
+
+
        def test_bind_takes_the_session_out_of_the_agents_session_file(data_dir):
+           a_store()
            session_file(AGENT, "ses_9\n")
            hooks.bind(AGENT)
            assert bindings() == [("ses_9", AGENT)]
@@ -2978,6 +3035,7 @@ D20, D27, D30.
 
        def test_each_orders_session_is_bound_once(data_dir):
            """After a typed /clear the file names the next order's session: a second row."""
+           a_store()
            session_file(AGENT, "ses_1")
            hooks.bind(AGENT)
            hooks.bind(AGENT)
@@ -2994,11 +3052,19 @@ D20, D27, D30.
            assert not store.path().exists()
 
 
-       @pytest.mark.parametrize("broken", ["session_path", "connect"])
+       def test_without_a_store_the_session_stays_unbound_and_no_store_appears(data_dir):
+           """No `[providers]`, no `openrouter/` model: no store -- and a binding never makes one."""
+           session_file(AGENT, "ses_9")
+           hooks.bind(AGENT)
+           assert not store.path().exists()
+
+
+       @pytest.mark.parametrize("broken", ["session_path", "bind_session"])
        def test_bind_never_raises(data_dir, monkeypatch, broken):
            def boom(*_a, **_kw):
                raise RuntimeError("anything at all")
 
+           a_store()
            session_file(AGENT, "ses_9")
            monkeypatch.setattr(opencode if broken == "session_path" else store, broken, boom)
            hooks.bind(AGENT)
@@ -3079,6 +3145,7 @@ D20, D27, D30.
 
           def test_the_deadline_binds_the_session_captured_while_waiting(served, tmp_path):
               h, proc, server = served
+              store.connect().close()  # the store the provider choice made; a binding never makes it
               server.routes[("GET", "/api/session/active")] = (200, {"data": {"ses_order": {}}})
               assert open_order(h, proc, tmp_path)["error"] == "no_reply"
               assert bound() == [("ses_order", WORKER)]
@@ -3087,6 +3154,7 @@ D20, D27, D30.
           def test_a_blocked_opencode_worker_is_bound_and_otherwise_left_alone(served, tmp_path):
               """The start's session file is all the hook reads: no ring, no server, no second listing."""
               h, proc, server = served
+              store.connect().close()
               proc.replies[("agent", "list")] = {
                   "result": {"agents": [{**WORKING, "agent_status": "blocked"}]}
               }
@@ -3111,29 +3179,40 @@ bleiben muss.
 
 ### Schritt 2 — `lean_herdr/providers/hooks.py`
 
-1. Importe: `from lean_herdr.providers import rank, store` → `from lean_herdr.providers import observe, rank, store`.
+1. Importe: `from lean_herdr.providers import rank, store` → `from lean_herdr.providers import observe, rank, store`;
+   vor `import time` die Zeile `import sqlite3` einfügen.
 2. Vor `def refresh_llm(` einfügen:
 
        def bind(agent: str) -> None:
            """Bind the agent's order session to it -- the end of `await_task` (spec 7.2, D20).
 
            The session comes out of `<agent>.session` alone: the start wrote it from the API, or
-           `capture_session` did in a round of the wait. No file, no binding -- and no store either.
-           Never `agent list`, never Herdr's `agent_session` (null for opencode 2.0), never
-           `find_session`. It only reads a file, so a blocked agent is bound like any other (D27).
+           `capture_session` did in a round of the wait. Never `agent list`, never Herdr's
+           `agent_session` (null for opencode 2.0), never `find_session`. It only reads a file, so a
+           blocked agent is bound like any other (D27). The store opens as `llm.py` opens it --
+           `mode=rw` WITHOUT `c`, `LLM_BUSY_MS`: no file, no store or another schema version, and
+           nothing is bound. A binding never creates the store.
            """
            try:
                session = opencode.session_path(agent).read_text(encoding="utf-8").strip()
                if not session:
                    return
-               con = store.connect()
-               try:
-                   with store.transaction(con):
-                       store.bind_session(con, session, agent, at=time.time())
-               finally:
-                   con.close()
+               con = sqlite3.connect(
+                   f"{store.path().absolute().as_uri()}?mode=rw",
+                   uri=True,
+                   timeout=store.LLM_BUSY_MS / 1000,
+               )
            except Exception:  # noqa: BLE001 -- D16: a missed binding costs a measure, never an answer
                return
+           try:
+               con.execute(f"PRAGMA busy_timeout = {store.LLM_BUSY_MS}")
+               if con.execute("PRAGMA user_version").fetchone()[0] == store.SCHEMA_VERSION:
+                   store.bind_session(con, session, agent, at=time.time())
+                   con.commit()
+           except Exception:  # noqa: BLE001 -- D16
+               return
+           finally:
+               con.close()
 
 
        def _collect(cfg: ProvidersSettings) -> None:
@@ -3185,7 +3264,7 @@ enden — der Rahmen lässt sich nicht weiter kürzen, ohne `hooks` auch für cl
 @call review_change()
 @call py_gate(lean_herdr/providers/hooks.py lean_herdr/dispatch.py tests/providers/test_hooks.py tests/test_dispatch_await.py)
 @call commit("lean_herdr/providers/hooks.py lean_herdr/dispatch.py tests/providers/test_hooks.py tests/test_dispatch_await.py", "feat(providers): bind each order's opencode session when its wait ends and collect with activity on workspace up")
-@call remember_decision("lean-herdr providers plan D: hooks.bind(agent) reads <agent>.session (opencode.session_path) and upserts it into session_bind; no file, no binding and no store; never agent list, agent_session or find_session; never raises. dispatch.await_task calls it in a finally on every exit for kind opencode, hooks imported on the call; hooks.reuse binds nothing; hooks.refresh_llm collects with /activity after ranking.")
+@call remember_decision("lean-herdr providers plan D: hooks.bind(agent) reads <agent>.session (opencode.session_path) and upserts it into session_bind over its own connection like llm.py (mode=rw without c, LLM_BUSY_MS, same schema version); no file or no store, no binding, and it never creates the store; never agent list, agent_session or find_session; never raises. dispatch.await_task calls it in a finally on every exit for kind opencode, hooks imported on the call; hooks.reuse binds nothing; hooks.refresh_llm collects with /activity after ranking.")
 @phase-end
 
 @phase "task-8"
@@ -3406,8 +3485,10 @@ Hat Task 5 **Regel M10 = nur Drift** festgehalten: den Punkt, der mit `- the own
        `auth.json` or a command line. Usage of the same OpenRouter account from another machine lands in that
        bill as if it were this one's; an account used from here alone keeps the comparison honest.
 
-       `lean-herdr.db` also appears without `[providers]`: whenever `dispatch --await` of an opencode worker
-       ends, it binds the session named in `<agent>.session` there, so the order's requests can be read later.
+       `dispatch --await` never creates `lean-herdr.db`: whenever it ends for an opencode worker, it binds the
+       session named in `<agent>.session` there, so the order's requests can be read later -- if the database
+       exists, as it does once a pane started on an `openrouter/` model or `lean-herdr providers` ran. Without
+       it nothing is bound.
 
 2. In der Tabelle unter `## Files outside the repository` die Zeile, die mit `` | `lean-herdr/opencode/<agent>.session` | ``
    beginnt, ersetzen durch:
@@ -3492,8 +3573,11 @@ Run: `mkdir -m 700 /tmp/lh-d-accept`
 1. Darin zweimal hintereinander: `lean-herdr providers apply` — Expected: je `"ok": true`.
 2. Run: `uv run python /tmp/lh-d-accept/pricelog.py SLUG`
 
-   Expected: je Tag eine Zeile mit Anzahl `1` und `MAX(last_seen)` > `MIN(first_seen)`. Hat OpenRouter zwischen den
-   beiden Abrufen einen Preis geändert (Anzahl `2` bei einem Tag): im Bericht nennen und 4.1–4.2 wiederholen.
+   Expected: je Tag eine Zeile `<tag> 1 <first_seen> <last_seen> True` — der zweite Abruf hat die Zeile
+   fortgeschrieben (`last_seen` > `first_seen`), statt eine neue anzulegen. Nennt ein Tag Anzahl `2` und `False`
+   (OpenRouter hat zwischen den beiden Abrufen einen Preis geändert): im Bericht nennen, darin noch einmal
+   `lean-herdr providers apply` und 4.2 wiederholen — Expected dann für diesen Tag `True`: die jüngste Zeile ist
+   fortgeschrieben; die Anzahl bleibt `2`.
 
 ### Schritt 5 — zwei Aufträge an denselben Worker
 
@@ -3506,18 +3590,26 @@ Run: `mkdir -m 700 /tmp/lh-d-accept`
    `lean-herdr dispatch builder --worktree probe-d --await --task-id O1 --timeout-ms 180000` — Expected:
    `state: "completed"`. 5.2 wiederholen — Expected: `file` S1 und genau eine Zeile mit S1 (am Ende von
    `await_task` gebunden).
-4. Darin: `lean-herdr dispatch builder --worktree probe-d` (Wiederverwendung: `/clear` getippt, die Session-Datei
-   vorher gelöscht) — Expected: `"ok": true`, derselbe `pane`. 5.2 wiederholen — Expected: `file None`, die Zeile
-   mit S1 bleibt.
+4. Run: `/usr/bin/python3 /tmp/lh-d-accept/timed.py ~/Scripts/lh-feedback-probe lean-herdr dispatch builder
+   --worktree probe-d` (Wiederverwendung mit `[providers].auto`: `refresh` samt Sammeln, `/clear` getippt, die
+   Session-Datei vorher gelöscht) — Expected: erste Zeile `<s> s, exit 0`, danach die Antwort mit `"ok": true`,
+   derselbe `pane`. Die Sekunden sind ein Messwert ohne Grenze: die Dauer eines Dispatch samt `refresh`, das je
+   Endpoint alle Beobachtungen liest. 5.2 wiederholen — Expected: `file None`, die Zeile mit S1 bleibt.
 5. Einen zweiten Auftrag wie in 5.3 (`notes.txt` um eine Zeile mit drei Quadratzahlen ergänzen) → O2, abwarten —
    Expected: `state: "completed"`. 5.2 wiederholen — Expected: `file` S2 ≠ S1 (von `capture_session` über
    `/api/session/active` erfasst) und zwei Zeilen, S1 und S2.
-6. Darin: `lean-herdr providers list` — Expected: `"ok": true`.
-7. Run: `uv run python /tmp/lh-d-accept/observed.py builder-probe-d`
+6. Run: `/usr/bin/python3 /tmp/lh-d-accept/timed.py ~/Scripts/lh-feedback-probe lean-herdr providers list` —
+   Expected: erste Zeile `<s> s, exit 0` (Messwert ohne Grenze: sammeln und je Endpoint alle Beobachtungen lesen),
+   danach die Antwort mit `"ok": true`.
+7. 5.2 wiederholen — Expected: die Zeilen von S1 und S2 tragen je `ingested_until` > 0 (aus jeder Session hat das
+   Sammeln in 5.6 oder davor mindestens einen Schritt übernommen, also mindestens eine Zeile je Auftrag). Run:
+   `uv run python /tmp/lh-d-accept/observed.py builder-probe-d`
 
-   Expected: Zeilen aus beiden Sessions (mindestens eine je Auftrag); jede trägt ein `tag` und `1` in der dritten
-   Spalte; mindestens eine hat ein `tps`.
-8. In der Ausgabe von 5.6: beim Verbraucher `builder` hat der Endpoint, dessen `tag` gleich `top` ist, `n_tps` > 0.
+   Expected: jede Zeile trägt ein `tag` und `1` in der dritten Spalte; mindestens eine hat ein `tps`.
+8. In der Ausgabe von 5.6: beim Verbraucher `builder` hat der Endpoint, dessen `tag` gleich `target` ist,
+   `n_tps` > 0 — `target` ist die Spitze, die der Pane geladen hat und die die Requests tragen; `top` ist der
+   erste Platz der frischen Rangliste und kann davon abweichen. Tragen die Zeilen aus 5.7 mit `tps` einen anderen
+   `tag` (5.4 hat nachgeladen): den Endpoint dieses Tags prüfen.
 
 Nennt 5.5 `file None` oder nur eine Zeile: die Session des zweiten Auftrags wurde nicht erfasst (etwa weil er vor
 der ersten Runde nach der Klingel endete) — im Bericht nennen und 5.4–5.5 mit einem längeren Auftrag wiederholen;
@@ -3528,8 +3620,8 @@ bleibt es so: BLOCKED.
 1. Run: `uv run python /tmp/lh-d-accept/llmgen.py ~/Scripts/lh-feedback-probe` — Expected: eine Commit-Zeile.
 2. Run: `uv run python /tmp/lh-d-accept/llmrow.py` — Expected: `llm:<LLM>`, das Modell, ein Anbietername und ein
    Betrag > 0.
-3. Darin: `lean-herdr providers list` — Expected: beim Verbraucher `llm:<LLM>` hat der Endpoint mit `tag` gleich `top`
-   `n_cost` ≥ 1.
+3. Darin: `lean-herdr providers list` — Expected: beim Verbraucher `llm:<LLM>` hat der Endpoint mit `tag` gleich
+   `target` `n_cost` ≥ 1 (`target` hat `llm.py` gesendet und trägt die Zeile aus 6.2, nicht unbedingt `top`).
 
 ### Schritt 7 — `/activity`
 
@@ -3548,16 +3640,18 @@ bleibt es so: BLOCKED.
 3. Die Punkte AB und C der Abnahme-Tabelle im Index sind mit Plan AB, Task 8, und Plan C, Task 14, abgenommen; im
    Bericht deren `remember_decision`-Einträge nennen (`@recall lean-herdr plan AB acceptance (opencode 2.0)` und
    `@recall lean-herdr providers plan C acceptance (opencode 2.0)`).
-4. Den Worktree-Workspace von `probe-d` mit `herdr workspace close <id>` schließen, danach darin
-   `wt remove probe-d --yes`. Run: `/usr/bin/python3 /tmp/lh-d-accept/serves.py` — Expected: kein `serve` mehr aus
-   dem Pane von `builder-probe-d`. Das Wegwerf-Repository und der Orchestrator bleiben stehen; der Betreiber räumt
-   sie ab.
+4. Den Worktree-Workspace von `probe-d` schließen: `<id>` ist `open_workspace_id` des Eintrags mit `branch`
+   `probe-d` in `herdr worktree list --cwd ~/Scripts/lh-feedback-probe`; `herdr workspace close <id>`, danach
+   darin `wt remove probe-d --yes`. Run: `/usr/bin/python3 /tmp/lh-d-accept/serves.py` — Expected: kein `serve`
+   mehr aus dem Pane von `builder-probe-d`. Das Wegwerf-Repository und der Orchestrator bleiben stehen; der
+   Betreiber räumt sie ab.
 5. Run: `rm -rf /tmp/lh-d-accept`
 
-Im Bericht: die Zeilen aus 4.2, die Ausgaben von `bound.py` aus 5.2–5.5, die Zeilen aus 5.7, `n_tps` aus 5.8, die
-Zeile aus 6.2 und `n_cost` aus 6.3, die Ausgaben aus 7.1 und 7.2, jede Eskalation.
+Im Bericht: die Zeilen aus 4.2, die Ausgaben von `bound.py` aus 5.2–5.5 und 5.7, die Dauern aus 5.4 (Dispatch
+samt `refresh`) und 5.6 (`providers list`), die Zeilen aus 5.7, `n_tps` aus 5.8, die Zeile aus 6.2 und `n_cost` aus
+6.3, die Ausgaben aus 7.1 und 7.2, jede Eskalation.
 
-@call remember_decision("lean-herdr providers plan D acceptance (opencode 2.0): <probe repo, model, price_log rows per tag, <agent>.session S1 then S2 with both bound at the end of their waits, request_obs rows with tag and prediction from both sessions, n_tps of the top, llm row with provider and actual cost, n_cost of the llm top, activity ok|no_management_key>")
+@call remember_decision("lean-herdr providers plan D acceptance (opencode 2.0): <probe repo, model, price_log rows per tag, <agent>.session S1 then S2 with both bound at the end of their waits, request_obs rows with tag and prediction from both sessions, n_tps of the loaded top, llm row with provider and actual cost, n_cost of the llm target, dispatch with refresh <s> s, providers list <s> s, activity ok|no_management_key>")
 
 Die Platzhalter in spitzen Klammern durch die beobachteten Werte ersetzen, bevor der Aufruf läuft.
 @phase-end
