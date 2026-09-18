@@ -9,7 +9,9 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,9 +20,11 @@ from lean_herdr import opencode
 from lean_herdr.herdr import Herdr
 from lean_herdr.opencode import (
     CONFIG_ENV,
+    KILL_JOB_LINE,
     NO_SERVER,
     PASSWORD_ENV,
     SESSION_TIMEOUT_S,
+    VERIFY_CALL_TIMEOUT_S,
     VERIFY_INTERVAL_S,
     Launch,
     Server,
@@ -38,11 +42,13 @@ from lean_herdr.opencode import (
     serve_line,
     server_for,
     session_path,
+    start,
     verify,
 )
 from tests.doubles import (
     STUB_SESSION,
     Clock,
+    Completed,
     FakeProc,
     StubServer,
     process_info,
@@ -655,6 +661,192 @@ def test_a_claude_session_is_read_from_the_listing_without_asking(herdr_proc, mo
     error = last_error(h, "claude", "builder", listing, ROOT, role="builder", rang_at=1.0)
     assert error == "claude:ses_c:/repo"
     assert not proc.called_with("pane", "process-info")
+
+
+# -- start ---------------------------------------------------------------------------------
+
+STARTED = {"ok": True, "reply": {"agent": "builder"}}
+
+
+@dataclass
+class Starts:
+    """Stands in for `herdr.start_agent`: answers in turn, records every call.
+
+    `had_session` says whether `<name>.session` existed when the TUI was started.
+    """
+
+    answers: list[dict[str, Any]]
+    calls: list[dict[str, Any]] = field(default_factory=list)
+
+    def __call__(self, _herdr: Any, name: str, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append({"name": name, "had_session": session_path(name).exists(), **kwargs})
+        return self.answers[min(len(self.calls), len(self.answers)) - 1]
+
+
+@pytest.fixture
+def starting(monkeypatch, herdr_proc, stub) -> SimpleNamespace:
+    """`start` against `stub`: the launch's port is the stub's, and so is every new one."""
+    h, proc = herdr_proc
+    starts = Starts(answers=[STARTED])
+    monkeypatch.setattr(opencode, "start_agent", starts)
+    monkeypatch.setattr(opencode, "free_port", lambda: stub.port)
+    launch = Launch(
+        env={CONFIG_ENV: "/d/builder.json"}, setup="export ...", port=stub.port, secret=SECRET
+    )
+    return SimpleNamespace(
+        herdr=h, proc=proc, starts=starts, stub=stub, launch=launch, clock=Clock()
+    )
+
+
+def run(s: SimpleNamespace, *, retry=True, budget=45.0, kind="opencode", launch=None, **rest):
+    return start(
+        s.herdr,
+        "builder",
+        launch or s.launch,
+        pane="w1:p6",
+        agent_args=["--base"],
+        role="builder",
+        model="openrouter/z-ai/glm-5.3",
+        cwd=ROOT,
+        retry=retry,
+        verify_timeout_s=budget,
+        kind=kind,
+        retry_timeout_ms=45_000,
+        sleep=s.clock.sleep,
+        now=s.clock.now,
+        **rest,
+    )
+
+
+def typed(proc: FakeProc) -> list[str]:
+    return [c[4] for c in proc.calls if c[1:3] == ["pane", "run"]]
+
+
+def test_a_claude_pane_starts_as_before_without_a_server(starting):
+    assert run(starting, kind="claude", launch=NO_SERVER) == STARTED
+    assert starting.starts.calls[0]["agent_args"] == ["--base"]
+    assert typed(starting.proc) == []
+    assert starting.stub.seen == []
+
+
+def test_an_opencode_pane_gets_its_server_its_first_session_and_then_the_tui(starting):
+    port = starting.stub.port
+    assert run(starting) == {**STARTED, "session": STUB_SESSION}
+    assert typed(starting.proc) == [serve_line(port)]
+    assert [(m, p) for m, p, _pw, _b in starting.stub.seen] == [
+        ("GET", "/api/info"),
+        ("POST", "/api/session"),
+    ]
+    assert starting.stub.seen[-1][3] == {
+        "agent": "builder",
+        "model": GLM,
+        "location": {"directory": "/repo"},
+    }
+    call = starting.starts.calls[0]
+    assert call["agent_args"] == [
+        "--base",
+        "--server",
+        f"http://127.0.0.1:{port}",
+        "--session",
+        STUB_SESSION,
+    ]
+    assert call["had_session"] is True, "the session file before the TUI"
+    assert session_path("builder").read_text(encoding="utf-8") == STUB_SESSION
+
+
+def test_the_tui_start_gets_every_other_argument_of_start_agent(starting):
+    def blocked(_pane: str) -> None:
+        return None
+
+    run(starting, blocked=blocked, first_timeout_ms=6_000)
+    call = starting.starts.calls[0]
+    assert (call["kind"], call["pane"], call["blocked"]) == ("opencode", "w1:p6", blocked)
+    assert (call["first_timeout_ms"], call["retry_timeout_ms"]) == (6_000, 45_000)
+
+
+def test_a_launch_without_a_password_is_opencode_no_server_and_types_nothing(starting):
+    launch = Launch(env={CONFIG_ENV: "/d/builder.json"}, setup="", port=0, secret="")
+    assert run(starting, launch=launch) == {"ok": False, "error": "opencode_no_server"}
+    assert typed(starting.proc) == [] and starting.starts.calls == []
+
+
+def test_a_server_line_the_pane_refused_is_pane_run_failed(starting):
+    starting.proc.replies[("pane", "run")] = Completed(returncode=1, stderr="pane not found")
+    assert run(starting) == {"ok": False, "error": "pane_run_failed"}
+    assert starting.starts.calls == [] and starting.stub.seen == []
+
+
+def test_a_silent_server_gets_a_second_one_on_a_new_port(starting):
+    with serve(StubServer(secret=SECRET)) as silent:
+        silent.routes[("GET", "/api/info")] = (503, None)
+        launch = Launch(env={}, setup="export ...", port=silent.port, secret=SECRET)
+        assert run(starting, launch=launch, budget=1.0)["session"] == STUB_SESSION
+    port = starting.stub.port
+    assert typed(starting.proc) == [serve_line(silent.port), KILL_JOB_LINE, serve_line(port)]
+    assert starting.starts.calls[0]["agent_args"][-3] == f"http://127.0.0.1:{port}"
+
+
+def test_a_session_the_server_would_not_create_gets_a_second_server(starting):
+    starting.stub.routes[("POST", "/api/session")] = [
+        (500, None),
+        (200, {"data": {"id": "ses_second"}}),
+    ]
+    assert run(starting)["session"] == "ses_second"
+    port = starting.stub.port
+    assert typed(starting.proc) == [serve_line(port), KILL_JOB_LINE, serve_line(port)]
+
+
+def test_two_silent_servers_are_opencode_no_server(starting):
+    starting.stub.routes[("GET", "/api/info")] = (503, None)
+    assert run(starting, budget=1.0) == {"ok": False, "error": "opencode_no_server"}
+    assert len(typed(starting.proc)) == 3 and starting.starts.calls == []
+    assert not session_path("builder").exists()
+
+
+def test_two_refused_sessions_are_opencode_no_session(starting):
+    starting.stub.routes[("POST", "/api/session")] = (500, None)
+    assert run(starting) == {"ok": False, "error": "opencode_no_session"}
+    assert starting.starts.calls == []
+
+
+def test_the_keystroke_takes_no_second_server(starting):
+    starting.stub.routes[("GET", "/api/info")] = (503, None)
+    assert run(starting, retry=False, budget=1.0) == {"ok": False, "error": "opencode_no_server"}
+    assert typed(starting.proc) == [serve_line(starting.stub.port)]
+
+
+def test_the_first_session_waits_its_own_deadline_or_what_the_keystroke_has_left(
+    starting, monkeypatch
+):
+    asked: list[float] = []
+    real = Server.create_session
+
+    def spy(self: Server, **kwargs: Any) -> str | None:
+        asked.append(kwargs["timeout_s"])
+        return real(self, **kwargs)
+
+    monkeypatch.setattr(opencode.Server, "create_session", spy)
+    run(starting)
+    answers = [(503, None), (503, None), (200, {"version": "2.0.6"})]
+    starting.stub.routes[("GET", "/api/info")] = list(answers)
+    run(starting, retry=False, budget=6.0)
+    starting.stub.routes[("GET", "/api/info")] = list(answers)
+    run(starting, retry=False, budget=0.4)
+    assert asked == [SESSION_TIMEOUT_S, 6.0 - 2 * VERIFY_INTERVAL_S, VERIFY_CALL_TIMEOUT_S]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"ok": False, "error": "agent_blocked", "dialog": "Allow?"},
+        {"ok": False, "error": "agent_start_failed"},
+        {"ok": False, "error": "opencode_stuck"},
+    ],
+    ids=["blocked", "refused", "stuck"],
+)
+def test_a_failed_tui_start_comes_back_untouched(starting, failure):
+    starting.starts.answers[:] = [failure]
+    assert run(starting) == failure
 
 
 # -- imports ---------------------------------------------------------------------

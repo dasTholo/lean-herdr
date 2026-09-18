@@ -12,9 +12,10 @@ from lean_herdr.herdr import (
     FIRST_START_TIMEOUT_MS,
     HERDR_MAX_TIMEOUT_MS,
     HERDR_MIN_TIMEOUT_MS,
+    INTERRUPT_KEY,
     PANE_FREE_TIMEOUT_S,
     Herdr,
-    _free_pane,
+    free_pane,
     start_agent,
     timeout_ms_for,
 )
@@ -109,8 +110,13 @@ def test_ratio_appears_only_when_set(monkeypatch):
 
 def test_pane_send_keys_puts_the_pane_id_first(fake):
     """The id is positional -- `--pane` here is exit 2."""
-    h(fake).pane_send_keys("w8:p5", "ctrl-c")
-    assert fake.calls == [["herdr", "pane", "send-keys", "w8:p5", "ctrl-c"]]
+    h(fake).pane_send_keys("w8:p5", "ctrl+c")
+    assert fake.calls == [["herdr", "pane", "send-keys", "w8:p5", "ctrl+c"]]
+
+
+def test_the_interrupt_is_the_key_herdr_takes():
+    """herdr 0.9.1 answers `ctrl-c` with `invalid_key`; `ctrl+c` goes through (2026-09-18)."""
+    assert INTERRUPT_KEY == "ctrl+c"
 
 
 def test_pane_run_puts_the_pane_id_first_and_answers_with_the_exit_code(fake):
@@ -410,7 +416,7 @@ def test_a_hung_start_is_aborted_and_the_second_attempt_carries_it(monkeypatch):
         "reply": STARTED,
         "retried": True,
     }
-    assert proc.called_with("pane", "send-keys", "w8:p5", "ctrl-c")
+    assert proc.called_with("pane", "send-keys", "w8:p5", INTERRUPT_KEY)
     starts = [c for c in proc.calls if c[1:3] == ["agent", "start"]]
     assert len(starts) == 2
     assert starts[0][starts[0].index("--timeout") + 1] == str(FIRST_START_TIMEOUT_MS)
@@ -429,9 +435,10 @@ def test_free_pane_sends_both_keys_before_it_may_end_on_an_empty_agent_list(monk
         clock=clock,
         script={("agent", "list"): (0.0, [{"result": {"agents": []}}])},
     )
-    _free_pane(Herdr(runner=proc), "w8:p5", sleep=clock.sleep, now=clock.now)
+    free_pane(Herdr(runner=proc), "w8:p5", sleep=clock.sleep, now=clock.now)
     keys = [c for c in proc.calls if c[1:3] == ["pane", "send-keys"]]
     assert len(keys) == 2, "the second ctrl-c must still go out on an empty agent_list()"
+    assert [key[3:] for key in keys] == [["w8:p5", INTERRUPT_KEY]] * 2
     assert clock.t >= PANE_FREE_TIMEOUT_S / 2, "must not return before the second key's deadline"
 
 
@@ -600,7 +607,7 @@ def test_a_hang_that_answered_with_a_body_is_still_opencode_stuck(monkeypatch):
         },
     )
     assert _helper(proc, clock) == {"ok": False, "error": "opencode_stuck"}
-    assert proc.called_with("pane", "send-keys", "w8:p5", "ctrl-c")
+    assert proc.called_with("pane", "send-keys", "w8:p5", INTERRUPT_KEY)
 
 
 def test_agent_read_returns_the_plain_text_herdr_prints(fake):

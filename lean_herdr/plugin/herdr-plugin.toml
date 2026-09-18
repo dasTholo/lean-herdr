@@ -1,7 +1,7 @@
 id = "lean.herdr"
 name = "lean-herdr context"
 version = "0.1.0"
-min_herdr_version = "0.8.0"
+min_herdr_version = "0.9.1"
 description = "Shows the lean-ctx context per pane and workspace and carries it across server restarts."
 platforms = ["linux", "macos"]
 

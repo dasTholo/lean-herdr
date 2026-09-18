@@ -35,13 +35,13 @@ import tempfile
 import time
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from lean_herdr.export import OPENCODE_DB, find_error, session_error, session_id_from_agent_list
-from lean_herdr.herdr import Herdr
+from lean_herdr.herdr import Herdr, start_agent
 from lean_herdr.orderlog import lean_ctx_data_dir
 
 CONFIG_ENV = "OPENCODE_CONFIG"
@@ -531,3 +531,103 @@ def last_error(
     if history is not None:
         return find_error(history)
     return session_error("opencode", session, root)
+
+
+def _first_session(
+    herdr: Herdr,
+    pane: str,
+    port: int,
+    secret: str,
+    *,
+    role: str,
+    model: str,
+    cwd: str | Path,
+    budget_s: float,
+    keystroke: bool,
+    sleep: Callable[[float], None],
+    now: Callable[[], float],
+) -> tuple[str | None, str]:
+    """One server and its first session: (session id, "") or (None, the error's name)."""
+    if not herdr.pane_run(pane, serve_line(port)):
+        return None, "pane_run_failed"
+    typed = now()
+    if not verify(port, secret, budget_s, sleep=sleep, now=now):
+        return None, NO_SERVER_ERROR
+    deadline = SESSION_TIMEOUT_S
+    if keystroke:
+        # Herdr's handler process: what is left of the one budget, and no less than a call.
+        left = budget_s - (now() - typed)
+        deadline = min(SESSION_TIMEOUT_S, max(left, VERIFY_CALL_TIMEOUT_S))
+    session = Server(port, secret).create_session(
+        agent=role, model=model_ref(model), directory=cwd, timeout_s=deadline
+    )
+    return (session, "") if session else (None, NO_SESSION_ERROR)
+
+
+def start(
+    herdr: Herdr,
+    name: str,
+    launch: Launch,
+    *,
+    pane: str,
+    agent_args: Sequence[str],
+    role: str,
+    model: str,
+    cwd: str | Path,
+    retry: bool,
+    verify_timeout_s: float,
+    **start_kwargs: Any,
+) -> dict[str, Any]:
+    """The one start of every pane: for opencode its server, the first session, then the TUI.
+
+    `start_kwargs` are `herdr.start_agent`'s own (`kind`, the budgets,
+    `blocked`, `sleep`, `now`); claude goes straight there, as before.
+
+    opencode: `serve_line` typed into the pane, `verify` up to
+    `verify_timeout_s` after the typing, then the first session with the
+    role's agent, its model and the directory `cwd`. Here the server loads the
+    project and its plugin -- the bootstrap that hung on a project's first
+    start under 1.x. A silent server, or a session it would not create, gets
+    one more attempt with `retry`: KILL_JOB_LINE ends this server -- an aborted
+    bootstrap warms the project, as it did in 1.x -- and a new one starts on a
+    new port. The TUI is not running yet, so no `free_pane`. A second failure,
+    or the first without `retry` (the keystroke, whose first session gets only
+    what is left of `verify_timeout_s`), is `opencode_no_server` or
+    `opencode_no_session`. Then `<name>.session`, and `start_agent` with
+    `--server <url> --session <id>` behind `agent_args`: its answers come back
+    untouched, a start that worked with `session` beside them.
+    """
+    if start_kwargs.get("kind") != "opencode":
+        return start_agent(herdr, name, pane=pane, agent_args=agent_args, **start_kwargs)
+    if not launch.port:
+        return {"ok": False, "error": NO_SERVER_ERROR}
+    attempt = functools.partial(
+        _first_session,
+        herdr,
+        pane,
+        secret=launch.secret,
+        role=role,
+        model=model,
+        cwd=cwd,
+        budget_s=verify_timeout_s,
+        keystroke=not retry,
+        sleep=start_kwargs.get("sleep", time.sleep),
+        now=start_kwargs.get("now", time.monotonic),
+    )
+    port = launch.port
+    session, error = attempt(port)
+    if session is None and retry and error != "pane_run_failed":
+        herdr.pane_run(pane, KILL_JOB_LINE)
+        try:
+            port = free_port()
+        except OSError:
+            return {"ok": False, "error": error}
+        session, error = attempt(port)
+    if session is None:
+        return {"ok": False, "error": error}
+    _remember(name, session)
+    server_args = ["--server", Server(port, launch.secret).url, "--session", session]
+    started = start_agent(
+        herdr, name, pane=pane, agent_args=[*agent_args, *server_args], **start_kwargs
+    )
+    return {**started, "session": session} if started["ok"] else started

@@ -66,9 +66,13 @@ AGENT_START_REFUSAL_S = AGENT_START_ATTEMPTS * AGENT_START_INTERVAL_S + 1.0
 #: the full `ready_timeout_s` before doing anything about it.
 FIRST_START_TIMEOUT_MS = 12_000
 
-#: How long `ctrl-c` gets to clear the pane before the second attempt.
+#: How long the interrupt gets to clear the pane before the second attempt.
 PANE_FREE_TIMEOUT_S = 6.0
 PANE_FREE_INTERVAL_S = 0.5
+
+#: The key `free_pane` sends. herdr 0.9.1 refuses `ctrl-c` with `invalid_key:
+#: unsupported key ctrl-c` and takes `ctrl+c` (measured 2026-09-18).
+INTERRUPT_KEY = "ctrl+c"
 
 
 def timeout_ms_for(seconds: float) -> int:
@@ -371,14 +375,17 @@ class Herdr:
         )
 
 
-def _free_pane(
+def free_pane(
     herdr: Herdr,
     pane: str,
     *,
     sleep: Callable[[float], None],
     now: Callable[[], float],
 ) -> None:
-    """`ctrl-c` the pane, then wait until no agent claims it any more.
+    """INTERRUPT_KEY into the pane, then wait until no agent claims it any more.
+
+    Public: ending a TUI on purpose -- to start it again on a new server --
+    goes the same way as ending a hung start.
 
     The pane STAYS. Aborting the process rather than closing the tile is
     what keeps the layout still and the pane id in the result stable --
@@ -399,7 +406,7 @@ def _free_pane(
     The deadline is a ceiling, not a promise: when it passes with the pane
     still taken, this returns anyway and lets the second attempt say so.
     """
-    herdr.pane_send_keys(pane, "ctrl-c")
+    herdr.pane_send_keys(pane, INTERRUPT_KEY)
     started_at = now()
     deadline = started_at + PANE_FREE_TIMEOUT_S
     again_at = started_at + PANE_FREE_TIMEOUT_S / 2
@@ -407,7 +414,7 @@ def _free_pane(
     while True:
         sleep(PANE_FREE_INTERVAL_S)
         if not again and now() >= again_at:
-            herdr.pane_send_keys(pane, "ctrl-c")
+            herdr.pane_send_keys(pane, INTERRUPT_KEY)
             again = True
         if now() >= deadline:
             return
@@ -472,7 +479,7 @@ def start_agent(
     the next press is the one that carries.
 
     `blocked` is asked whenever an attempt ends without an agent: after the
-    first one BEFORE `_free_pane`, whose `ctrl-c` would be a keystroke into a
+    first one BEFORE `free_pane`, whose `ctrl-c` would be a keystroke into a
     dialog, and after the second one before the hang is named. A text back
     means a dialog waits for a human -- `agent_blocked`, no further attempt,
     and nothing here answers it. A claude start that meets its folder-trust
@@ -509,7 +516,7 @@ def start_agent(
         return {"ok": False, "error": "agent_start_failed"}
     if retry_timeout_ms <= 0:
         return {"ok": False, "error": "opencode_stuck"}
-    _free_pane(herdr, pane, sleep=sleep, now=now)
+    free_pane(herdr, pane, sleep=sleep, now=now)
     reply = herdr.agent_start(
         name,
         kind=kind,
