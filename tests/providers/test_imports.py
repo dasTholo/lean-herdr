@@ -1,0 +1,36 @@
+"""What an import drags in -- each in a fresh interpreter, because this one has imported everything."""
+
+import subprocess
+import sys
+
+import pytest
+
+
+def loaded_after(statement: str) -> set[str]:
+    code = f"{statement}\nimport sys\nprint(' '.join(sorted(sys.modules)))"
+    proc = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=True
+    )
+    return set(proc.stdout.split())
+
+
+def of_the_package(modules: set[str]) -> set[str]:
+    return {
+        name
+        for name in modules
+        if name == "lean_herdr.providers" or name.startswith("lean_herdr.providers.")
+    }
+
+
+def test_the_store_pulls_no_other_module_of_the_package():
+    """`llm.py` imports the store on the commit path, and nothing more (spec 1.3)."""
+    assert of_the_package(loaded_after("import lean_herdr.providers.store")) == {
+        "lean_herdr.providers",
+        "lean_herdr.providers.store",
+    }
+
+
+@pytest.mark.parametrize("module", ["lean_herdr.report", "lean_herdr.dispatch"])
+def test_the_worker_path_loads_nothing_of_the_package(module):
+    """`report` runs on every worker step and imports `dispatch` at module level (spec 1.3)."""
+    assert of_the_package(loaded_after(f"import {module}")) == set()
