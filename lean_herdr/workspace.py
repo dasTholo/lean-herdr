@@ -334,11 +334,12 @@ def workspace_up(*, root: Path | None = None, herdr: Herdr | None = None) -> dic
 
     This one DOES raise, and it is the one place in this module that
     does: an unreadable config leaves through `read_settings`,
-    `settings_for`, `models_settings`, `llm_settings` or
-    `workspace_settings`, and a root that is no repository through
-    `canonical_root`. Every one of them runs BEFORE `start_orchestrator`;
-    after the start nothing raises (`check()` never does), so a started
-    orchestrator's pane and agent id always reach the caller. `main()`
+    `settings_for`, `models_settings`, `llm_settings`,
+    `providers_settings` or `workspace_settings`, and a root that is no
+    repository through `canonical_root`. Every one of them runs BEFORE
+    `start_orchestrator`; after the start nothing raises (neither
+    `check()` nor `refresh_llm()` ever does), so a started orchestrator's
+    pane and agent id always reach the caller. `main()`
     turns the raise into `config_error:` -- a config the operator cannot
     read must not be answered with defaults.
 
@@ -383,8 +384,8 @@ def workspace_up(*, root: Path | None = None, herdr: Herdr | None = None) -> dic
         #
         # Imported on the call, like `initcmd` above it and for the same
         # reason: `catalog` reaches urllib, llm AND dispatch, and the common
-        # path -- `auto` off, the default -- returns above without paying for
-        # any of it.
+        # path -- `auto` off, the default -- skips this block without paying
+        # for any of it.
         from lean_herdr.catalog import check
         from lean_herdr.llm import GENERATE_EFFORT, PREREVIEW_EFFORT
 
