@@ -104,3 +104,34 @@
 # min_context = 0              # context_length, 0 = no floor
 # requires = ["reasoning"]     # supported_parameters. `tools` is NOT in here:
 #                              # both jobs on [llm].model use zero tools
+
+# [providers] needs an OpenRouter key ($OPENROUTER_API_KEY or opencode's
+# auth.json). It ranks the OpenRouter endpoints of every opencode role with an
+# `openrouter/` model, and of both [llm] models, by what your own recent
+# requests would cost there, and pins that order (fallbacks stay allowed).
+# OpenRouter itself demotes an endpoint under 95 % uptime. Off by default --
+# without `auto = true` neither a start nor `workspace up` fetches anything.
+# `lean-herdr providers list | check | apply` run either way.
+
+# [providers]
+# auto = false                 # true: starts, reuses and `workspace up` re-rank
+# max_age_min = 10.0           # fetch a model's endpoints at most this often
+# min_uptime = 0.0             # percent, over 30 min and 1 day; 0 = no floor
+# min_throughput_p50 = 0.0     # tokens per second; 0 = no floor
+# max_latency_p50_s = 0.0      # seconds to the first token; 0 = no ceiling
+# quantizations = ["fp8", "mxfp8", "fp16", "bf16", "fp32", "unknown"]
+# switch_tolerance = 0.25      # a cheaper endpoint may be this much slower
+# mix_sessions = 20            # a role's last sessions set its token mix
+# mix_input = 0.30             # a role without sessions: prompt shares,
+# mix_cache_read = 0.69        #   their sum above 0 ...
+# mix_cache_write = 0.0
+# mix_output = 0.01            #   ... and output per prompt token
+# llm_mix_input = 0.97         # an [llm] model without observed requests
+# llm_mix_output = 0.03
+# default_prompt_tokens = 20000  # prompt tokens of that default request
+# max_price_factor = 0.0       # 0 = off; else a price cap, factor x dearest listed
+# history_days = 30            # how long observed requests and prices stay
+# min_samples = 20             # own measurements before they correct a rank
+# cost_factor_cap = 2.0        # observed/predicted cost held in [1/cap, cap]
+# drift_warn = 0.2             # warn when observed and predicted part by more
+# fallback_warn = 0.1          # warn when more requests than this fall back

@@ -797,3 +797,157 @@ def test_a_role_problem_is_named_in_the_order_dispatch_checks(tmp_path):
     (tmp_path / "opencode.jsonc").write_text('{"agent": {"refactorer": {}}}\n', encoding="utf-8")
     for kind in KINDS:
         assert role_problem(tmp_path, "refactorer", kind, prompt) is None
+
+
+# -- providers: [providers] ------------------------------------------------
+
+
+def test_providers_block_is_a_known_root_key():
+    """Without "providers" in ROOT_KEYS every config carrying the block fails."""
+    assert "providers" in ROOT_KEYS
+    assert settings_for("builder", {"providers": {"auto": True}}).profile == "standard"
+
+
+def test_no_providers_section_means_every_default():
+    from lean_herdr.settings import ProvidersSettings, providers_settings
+
+    values = providers_settings({})
+    assert values == ProvidersSettings()
+    assert values.auto is False
+    assert values.quantizations == ("fp8", "mxfp8", "fp16", "bf16", "fp32", "unknown")
+
+
+def test_a_valid_providers_block_arrives_typed():
+    """Whole numbers where a float is meant become floats; the list becomes a tuple."""
+    from lean_herdr.settings import providers_settings
+
+    values = providers_settings(
+        {
+            "providers": {
+                "auto": True,
+                "max_age_min": 5,
+                "min_uptime": 95,
+                "switch_tolerance": 0,
+                "max_price_factor": 1.5,
+                "quantizations": ["fp8", "bf16"],
+                "mix_sessions": 5,
+                "default_prompt_tokens": 0,
+            }
+        }
+    )
+    assert values.auto is True
+    assert values.max_age_min == 5.0 and isinstance(values.max_age_min, float)
+    assert values.min_uptime == 95.0
+    assert values.switch_tolerance == 0.0
+    assert values.max_price_factor == 1.5
+    assert values.quantizations == ("fp8", "bf16")
+    assert values.mix_sessions == 5 and values.default_prompt_tokens == 0
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"auto": "yes"},
+        {"max_age_min": 0},
+        {"max_age_min": True},
+        {"min_uptime": 101},
+        {"min_uptime": -1},
+        {"min_throughput_p50": -0.5},
+        {"max_latency_p50_s": "3"},
+        {"quantizations": "fp8"},
+        {"quantizations": []},
+        {"quantizations": ["fp7"]},
+        {"quantizations": [8]},
+        {"switch_tolerance": 1},
+        {"switch_tolerance": -0.1},
+        {"mix_sessions": 0},
+        {"mix_sessions": 1.5},
+        {"mix_sessions": True},
+        {"mix_input": 1.5},
+        {"mix_output": -0.1},
+        {"llm_mix_input": 0},
+        {"llm_mix_output": 2},
+        {"default_prompt_tokens": -1},
+        {"default_prompt_tokens": 1.5},
+        {"max_price_factor": 0.5},
+        {"history_days": 0},
+        {"min_samples": 0},
+        {"cost_factor_cap": 0.5},
+        {"drift_warn": 0},
+        {"drift_warn": 1},
+        {"fallback_warn": 1.5},
+        {"strict": True},
+    ],
+    ids=[
+        "auto-not-bool",
+        "max_age_min-zero",
+        "max_age_min-bool",
+        "min_uptime-over-100",
+        "min_uptime-negative",
+        "min_throughput_p50-negative",
+        "max_latency_p50_s-string",
+        "quantizations-not-a-list",
+        "quantizations-empty",
+        "quantizations-unknown-value",
+        "quantizations-not-strings",
+        "switch_tolerance-one",
+        "switch_tolerance-negative",
+        "mix_sessions-zero",
+        "mix_sessions-not-whole",
+        "mix_sessions-bool",
+        "mix_input-over-one",
+        "mix_output-negative",
+        "llm_mix_input-zero",
+        "llm_mix_output-over-one",
+        "default_prompt_tokens-negative",
+        "default_prompt_tokens-not-whole",
+        "max_price_factor-between-zero-and-one",
+        "history_days-zero",
+        "min_samples-zero",
+        "cost_factor_cap-under-one",
+        "drift_warn-zero",
+        "drift_warn-one",
+        "fallback_warn-over-one",
+        "unknown-key",
+    ],
+)
+def test_a_wrong_providers_value_is_loud(block):
+    from lean_herdr.settings import providers_settings
+
+    with pytest.raises(SettingsError, match="providers"):
+        providers_settings({"providers": block})
+
+
+def test_the_prompt_shares_must_not_all_be_zero():
+    """A default request without a prompt token has no price at all (spec 6.1)."""
+    from lean_herdr.settings import providers_settings
+
+    with pytest.raises(SettingsError, match="mix_input"):
+        providers_settings(
+            {"providers": {"mix_input": 0.0, "mix_cache_read": 0.0, "mix_cache_write": 0.0}}
+        )
+
+
+def test_the_providers_section_must_be_a_table():
+    from lean_herdr.settings import providers_settings
+
+    with pytest.raises(SettingsError, match="not a table"):
+        providers_settings({"providers": "on"})
+
+
+def test_the_template_documents_every_providers_key_at_its_default():
+    """Uncommented, the template's `[providers]` block is exactly the built-in defaults."""
+    import tomllib
+
+    from lean_herdr.settings import PROVIDERS_ALLOWED, ProvidersSettings, providers_settings
+
+    template = Path(__file__).resolve().parents[1] / "lean_herdr" / "templates" / "config.toml"
+    lines = template.read_text(encoding="utf-8").splitlines()
+    block = []
+    for line in lines[lines.index("# [providers]") :]:
+        if not line.startswith("# "):
+            break
+        block.append(line[2:])
+    data = tomllib.loads("\n".join(block))
+    assert set(data["providers"]) == set(PROVIDERS_ALLOWED)
+    assert providers_settings(data) == ProvidersSettings()

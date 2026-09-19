@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import re
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
@@ -129,8 +130,8 @@ _NO_BOOL = ("ratio", "ready_timeout_s")
 
 ALLOWED = frozenset(f.name for f in fields(RoleSettings))
 
-#: The only six keys the top level of the file may carry.
-ROOT_KEYS = ("default", "roles", "llm", "workspace", "models", "routing")
+#: The only seven keys the top level of the file may carry.
+ROOT_KEYS = ("default", "roles", "llm", "workspace", "models", "routing", "providers")
 
 #: The two runtimes a role prompt is written for. `dispatch --kind` and
 #: `[roles.<role>].kind` read the SAME tuple -- two lists would let a
@@ -544,6 +545,146 @@ def models_settings(data: dict[str, Any] | None = None) -> ModelsSettings:
         # of thing that works until somebody appends to it.
         values["requires"] = tuple(wanted)
     return ModelsSettings(**values)
+
+
+#: OpenRouter's quantization values -- what `[providers].quantizations` may name. The
+#: documented list plus `mxfp8`, which endpoints serve live (spec 1.2 D4).
+QUANTIZATIONS = ("int4", "int8", "fp4", "fp6", "fp8", "mxfp8", "fp16", "bf16", "fp32", "unknown")
+
+
+@dataclass(frozen=True)
+class ProvidersSettings:
+    """`[providers]` -- which OpenRouter endpoint serves each opencode role and `[llm]` model.
+
+    Needs an OpenRouter key. `auto = false` is the default and the whole safety: without it
+    neither a start nor `workspace up` fetches or ranks anything; `lean-herdr providers
+    apply` runs either way, and a pane whose target order changed reloads it on its next
+    reuse regardless (spec 1.2 D10). Every threshold's 0 means NO threshold. The last five
+    keys belong to the observed values (spec 7) and are validated here like the rest.
+    """
+
+    auto: bool = False
+    max_age_min: float = 10.0
+    min_uptime: float = 0.0
+    min_throughput_p50: float = 0.0
+    max_latency_p50_s: float = 0.0
+    quantizations: tuple[str, ...] = ("fp8", "mxfp8", "fp16", "bf16", "fp32", "unknown")
+    switch_tolerance: float = 0.25
+    mix_sessions: int = 20
+    mix_input: float = 0.30
+    mix_cache_read: float = 0.69
+    mix_cache_write: float = 0.0
+    mix_output: float = 0.01
+    llm_mix_input: float = 0.97
+    llm_mix_output: float = 0.03
+    default_prompt_tokens: int = 20000
+    max_price_factor: float = 0.0
+    history_days: int = 30
+    min_samples: int = 20
+    cost_factor_cap: float = 2.0
+    drift_warn: float = 0.2
+    fallback_warn: float = 0.1
+
+
+PROVIDERS_ALLOWED = frozenset(f.name for f in fields(ProvidersSettings))
+
+
+def _share(value: float) -> bool:
+    return 0.0 <= value <= 1.0
+
+
+#: `[providers]` numbers that take a fraction: key -> (holds, what it has to be).
+_PROVIDER_FLOATS: dict[str, tuple[Callable[[float], bool], str]] = {
+    "max_age_min": (lambda x: x > 0, "> 0"),
+    "min_uptime": (lambda x: 0 <= x <= 100, "between 0 and 100"),
+    "min_throughput_p50": (lambda x: x >= 0, ">= 0"),
+    "max_latency_p50_s": (lambda x: x >= 0, ">= 0"),
+    "switch_tolerance": (lambda x: 0 <= x < 1, "at least 0 and below 1"),
+    "mix_input": (_share, "between 0 and 1"),
+    "mix_cache_read": (_share, "between 0 and 1"),
+    "mix_cache_write": (_share, "between 0 and 1"),
+    "mix_output": (_share, "between 0 and 1"),
+    "llm_mix_input": (lambda x: 0 < x <= 1, "above 0 and at most 1"),
+    "llm_mix_output": (_share, "between 0 and 1"),
+    "max_price_factor": (lambda x: x == 0 or x >= 1, "0 (off) or >= 1"),
+    "cost_factor_cap": (lambda x: x >= 1, ">= 1"),
+    "drift_warn": (lambda x: 0 < x < 1, "above 0 and below 1"),
+    "fallback_warn": (_share, "between 0 and 1"),
+}
+
+#: `[providers]` whole numbers: key -> (holds, what it has to be).
+_PROVIDER_INTS: dict[str, tuple[Callable[[int], bool], str]] = {
+    "mix_sessions": (lambda n: n >= 1, ">= 1"),
+    "default_prompt_tokens": (lambda n: n >= 0, ">= 0"),
+    "history_days": (lambda n: n >= 1, ">= 1"),
+    "min_samples": (lambda n: n >= 1, ">= 1"),
+}
+
+
+def providers_settings(data: dict[str, Any] | None = None) -> ProvidersSettings:
+    """`[providers]` out of the settings file. No section: every default.
+
+    Same strictness as `models_settings()`: an unknown key, a wrong type or a value
+    outside its range is a SettingsError. A bool never passes for a number --
+    `isinstance(True, int)` is True, and `mix_sessions = true` would become 1.
+    """
+    table = _check_root({} if data is None else data)
+    block = table.get("providers")
+    if block is None:
+        return ProvidersSettings()
+    if not isinstance(block, dict):
+        raise SettingsError(f"providers: section is not a table, but {type(block).__name__}")
+    unknown = sorted(set(block) - PROVIDERS_ALLOWED)
+    if unknown:
+        raise SettingsError(
+            f"providers: unknown keys {unknown}; allowed: {sorted(PROVIDERS_ALLOWED)}"
+        )
+    values = dict(block)
+    if "auto" in values and not isinstance(values["auto"], bool):
+        raise SettingsError(
+            f"providers.auto: {values['auto']!r} is {type(values['auto']).__name__}, not bool"
+        )
+    for key, (holds, bound) in _PROVIDER_FLOATS.items():
+        if key not in values:
+            continue
+        number = values[key]
+        if isinstance(number, bool) or not isinstance(number, (int, float)):
+            raise SettingsError(
+                f"providers.{key}: {number!r} is {type(number).__name__}, not a number"
+            )
+        if not holds(float(number)):
+            raise SettingsError(f"providers.{key}={number!r} is not {bound}")
+        values[key] = float(number)
+    for key, (holds, bound) in _PROVIDER_INTS.items():
+        if key not in values:
+            continue
+        number = values[key]
+        if isinstance(number, bool) or not isinstance(number, int):
+            raise SettingsError(f"providers.{key}={number!r} is not a whole number")
+        if not holds(number):
+            raise SettingsError(f"providers.{key}={number!r} is not {bound}")
+    if "quantizations" in values:
+        wanted = values["quantizations"]
+        if (
+            not isinstance(wanted, list)
+            or not wanted
+            or not all(isinstance(item, str) for item in wanted)
+        ):
+            raise SettingsError(
+                f"providers.quantizations={wanted!r} is not a non-empty list of strings"
+            )
+        strange = sorted(set(wanted) - set(QUANTIZATIONS))
+        if strange:
+            raise SettingsError(
+                f"providers.quantizations: unknown {strange}; allowed: {list(QUANTIZATIONS)}"
+            )
+        values["quantizations"] = tuple(wanted)
+    result = ProvidersSettings(**values)
+    if result.mix_input + result.mix_cache_read + result.mix_cache_write <= 0:
+        raise SettingsError(
+            "providers: mix_input + mix_cache_read + mix_cache_write must be above 0"
+        )
+    return result
 
 
 @dataclass(frozen=True)
