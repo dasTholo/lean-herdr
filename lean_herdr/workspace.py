@@ -382,7 +382,7 @@ def workspace_up(*, root: Path | None = None, herdr: Herdr | None = None) -> dic
         # orchestrator. Merged in additively -- `ok` belongs to the start
         # alone, and a catalogue that did not answer is not a failed `up`.
         #
-        # Imported on the call, like `initcmd` above it and for the same
+        # Imported on the call, like `initcmd` in `main()` and for the same
         # reason: `catalog` reaches urllib, llm AND dispatch, and the common
         # path -- `auto` off, the default -- skips this block without paying
         # for any of it.
