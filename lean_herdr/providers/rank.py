@@ -207,7 +207,9 @@ def _requests(
     llm = consumer.startswith(LLM_PREFIX)
     mix: dict[str, Any] = {}
     if llm:
-        found: list[Request] | None = observe.llm_requests(con, consumer, model, cfg)
+        found: list[Request] | None = observe.llm_requests(
+            con, consumer, model, cfg, now=lambda: at
+        )
         source = "llm"
     else:
         found = observe.opencode_requests(
@@ -267,8 +269,11 @@ def _candidate(
     requests: Sequence[Request],
     cfg: ProvidersSettings,
     required: str,
+    *,
+    now: Callable[[], float],
+    db_path: Path | None,
 ) -> Candidate:
-    measured = observe.measures(con, model, row["tag"], cfg)
+    measured = observe.measures(con, model, row["tag"], cfg, now=now, db_path=db_path)
     mix, unknown = pricing.mix_price(row, requests)
     effective = None if mix is None else mix * observe.cost_factor(measured, cfg)
     throughput = observe.effective_throughput(measured, row, cfg)
@@ -339,7 +344,10 @@ def rank(
     stock = store.endpoints(con, model)
     requests, mix = _requests(con, consumer, model, cfg, at=stamp, db_path=db_path)
     required = required_parameter(consumer)
-    candidates = [_candidate(con, row, model, requests, cfg, required) for row in stock]
+    candidates = [
+        _candidate(con, row, model, requests, cfg, required, now=now, db_path=db_path)
+        for row in stock
+    ]
     # An equal price goes by OpenRouter's `status`, higher first and a missing one last -- only
     # its order counts, its meaning is undocumented (spec 2.1) -- then by tag (spec 6.3 step 7).
     passing = sorted(

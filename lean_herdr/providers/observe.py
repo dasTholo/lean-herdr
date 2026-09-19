@@ -9,11 +9,14 @@ and never written (spec 1.2 D13).
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
+import re
 import sqlite3
+import statistics
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -140,15 +143,73 @@ def opencode_requests(
 
 
 def llm_requests(
-    con: sqlite3.Connection, consumer: str, model: str, cfg: ProvidersSettings
+    con: sqlite3.Connection,
+    consumer: str,
+    model: str,
+    cfg: ProvidersSettings,
+    *,
+    now: Callable[[], float] = time.time,
 ) -> list[Request]:
-    """The observed requests of an `llm:` consumer -- none until part D records them."""
-    return []
+    """The recorded requests of an `llm:` consumer over `history_days` (spec 6.2, 7.2)."""
+    since = now() - cfg.history_days * DAY_S
+    return [
+        _as_request(row)
+        for row in store.observations(con, model, since=since)
+        if row["source"] == "llm" and row["loader"] == consumer
+    ]
 
 
-def measures(con: sqlite3.Connection, model: str, tag: str, cfg: ProvidersSettings) -> Measures:
-    """Own measurements of one endpoint -- neutral until part D collects them."""
-    return Measures()
+def measures(
+    con: sqlite3.Connection,
+    model: str,
+    tag: str,
+    cfg: ProvidersSettings,
+    *,
+    now: Callable[[], float] = time.time,
+    db_path: Path | None = None,
+) -> Measures:
+    """Own measurements of one endpoint over the last `history_days` (spec 7.3).
+
+    Only a top ever has any: a request carries the tag its pane or `llm:` consumer had loaded.
+    Clean days set `/activity`'s bill against that day's predictions; every other day counts
+    the `llm` rows alone, whose cost OpenRouter answered exactly.
+    """
+    stamp = now()
+    since = stamp - cfg.history_days * DAY_S
+    rows = store.observations(con, model, since=since)
+    history = store.price_log(con, model, tag)
+    if not any(row["tag"] == tag for row in rows):
+        # Never a top in the window: nothing measured, and no reason to open opencode.db.
+        return Measures(discount_since=discount_since(history))
+    by_day: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        by_day.setdefault(_day(row["at"]), []).append(row)
+    billing = store.activity(con, model)
+    billed = {row["date"] for row in billing}
+    clean = _clean_days(con, model, by_day, billed, today=_day(stamp), since=since, db_path=db_path)
+    days = [day for day, day_tag in clean.items() if day_tag == tag]
+    loose = [
+        row
+        for row in rows
+        if row["source"] == "llm" and row["tag"] == tag and _day(row["at"]) not in clean
+    ]
+    actual = sum(row["usage"] or 0.0 for row in billing if row["date"] in days)
+    predicted = sum(row["predicted_cost"] for day in days for row in by_day[day])
+    n_cost = sum(len(by_day[day]) for day in days)
+    for row in loose:
+        if row["actual_cost"] is not None and row["predicted_cost"] is not None:
+            actual += row["actual_cost"]
+            predicted += row["predicted_cost"]
+            n_cost += 1
+    own = [row["tps"] for row in rows if row["tag"] == tag and row["tps"] is not None]
+    return Measures(
+        tps_own=statistics.median(own) if own else None,
+        n_tps=len(own),
+        cost_factor=actual / predicted if predicted > 0 else None,
+        n_cost=n_cost,
+        fallback_share=_fallback_share(con, model, tag, billing, days, loose),
+        discount_since=discount_since(history),
+    )
 
 
 def effective_throughput(
@@ -413,3 +474,136 @@ def collect(
         store.cleanup(con, cutoff=cutoff)
     _forget_files(cutoff)
     return status
+
+
+#: The opencode sessions of a model over OpenRouter with a request since a moment (spec 7.4):
+#: a finished `assistant` step, as `_STEPS_SQL` reads it.
+_DAY_SESSIONS_SQL = """
+SELECT m.session_id, m.time_created
+FROM session_message AS m
+JOIN session_v2 AS s ON s.id = m.session_id
+WHERE json_extract(s.model, '$.id') = ?
+  AND json_extract(s.model, '$.providerID') = 'openrouter'
+  AND m.type = 'assistant'
+  AND json_extract(m.data, '$.time.completed') IS NOT NULL
+  AND json_extract(m.data, '$.tokens.input') IS NOT NULL
+  AND m.time_created >= ?
+"""
+
+
+def _provider_key(name: str | None) -> str:
+    """A provider's name compared loosely: `GMICloud`, `gmicloud`, `GMI Cloud` (measurement 11)."""
+    return re.sub(r"[^a-z0-9]", "", (name or "").lower())
+
+
+def _unbound_days(
+    model: str, bound: set[str], since: float, db_path: Path | None
+) -> set[str] | None:
+    """The days an opencode session of `model` ran unbound -- None when opencode.db is unreadable."""
+    oc = _open_opencode(db_path)
+    if oc is None:
+        return None
+    try:
+        found = oc.execute(_DAY_SESSIONS_SQL, (model, int(since * 1000))).fetchall()
+    except sqlite3.Error:
+        return None
+    finally:
+        oc.close()
+    return {_day(created / 1000) for session, created in found if session not in bound}
+
+
+def _clean_days(
+    con: sqlite3.Connection,
+    model: str,
+    by_day: Mapping[str, list[dict[str, Any]]],
+    billed: set[str],
+    *,
+    today: str,
+    since: float,
+    db_path: Path | None,
+) -> dict[str, str]:
+    """The clean UTC days of `model`, each with the one tag its requests ran under (spec 7.4).
+
+    Clean: `/activity` billed it (so never today), every request that day is tagged and
+    predicted under one tag, and every opencode session of the model that day is bound -- an
+    unbound one, the orchestrator's or an interactive one, would hide inside the bill. The
+    first day of the window is partial and never clean: `since` is no midnight, so its early
+    requests are gone while its bill is whole.
+    """
+    first = _day(since)
+    found: dict[str, str] = {}
+    for day, day_rows in by_day.items():
+        tags = {row["tag"] for row in day_rows}
+        predicted = all(row["predicted_cost"] is not None for row in day_rows)
+        inside = first < day < today
+        if inside and day in billed and len(tags) == 1 and None not in tags and predicted:
+            found[day] = next(iter(tags))
+    if not found:
+        return {}
+    bound = {row["session_id"] for row in store.bound_sessions(con)}
+    unbound = _unbound_days(model, bound, since, db_path)
+    if unbound is None:
+        return {}
+    return {day: tag for day, tag in found.items() if day not in unbound}
+
+
+def _fallback_share(
+    con: sqlite3.Connection,
+    model: str,
+    tag: str,
+    billing: Sequence[Mapping[str, Any]],
+    days: Sequence[str],
+    loose: Sequence[Mapping[str, Any]],
+) -> float | None:
+    """The share of requests another provider served (spec 7.3).
+
+    Billed requests on the tag's clean days, `llm` rows that name who served on every other
+    day. A name that belongs to no endpoint of the model counts as another provider (spec 8).
+    `/activity` names the endpoint's tag (spec v1.6), so a billed row is the top by its tag or
+    by its provider's name.
+    """
+    home = next(
+        (row["provider_name"] for row in store.endpoints(con, model) if row["tag"] == tag), None
+    )
+    if not home:
+        return None
+    key = _provider_key(home)
+    other = total = 0
+    for row in billing:
+        if row["date"] in days:
+            requests = row["requests"] or 0
+            total += requests
+            other += (
+                0
+                if row["provider_name"] == tag or _provider_key(row["provider_name"]) == key
+                else requests
+            )
+    for row in loose:
+        if row["provider_name"] is not None:
+            total += 1
+            other += 0 if _provider_key(row["provider_name"]) == key else 1
+    return other / total if total else None
+
+
+def discount_since(history: Sequence[Mapping[str, Any]]) -> float | None:
+    """Since when the endpoint's current discount holds: the start of its unbroken run (spec 7.3).
+
+    OpenRouter says neither when a discount started nor when it ends; `price_log` says when it
+    was first seen. None when there is no discount now.
+    """
+    if not history or not (history[-1]["discount"] or 0) > 0:
+        return None
+    current, since = history[-1]["discount"], history[-1]["first_seen"]
+    for row in reversed(history[:-1]):
+        if row["discount"] != current:
+            break
+        since = row["first_seen"]
+    return since
+
+
+def discount_ended(history: Sequence[Mapping[str, Any]], since: float) -> bool:
+    """Whether a price row after `since` carries a smaller discount than the row before it."""
+    return any(
+        row["first_seen"] > since and (row["discount"] or 0) < (before["discount"] or 0)
+        for before, row in itertools.pairwise(history)
+    )

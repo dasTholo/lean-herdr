@@ -484,7 +484,7 @@ def test_the_effective_price_carries_the_capped_cost_factor(
 ):
     """Observed three times the predicted cost at gmicloud: capped at 2 and ranked by it."""
 
-    def measured(_con, _model, tag, _cfg):
+    def measured(_con, _model, tag, _cfg, **_kwargs):
         return Measures(cost_factor=3.0, n_cost=20) if tag == "gmicloud/fp8" else Measures()
 
     monkeypatch.setattr(observe, "measures", measured)
@@ -505,7 +505,7 @@ def test_the_effective_price_carries_the_capped_cost_factor(
 def test_the_throughput_threshold_takes_own_samples_once_there_are_enough(
     con, no_auth, no_opencode_db, monkeypatch
 ):
-    def measured(_con, _model, tag, _cfg):
+    def measured(_con, _model, tag, _cfg, **_kwargs):
         return Measures(tps_own=35.0, n_tps=20) if tag == "streamlake/fp8" else Measures()
 
     monkeypatch.setattr(observe, "measures", measured)
@@ -539,3 +539,54 @@ def test_the_worse_uptime_window_decides(con, no_auth, no_opencode_db, min_uptim
         cfg=ProvidersSettings(min_uptime=min_uptime),
     )
     assert next(c.excluded for c in ranking.candidates if c.tag == out) == "uptime"
+
+
+def test_rank_hands_its_clock_and_opencode_db_to_the_measures(
+    con, no_auth, no_opencode_db, monkeypatch
+):
+    seen: list[tuple[float, object]] = []
+
+    def measured(_con, _model, _tag, _cfg, *, now, db_path):
+        seen.append((now(), db_path))
+        return Measures()
+
+    monkeypatch.setattr(observe, "measures", measured)
+    ranked(
+        con,
+        "builder",
+        DEEPSEEK,
+        "deepseek-v3.2-key-2026-09-15.json",
+        no_auth=no_auth,
+        db=no_opencode_db,
+        now=1_234.0,
+    )
+    assert seen and set(seen) == {(1_234.0, no_opencode_db)}
+
+
+def test_an_llm_consumer_is_priced_by_its_requests_in_the_window(con, no_auth, no_opencode_db):
+    """Recorded `llm` requests replace the default request (spec 6.2)."""
+    with store.transaction(con):
+        store.add_observation(
+            con,
+            {
+                "source": "llm",
+                "ref": "gen-1",
+                "loader": "llm:" + DEEPSEEK,
+                "model": DEEPSEEK,
+                "at": 900.0,
+                "input": 3000,
+                "cache_read": 0,
+                "cache_write": 0,
+                "output": 1000,
+            },
+        )
+    ranking = ranked(
+        con,
+        "llm:" + DEEPSEEK,
+        DEEPSEEK,
+        "deepseek-v3.2-key-2026-09-15.json",
+        no_auth=no_auth,
+        db=no_opencode_db,
+    )
+    mix = ranking.mix
+    assert (mix["source"], mix["requests"], mix["output"]) == ("llm", 1, 0.25)
