@@ -1,0 +1,244 @@
+"""The switch rule, the generated OPENCODE_CONFIG, and refresh as one reason (spec 6.4, 6.5)."""
+
+import json
+import stat
+from typing import Any
+
+import pytest
+
+from lean_herdr import opencode
+from lean_herdr.providers import rank, store
+from lean_herdr.providers.observe import Measures
+from lean_herdr.providers.rank import Candidate, Ranking, should_switch
+from lean_herdr.settings import ProvidersSettings
+from tests.providers.helpers import KEY_ENV, Endpoints, consumer_row, fixture
+
+DEEPSEEK = "deepseek/deepseek-v3.2"
+GLM = "z-ai/glm-4.6"
+GEMINI = "google/gemini-3.8-flash"
+FIXTURES = {
+    DEEPSEEK: "deepseek-v3.2-key-2026-09-15.json",
+    GLM: "glm-4.6-2026-09-15.json",
+    GEMINI: "gemini-3.8-flash-2026-09-15.json",
+}
+
+
+def cand(tag, price, *, tps=50.0, lat=1.0, excluded=None) -> Candidate:
+    return Candidate(
+        tag=tag,
+        provider_name=None,
+        status=0,
+        quantization="fp8",
+        mix_price=price,
+        effective_price=price,
+        throughput=tps,
+        latency_s=lat,
+        excluded=excluded,
+        unknown_override=False,
+        measures=Measures(),
+        endpoint={},
+    )
+
+
+def ranking_of(*candidates, reason=None) -> Ranking:
+    return Ranking(reason, list(candidates), {"order": [c.tag for c in candidates]}, {})
+
+
+TARGET = {"top_tag": "a/fp8"}
+CFG = ProvidersSettings(switch_tolerance=0.25)
+
+
+@pytest.mark.parametrize(
+    ("target", "ranking", "expected"),
+    [
+        (None, ranking_of(cand("b/fp8", 0.1)), True),
+        (TARGET, ranking_of(cand("b/fp8", 0.3), cand("a/fp8", 0.2, excluded="uptime")), True),
+        (TARGET, ranking_of(cand("b/fp8", 0.3)), True),
+        (TARGET, ranking_of(cand("a/fp8", 0.2), cand("b/fp8", 0.3)), False),
+        (TARGET, ranking_of(cand("b/fp8", 0.1, tps=40.0, lat=1.2), cand("a/fp8", 0.2)), True),
+        (TARGET, ranking_of(cand("b/fp8", 0.1, tps=35.0), cand("a/fp8", 0.2)), False),
+        (TARGET, ranking_of(cand("b/fp8", 0.1, lat=1.3), cand("a/fp8", 0.2)), False),
+        (TARGET, ranking_of(cand("b/fp8", 0.1, tps=None, lat=None), cand("a/fp8", 0.2)), True),
+        (TARGET, ranking_of(cand("b/fp8", 0.2), cand("a/fp8", 0.2)), False),
+        (None, ranking_of(cand("b/fp8", 0.1), reason="no_key"), False),
+    ],
+    ids=[
+        "no-row-is-written",
+        "the-target-top-fails-a-threshold",
+        "the-target-top-is-gone",
+        "the-target-top-still-leads",
+        "cheaper-and-within-tolerance",
+        "cheaper-but-too-slow",
+        "cheaper-but-too-late",
+        "a-missing-measurement-counts-as-met",
+        "not-cheaper",
+        "no-ranking",
+    ],
+)
+def test_the_switch_rule(target, ranking, expected):
+    assert should_switch(target, ranking, CFG) is expected
+
+
+def refreshed(consumer, model, *, no_auth, db, cfg=None, env=KEY_ENV, now=1_000.0):
+    return rank.refresh(
+        consumer,
+        model,
+        cfg or ProvidersSettings(),
+        request=Endpoints({model: fixture(FIXTURES[model])}),
+        env=env,
+        auth_path=no_auth,
+        now=lambda: now,
+        db_path=db,
+    )
+
+
+def config(role: str) -> dict:
+    return json.loads(opencode.config_path(role).read_text(encoding="utf-8"))
+
+
+def stored(consumer: str, model: str) -> dict[str, Any] | None:
+    """The target order of (consumer, model) -- None when none was written."""
+    con = store.connect()
+    try:
+        return store.consumer_row(con, consumer, model)
+    finally:
+        con.close()
+
+
+def target_row(consumer: str, model: str) -> dict[str, Any]:
+    """The target order of (consumer, model) the test knows was written."""
+    row = stored(consumer, model)
+    assert row is not None
+    return row
+
+
+def test_a_first_refresh_writes_the_row_and_the_roles_config(data_dir, no_auth, no_opencode_db):
+    assert refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db) == "written"
+    row = target_row("builder", DEEPSEEK)
+    assert row["top_tag"] == "gmicloud/fp8"
+    assert row["written_at"] == 1_000.0
+    assert row["predicted_price"] == pytest.approx(
+        (6061 * 0.2088e-6 + 13939 * 0.022e-6 + 202 * 0.2952e-6) / 20202 * 1_000_000
+    )
+    assert json.loads(row["mix_json"])["source"] == "default"
+    written = config("builder")
+    assert list(written) == ["provider"]
+    block = written["provider"]["openrouter"]["models"][DEEPSEEK]["options"]["provider"]
+    assert block == json.loads(row["provider_json"])
+    assert block["order"][0] == "gmicloud/fp8" and block["allow_fallbacks"] is True
+    assert stat.S_IMODE(opencode.config_path("builder").stat().st_mode) == 0o600
+    assert stat.S_IMODE(opencode.files_dir().stat().st_mode) == 0o700
+
+
+def test_an_unchanged_top_writes_nothing(data_dir, no_auth, no_opencode_db):
+    refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
+    before = opencode.config_path("builder").read_bytes()
+    assert (
+        refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db, now=2_000.0)
+        == "unchanged"
+    )
+    assert target_row("builder", DEEPSEEK)["written_at"] == 1_000.0
+    assert opencode.config_path("builder").read_bytes() == before
+
+
+def test_one_role_on_two_models_keeps_two_rows_and_one_file_with_both(
+    data_dir, no_auth, no_opencode_db
+):
+    """Two projects run `builder` on different models (spec 1.2 D24)."""
+    refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
+    refreshed("builder", GLM, no_auth=no_auth, db=no_opencode_db)
+    assert set(config("builder")["provider"]["openrouter"]["models"]) == {DEEPSEEK, GLM}
+    assert target_row("builder", DEEPSEEK)["top_tag"] == "gmicloud/fp8"
+    assert target_row("builder", GLM)["top_tag"] == "baseten/fp8"
+
+
+def test_a_switch_rewrites_the_file_out_of_every_row_of_the_role(data_dir, no_auth, no_opencode_db):
+    refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
+    refreshed("builder", GLM, no_auth=no_auth, db=no_opencode_db)
+    strict = ProvidersSettings(min_uptime=99.5)
+    assert (
+        refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db, cfg=strict) == "written"
+    )
+    models = config("builder")["provider"]["openrouter"]["models"]
+    assert models[DEEPSEEK]["options"]["provider"]["order"] == ["novita/fp8"]
+    assert models[GLM]["options"]["provider"]["order"][0] == "baseten/fp8"
+
+
+def test_an_llm_consumer_writes_no_file_and_switches_its_load_row(
+    data_dir, no_auth, no_opencode_db
+):
+    consumer = "llm:" + GEMINI
+    assert refreshed(consumer, GEMINI, no_auth=no_auth, db=no_opencode_db) == "written"
+    assert not opencode.config_path(consumer).exists()
+    con = store.connect()
+    loaded = store.current_load(con, consumer)
+    con.close()
+    assert loaded is not None
+    assert loaded["top_tag"] == "google-vertex/global/flex"
+    assert loaded["role"] is None and loaded["model"] == GEMINI
+
+
+def test_without_a_key_nothing_is_written(data_dir, no_auth, no_opencode_db):
+    assert refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db, env={}) == "no_key"
+    assert stored("builder", DEEPSEEK) is None
+    assert not opencode.config_path("builder").exists()
+
+
+def test_no_candidate_keeps_the_target(data_dir, no_auth, no_opencode_db):
+    refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
+    impossible = ProvidersSettings(min_throughput_p50=1_000.0)
+    assert (
+        refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db, cfg=impossible)
+        == "no_candidate"
+    )
+    assert target_row("builder", DEEPSEEK)["top_tag"] == "gmicloud/fp8"
+
+
+def test_a_newer_store_is_store_version(data_dir, no_auth, no_opencode_db):
+    import sqlite3
+
+    store.connect().close()
+    raw = sqlite3.connect(store.path())
+    raw.execute("PRAGMA user_version = 2")
+    raw.commit()
+    raw.close()
+    assert refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db) == "store_version"
+
+
+def test_a_store_held_by_another_writer_is_store_busy(
+    data_dir, no_auth, no_opencode_db, monkeypatch
+):
+    monkeypatch.setattr(store, "WRITER_BUSY_MS", 50)
+    holder = store.connect()
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        assert refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db) == "store_busy"
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+
+
+def test_a_config_that_cannot_be_written_rolls_the_row_back(
+    data_dir, no_auth, no_opencode_db, monkeypatch
+):
+    def refuse():
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(opencode, "ensure_files_dir", refuse)
+    assert refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db) == "store_error"
+    assert stored("builder", DEEPSEEK) is None
+
+
+def test_a_broken_row_of_the_same_role_is_store_error_not_a_raise(
+    data_dir, no_auth, no_opencode_db
+):
+    """`write_config` reads every row of the role; one that is no JSON costs this refresh only."""
+    con = store.connect()
+    with store.transaction(con):
+        store.upsert_consumer(
+            con, consumer_row("builder", "other/model", "x/fp8", provider_json="{nope")
+        )
+    con.close()
+    assert refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db) == "store_error"
+    assert stored("builder", DEEPSEEK) is None
+    assert not opencode.config_path("builder").exists()

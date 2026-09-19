@@ -9,7 +9,9 @@ nothing is written (D3), but the stock is still ranked for `providers list`.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import tempfile
 import time
 import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
@@ -17,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from lean_herdr import openrouter
+from lean_herdr import opencode, openrouter
 from lean_herdr.providers import observe, pricing, store
 from lean_herdr.providers.observe import Measures
 from lean_herdr.providers.pricing import Request
@@ -318,3 +320,141 @@ def rank(
         reason = None
     provider = _provider(passing, cfg) if passing else None
     return Ranking(reason, [*passing, *excluded], provider, mix)
+
+
+def should_switch(
+    target: Mapping[str, Any] | None, ranking: Ranking, cfg: ProvidersSettings
+) -> bool:
+    """Whether the ranking's top replaces the target order (spec 6.4, D9).
+
+    No row: write. The target top failing a filter or threshold, or gone: switch. Else only a
+    candidate that is cheaper AND at most `switch_tolerance` slower in throughput and in latency
+    -- a missing measurement counts as met, both passed the thresholds already.
+    """
+    if ranking.reason is not None or not ranking.candidates:
+        return False
+    top = ranking.candidates[0]
+    if top.excluded is not None:
+        return False
+    if target is None:
+        return True
+    current = next((c for c in ranking.candidates if c.tag == target["top_tag"]), None)
+    if current is None or current.excluded is not None:
+        return True
+    if current.tag == top.tag:
+        return False
+    if top.effective_price is None or current.effective_price is None:
+        return False
+    t = cfg.switch_tolerance
+    fast = (
+        top.throughput is None
+        or current.throughput is None
+        or top.throughput >= (1 - t) * current.throughput
+    )
+    quick = (
+        top.latency_s is None
+        or current.latency_s is None
+        or top.latency_s <= (1 + t) * current.latency_s
+    )
+    return top.effective_price < current.effective_price and fast and quick
+
+
+def write_config(role: str, rows: Sequence[Mapping[str, Any]]) -> None:
+    """`<role>.json` written WHOLE out of every target order of the role (spec 3, D14).
+
+    Nothing but `provider` blocks, one per model -- `permission` and `mcp` belong to lean-ctx's
+    configs and are never touched. A temp file of this writer's own and `os.replace`, as
+    `catalog.write_overlay`; `mkstemp` creates it 0600.
+    """
+    models = {
+        row["model"]: {"options": {"provider": json.loads(row["provider_json"])}} for row in rows
+    }
+    body = {"provider": {"openrouter": {"models": models}}}
+    target = opencode.config_path(role)
+    directory = opencode.ensure_files_dir()
+    fd, name = tempfile.mkstemp(dir=directory, prefix=f".tmp-{target.name}.")
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(body, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+        os.replace(tmp, target)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def refresh(
+    consumer: str,
+    model: str,
+    cfg: ProvidersSettings,
+    *,
+    force_fetch: bool = False,
+    request: Any = openrouter.request,
+    env: Any = None,
+    auth_path: Any = None,
+    now: Callable[[], float] = time.time,
+    db_path: Path | None = None,
+) -> str:
+    """Rank, compare, and write on a switch -- one reason, never a raise (spec 6.5, 8).
+
+    The row and, for a role, `<role>.json` out of ALL its rows land in ONE write transaction:
+    two refreshes at once lose no block. An `llm:` consumer has no file; its switch moves its
+    `load_log` row instead, because nothing else reloads `llm.py`. No running instance is
+    touched. A store or a config file that cannot be used, or a row of the role that is no
+    JSON, is `store_error` -- `providers apply` calls this directly and must get a reason.
+    """
+    try:
+        con = store.connect(busy_ms=store.WRITER_BUSY_MS)
+    except store.StoreVersion:
+        return "store_version"
+    except store.StoreBusy:
+        return "store_busy"
+    except store.StoreError:
+        return "store_error"
+    try:
+        # part D: collect here
+        ranking = rank(
+            con,
+            consumer,
+            model,
+            cfg,
+            force_fetch=force_fetch,
+            request=request,
+            env=env,
+            auth_path=auth_path,
+            now=now,
+            db_path=db_path,
+        )
+        if ranking.reason is not None:
+            return ranking.reason
+        with store.transaction(con):
+            if not should_switch(store.consumer_row(con, consumer, model), ranking, cfg):
+                return "unchanged"
+            top = ranking.candidates[0]
+            stamp = now()
+            store.upsert_consumer(
+                con,
+                {
+                    "consumer": consumer,
+                    "model": model,
+                    "top_tag": top.tag,
+                    "provider_json": json.dumps(ranking.provider, sort_keys=True),
+                    "mix_json": json.dumps(ranking.mix, sort_keys=True),
+                    "predicted_price": top.effective_price,
+                    "written_at": stamp,
+                },
+            )
+            if consumer.startswith(LLM_PREFIX):
+                store.open_load(con, consumer, None, model, top.tag, at=stamp)
+            else:
+                write_config(consumer, store.consumer_rows(con, consumer))
+        return "written"
+    except store.StoreBusy:
+        return "store_busy"
+    except store.StoreError, OSError, ValueError:
+        # ValueError: another row of the role whose `provider_json` is no JSON --
+        # `write_config` reads them all. The transaction rolled back; nothing moved.
+        return "store_error"
+    finally:
+        con.close()
