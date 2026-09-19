@@ -6,6 +6,12 @@ import pytest
 
 from tests.doubles import StubServer, serve
 
+# pytest 9 hands a conftest's fixtures to the FIRST node of its directory only. One call that
+# names a tests/providers module, then one out here, then tests/providers again collects a
+# second `providers` package node without them ("fixture 'data_dir' not found"). Imported here
+# they hang on `tests`, which one call never splits; they stay defined in tests/providers.
+from tests.providers.conftest import data_dir, no_auth, no_opencode_db  # noqa: F401
+
 
 @pytest.fixture(autouse=True)
 def no_user_claude_state(monkeypatch, tmp_path_factory):

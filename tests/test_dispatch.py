@@ -27,6 +27,7 @@ from lean_herdr.opencode import (
     serve_line,
     session_path,
 )
+from lean_herdr.providers import store
 from lean_herdr.providers.hooks import Reuse
 from lean_herdr.report import resolve_agent
 from lean_herdr.settings import (
@@ -44,9 +45,12 @@ from tests.doubles import (
     Completed,
     FakeProc,
     agent_started,
+    process_info,
+    tui_argv,
     which_stub,
     write_role_fixture,
 )
+from tests.providers.helpers import consumer_row
 
 ROOT = Path("/repo")
 AGENT_ID = "mcp-2018183-70c877bf"
@@ -1939,3 +1943,62 @@ def test_the_reuse_hook_gets_the_providers_block_dispatch_got(world, monkeypatch
     cfg = ProvidersSettings(auto=True)
     run_dispatch(world, reg=registry(), request=or_request(), providers_cfg=cfg)
     assert seen[0]["cfg"] is cfg
+
+
+def test_a_reused_worker_reloads_through_the_real_hook_and_waits_past_its_old_id(
+    world, opencode_server, monkeypatch
+):
+    """dispatch -> hooks.reuse -> the pane's own server -> /clear -> the waiter with `exclude`.
+
+    Nothing between them is patched: the target top differs from the loaded one, the server
+    found through the TUI's `--server` reloads, the load row follows, and lean-ctx's old entry
+    -- still registered on the first poll -- is passed over for the one it registers anew.
+    """
+    h_proc, path = world
+    h_proc.replies = {
+        ("agent", "list"): {"result": {"agents": [dict(EXISTING)]}},
+        ("pane", "process-info"): process_info(tui_argv(opencode_server.port)),
+    }
+    opencode_module.ensure_files_dir()
+    secret_path("builder").write_text("pane-password", encoding="utf-8")
+    slug = OR_MODEL.removeprefix("openrouter/")
+    con = store.connect()
+    with store.transaction(con):
+        store.upsert_consumer(con, consumer_row("builder", slug, "novita/fp8"))
+        store.open_load(con, "builder", "builder", slug, "gmicloud/fp8", at=10.0)
+    con.close()
+    reload = opencode_module.Server.reload
+    typed_at_reload: list[list[str]] = []
+
+    def reloading(server):
+        typed_at_reload.extend(c for c in h_proc.calls if c[1:3] == ["agent", "prompt"])
+        return reload(server)
+
+    monkeypatch.setattr(opencode_module.Server, "reload", reloading)
+    polls: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        """Between two polls lean-ctx registers anew, and its old entry is gone."""
+        polls.append(seconds)
+        renewed = {"agents": [{"agent_id": "mcp-new", "pid": 42}]}
+        path.write_text(json.dumps(renewed), encoding="utf-8")
+
+    result = run_dispatch(
+        world,
+        reg=registry(),
+        request=or_request(),
+        waiter=lambda *a, **kw: dispatch_module.wait_for_agent_id(*a, sleep=sleep, **kw),
+    )
+    assert result["ok"] is True, result
+    assert result["providers"] == {"refresh": "auto_off", "reload": "reloaded", "top": "novita/fp8"}
+    assert [(method, route) for method, route, *_ in opencode_server.seen] == [
+        ("POST", "/api/location/reload")
+    ]
+    assert typed_at_reload == [], "nothing is typed before the reload"
+    typed = [c[3:5] for c in h_proc.calls if c[1:3] == ["agent", "prompt"]]
+    assert typed == [["builder", "/clear"]]
+    con = store.connect()
+    loaded = store.current_load(con, "builder")
+    con.close()
+    assert loaded is not None and loaded["top_tag"] == "novita/fp8"
+    assert (result["agent_id"], len(polls)) == ("mcp-new", 1), f"{AGENT_ID} passed over once"
