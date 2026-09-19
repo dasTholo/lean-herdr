@@ -8,6 +8,7 @@ any of it (D27) -- that stays with the callers.
 
 from __future__ import annotations
 
+import sqlite3
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -18,7 +19,7 @@ from lean_herdr import opencode, openrouter
 from lean_herdr.bus import BusError, agents_in_registry, read_registry
 from lean_herdr.herdr import Herdr
 from lean_herdr.join import resolve_agent_id
-from lean_herdr.providers import rank, store
+from lean_herdr.providers import observe, rank, store
 from lean_herdr.settings import (
     SETTINGS_PATH,
     LlmSettings,
@@ -266,6 +267,52 @@ def reuse(
         return Reuse(feedback, None)
 
 
+def bind(agent: str) -> None:
+    """Bind the agent's order session to it -- the end of `await_task` (spec 7.2, D20).
+
+    The session comes out of `<agent>.session` alone: the start wrote it from the API, or
+    `capture_session` did in a round of the wait. Never `agent list`, never Herdr's
+    `agent_session` (null for opencode 2.0), never `find_session`. It only reads a file, so a
+    blocked agent is bound like any other (D27). The store opens as `llm.py` opens it --
+    `mode=rw` WITHOUT `c`, `LLM_BUSY_MS`: no file, no store or another schema version, and
+    nothing is bound. A binding never creates the store.
+    """
+    try:
+        session = opencode.session_path(agent).read_text(encoding="utf-8").strip()
+        if not session:
+            return
+        con = sqlite3.connect(
+            f"{store.path().absolute().as_uri()}?mode=rw",
+            uri=True,
+            timeout=store.LLM_BUSY_MS / 1000,
+        )
+    except Exception:  # noqa: BLE001 -- D16: a missed binding costs a measure, never an answer
+        return
+    try:
+        con.execute(f"PRAGMA busy_timeout = {store.LLM_BUSY_MS}")
+        if con.execute("PRAGMA user_version").fetchone()[0] == store.SCHEMA_VERSION:
+            store.bind_session(con, session, agent, at=time.time())
+            con.commit()
+    except Exception:  # noqa: BLE001 -- D16
+        return
+    finally:
+        con.close()
+
+
+def _collect(cfg: ProvidersSettings) -> None:
+    """`observe.collect` with `/activity` -- `workspace up`, after ranking the `[llm]` models."""
+    try:
+        con = store.connect()
+    except Exception:  # noqa: BLE001 -- D16
+        return
+    try:
+        observe.collect(con, cfg, with_activity=True)
+    except Exception:  # noqa: BLE001 -- D16
+        return
+    finally:
+        con.close()
+
+
 def refresh_llm(root: Path, providers_cfg: ProvidersSettings) -> dict[str, str]:
     """`refresh` for every `llm:` consumer of this project -- `workspace up` (spec 6.5)."""
     try:
@@ -277,7 +324,7 @@ def refresh_llm(root: Path, providers_cfg: ProvidersSettings) -> dict[str, str]:
         for c in consumers(root, data)
         if c.role is None
     }
-    # part D: collect with /activity here
+    _collect(providers_cfg)
     return answers
 
 

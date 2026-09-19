@@ -23,6 +23,7 @@ from lean_herdr.leanctx import CtxResponse, LeanCtx
 from lean_herdr.opencode import ensure_files_dir, secret_path, session_path
 from lean_herdr.orderlog import append, read_events, state_dir, task_ids
 from lean_herdr.orders import fold, message_from
+from lean_herdr.providers import store
 from tests.doubles import FakeProc, ScriptedProc, process_info, tui_argv, which_stub
 
 ROOT = Path("/repo")
@@ -1128,3 +1129,63 @@ def test_remember_reports_success_even_when_lean_ctx_is_missing():
 def test_remember_needs_a_key_and_a_message(capsys):
     assert main(["remember", "--message", "x"]) == 0
     assert "remember needs --key" in json.loads(capsys.readouterr().out)["error"]
+
+
+# -- the session binding (plan D) ------------------------------------------------
+
+
+def bound_to(monkeypatch) -> list[str]:
+    """`hooks.bind` recorded instead of run: the agents it was called for."""
+    seen: list[str] = []
+    monkeypatch.setattr("lean_herdr.providers.hooks.bind", seen.append)
+    return seen
+
+
+def bound() -> list[tuple[str, str]]:
+    """What `session_bind` holds after the wait."""
+    con = store.connect()
+    found = [(row["session_id"], row["agent"]) for row in store.bound_sessions(con)]
+    con.close()
+    return found
+
+
+def test_a_finished_opencode_order_binds_its_worker(herdr, tmp_path, monkeypatch):
+    seen = bound_to(monkeypatch)
+    done = ("completed", WORKER, {"message": "done"})
+    assert wait(herdr, tmp_path, created(), done, kind="opencode")["ok"] is True
+    assert seen == [WORKER]
+
+
+def test_an_order_that_is_not_found_still_passes_the_binding(herdr, tmp_path, monkeypatch):
+    seen = bound_to(monkeypatch)
+    assert wait(herdr, tmp_path, kind="opencode")["error"] == "task_not_found"
+    assert len(seen) == 1
+
+
+def test_the_deadline_binds_the_session_captured_while_waiting(served, tmp_path):
+    h, proc, server = served
+    store.connect().close()  # the store the provider choice made; a binding never makes it
+    server.routes[("GET", "/api/session/active")] = (200, {"data": {"ses_order": {}}})
+    assert open_order(h, proc, tmp_path)["error"] == "no_reply"
+    assert bound() == [("ses_order", WORKER)]
+
+
+def test_a_blocked_opencode_worker_is_bound_and_otherwise_left_alone(served, tmp_path):
+    """The start's session file is all the hook reads: no ring, no server, no second listing."""
+    h, proc, server = served
+    store.connect().close()
+    proc.replies[("agent", "list")] = {
+        "result": {"agents": [{**WORKING, "agent_status": "blocked"}]}
+    }
+    proc.replies[("agent", "read")] = "Allow this command?\n"
+    session_path(WORKER).write_text("ses_start", encoding="utf-8")
+    assert open_order(h, proc, tmp_path)["error"] == "agent_blocked"
+    assert bound() == [("ses_start", WORKER)]
+    assert server.seen == [] and not proc.called_with("agent", "prompt")
+    assert len([c for c in proc.calls if c[1:3] == ["agent", "list"]]) == 1
+
+
+def test_a_claude_worker_is_never_bound(herdr, tmp_path, monkeypatch):
+    seen = bound_to(monkeypatch)
+    wait(herdr, tmp_path, created(), ("completed", WORKER, {"message": "done"}))
+    assert seen == []

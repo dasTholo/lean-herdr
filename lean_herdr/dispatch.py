@@ -547,102 +547,111 @@ def await_task(
     derived = agent_name(req.role, req.worktree, settings=settings)
     name = derived
     try:
-        # ONCE, before the loop. state_dir() resolves canonical_root()
-        # through git; inside the loop that would be a subprocess per poll
-        # round -- exactly the cost the wait mode exists to avoid.
-        directory = orders_dir if orders_dir is not None else state_dir(root)
-    except OrderLogError as exc:
-        return order_result(False, req.task_id, error=str(exc))
-    deadline = now() + req.timeout_ms / 1000.0
-    has_rung, captured, rang_at = False, False, 0.0
-    state = ""
-    while True:
         try:
-            events = read_events(req.task_id, orders=directory)
+            # ONCE, before the loop. state_dir() resolves canonical_root()
+            # through git; inside the loop that would be a subprocess per poll
+            # round -- exactly the cost the wait mode exists to avoid.
+            directory = orders_dir if orders_dir is not None else state_dir(root)
         except OrderLogError as exc:
             return order_result(False, req.task_id, error=str(exc))
-        if not events:
-            # The orchestrator wrote the `created` event BEFORE this call,
-            # and append() renames the finished file into place before it
-            # returns. Nothing here means the id is wrong -- waiting will
-            # not change that.
-            return order_result(False, req.task_id, error="task_not_found")
-        order = fold(events)
-        state = order.state
-        name = order.to_agent or derived
-        outcome = _result_for_state(order)
-        if outcome is not None:
-            if req.prereview and order.state == "completed":
-                # Beside `verdict`, never instead of it: that key belongs
-                # to the strong reviewer and its VERDIKT: protocol, and a
-                # second writer on it would be exactly the confusion
-                # VERDICT_RE exists to prevent.
-                worktrees = herdr.worktree_list(root)
-                description = order.description
-                judged: dict[str, Any] = {}
-                if order.plan is not None:
-                    # Imported on the call: plancmd imports this module, directly
-                    # and through planrun.
-                    from lean_herdr.plancmd import prereview_input
+        deadline = now() + req.timeout_ms / 1000.0
+        has_rung, captured, rang_at = False, False, 0.0
+        state = ""
+        while True:
+            try:
+                events = read_events(req.task_id, orders=directory)
+            except OrderLogError as exc:
+                return order_result(False, req.task_id, error=str(exc))
+            if not events:
+                # The orchestrator wrote the `created` event BEFORE this call,
+                # and append() renames the finished file into place before it
+                # returns. Nothing here means the id is wrong -- waiting will
+                # not change that.
+                return order_result(False, req.task_id, error="task_not_found")
+            order = fold(events)
+            state = order.state
+            name = order.to_agent or derived
+            outcome = _result_for_state(order)
+            if outcome is not None:
+                if req.prereview and order.state == "completed":
+                    # Beside `verdict`, never instead of it: that key belongs
+                    # to the strong reviewer and its VERDIKT: protocol, and a
+                    # second writer on it would be exactly the confusion
+                    # VERDICT_RE exists to prevent.
+                    worktrees = herdr.worktree_list(root)
+                    description = order.description
+                    judged: dict[str, Any] = {}
+                    if order.plan is not None:
+                        # Imported on the call: plancmd imports this module, directly
+                        # and through planrun.
+                        from lean_herdr.plancmd import prereview_input
 
-                    chosen = prereview_input(
-                        order,
-                        root=root,
-                        branch=req.worktree,
-                        worktree_list=worktrees,
-                        runner=runner,
+                        chosen = prereview_input(
+                            order,
+                            root=root,
+                            branch=req.worktree,
+                            worktree_list=worktrees,
+                            runner=runner,
+                        )
+                        if chosen.skip is not None:
+                            outcome.update({"prereview": "skipped", "prereview_note": chosen.skip})
+                            return outcome
+                        description = chosen.order
+                        judged = {"base": chosen.base, "plan": chosen.plan}
+                    outcome.update(
+                        llm.prereview_result(
+                            description,
+                            branch=req.worktree,
+                            worktree_list=worktrees,
+                            settings=llm_cfg,
+                            runner=runner,
+                            request=request,
+                            **judged,
+                        )
                     )
-                    if chosen.skip is not None:
-                        outcome.update({"prereview": "skipped", "prereview_note": chosen.skip})
-                        return outcome
-                    description = chosen.order
-                    judged = {"base": chosen.base, "plan": chosen.plan}
-                outcome.update(
-                    llm.prereview_result(
-                        description,
-                        branch=req.worktree,
-                        worktree_list=worktrees,
-                        settings=llm_cfg,
-                        runner=runner,
-                        request=request,
-                        **judged,
-                    )
+                return outcome
+            dialog = blocked_dialog(herdr, name=name)
+            if dialog is not None:
+                # Every round, and BEFORE the bell: `agent prompt` types into the pane,
+                # and typed into a dialog it would answer it. The worker waits for a
+                # human -- one `agent list` per round is the price of saying so now
+                # instead of `no_reply` after the deadline.
+                return order_result(
+                    False, req.task_id, state=state, error="agent_blocked", dialog=dialog
                 )
-            return outcome
-        dialog = blocked_dialog(herdr, name=name)
-        if dialog is not None:
-            # Every round, and BEFORE the bell: `agent prompt` types into the pane,
-            # and typed into a dialog it would answer it. The worker waits for a
-            # human -- one `agent list` per round is the price of saying so now
-            # instead of `no_reply` after the deadline.
-            return order_result(
-                False, req.task_id, state=state, error="agent_blocked", dialog=dialog
-            )
-        if not has_rung:
-            # Exactly once, and without --wait: whoever sleeps through the
-            # first ring will not wake for the second. That is what the
-            # timeout is for.
-            # Wall-clock seconds, taken BEFORE the bell: the session the typed prompt
-            # creates must not predate them (`last_error` compares with opencode.db).
-            has_rung, rang_at = True, time.time()
-            herdr.agent_prompt(name, WAKE_PROMPT.format(task_id=req.task_id), wait=False)
-        elif req.kind == "opencode" and not captured:
-            # The order's session, from the pane's server, once it runs -- only reads.
-            captured = opencode.capture_session(herdr, name) is not None
-        if now() >= deadline:
-            break
-        sleep(interval_s)
+            if not has_rung:
+                # Exactly once, and without --wait: whoever sleeps through the
+                # first ring will not wake for the second. That is what the
+                # timeout is for.
+                # Wall-clock seconds, taken BEFORE the bell: the session the typed prompt
+                # creates must not predate them (`last_error` compares with opencode.db).
+                has_rung, rang_at = True, time.time()
+                herdr.agent_prompt(name, WAKE_PROMPT.format(task_id=req.task_id), wait=False)
+            elif req.kind == "opencode" and not captured:
+                # The order's session, from the pane's server, once it runs -- only reads.
+                captured = opencode.capture_session(herdr, name) is not None
+            if now() >= deadline:
+                break
+            sleep(interval_s)
 
-    # No state change before the deadline. The truth lives in the session
-    # store, not in the lifecycle (H1): a crashed worker leaves the task
-    # sitting on `created` or `working`.
-    listing, worker = herdr.agent_list(), _worker_root(req.worktree, herdr=herdr, root=root)
-    error = opencode.last_error(
-        herdr, req.kind, name, listing, worker, role=req.role, rang_at=rang_at
-    )
-    if error:
-        return order_result(False, req.task_id, state=state, error=f"agent_error: {error}")
-    return order_result(False, req.task_id, state=state, error="no_reply")
+        # No state change before the deadline. The truth lives in the session
+        # store, not in the lifecycle (H1): a crashed worker leaves the task
+        # sitting on `created` or `working`.
+        listing, worker = herdr.agent_list(), _worker_root(req.worktree, herdr=herdr, root=root)
+        error = opencode.last_error(
+            herdr, req.kind, name, listing, worker, role=req.role, rang_at=rang_at
+        )
+        if error:
+            return order_result(False, req.task_id, state=state, error=f"agent_error: {error}")
+        return order_result(False, req.task_id, state=state, error="no_reply")
+    finally:
+        # Every exit, opencode's only: the order's session -- from the start, or captured in a
+        # round above -- is bound to its agent, so part D can read its requests (spec 7.2). The
+        # hook reads `<name>.session` alone: a blocked agent is bound like any other (D27).
+        if req.kind == "opencode":
+            from lean_herdr.providers import hooks
+
+            hooks.bind(name)
 
 
 def remember_branch(

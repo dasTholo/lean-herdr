@@ -11,7 +11,7 @@ import pytest
 
 from lean_herdr import llm, opencode, openrouter
 from lean_herdr.herdr import Herdr
-from lean_herdr.providers import hooks, rank, store
+from lean_herdr.providers import hooks, observe, rank, store
 from lean_herdr.providers.hooks import Consumer, Reuse
 from lean_herdr.settings import SETTINGS_PATH, ProvidersSettings
 from tests.doubles import FakeProc, StubServer, process_info, serve, tui_argv, which_stub
@@ -422,3 +422,108 @@ def test_check_says_nothing_for_a_key_and_a_store_of_this_version(data_dir, monk
     monkeypatch.setenv(openrouter.KEY_ENV, "sk-test")
     store.connect().close()
     assert hooks.check(tmp_path, {"providers": {"auto": True}}) == []
+
+
+# -- part D: binding the session, collecting with /activity (plan D) --------------
+
+
+def bindings() -> list[tuple[str, str]]:
+    if not store.path().exists():
+        return []
+    con = store.connect()
+    found = [(row["session_id"], row["agent"]) for row in store.bound_sessions(con)]
+    con.close()
+    return found
+
+
+def session_file(agent: str, session: str) -> None:
+    """`<agent>.session` as the start or `capture_session` writes it."""
+    opencode.ensure_files_dir()
+    opencode.session_path(agent).write_text(session, encoding="utf-8")
+
+
+def a_store() -> None:
+    """The store a pane on an `openrouter/` model leaves: `bind` writes into it, never creates it."""
+    store.connect().close()
+
+
+def test_bind_takes_the_session_out_of_the_agents_session_file(data_dir):
+    a_store()
+    session_file(AGENT, "ses_9\n")
+    hooks.bind(AGENT)
+    assert bindings() == [("ses_9", AGENT)]
+
+
+def test_each_orders_session_is_bound_once(data_dir):
+    """After a typed /clear the file names the next order's session: a second row."""
+    a_store()
+    session_file(AGENT, "ses_1")
+    hooks.bind(AGENT)
+    hooks.bind(AGENT)
+    session_file(AGENT, "ses_2")
+    hooks.bind(AGENT)
+    assert bindings() == [("ses_1", AGENT), ("ses_2", AGENT)]
+
+
+@pytest.mark.parametrize("content", [None, "", "  \n"], ids=["no-file", "empty", "blank"])
+def test_without_a_session_nothing_is_bound_and_no_store_appears(data_dir, content):
+    if content is not None:
+        session_file(AGENT, content)
+    hooks.bind(AGENT)
+    assert not store.path().exists()
+
+
+def test_without_a_store_the_session_stays_unbound_and_no_store_appears(data_dir):
+    """No `[providers]`, no `openrouter/` model: no store -- and a binding never makes one."""
+    session_file(AGENT, "ses_9")
+    hooks.bind(AGENT)
+    assert not store.path().exists()
+
+
+@pytest.mark.parametrize("broken", ["session_path", "bind_session"])
+def test_bind_never_raises(data_dir, monkeypatch, broken):
+    def boom(*_a, **_kw):
+        raise RuntimeError("anything at all")
+
+    a_store()
+    session_file(AGENT, "ses_9")
+    monkeypatch.setattr(opencode if broken == "session_path" else store, broken, boom)
+    hooks.bind(AGENT)
+
+
+def test_reuse_binds_nothing(data_dir, pane, refreshes):
+    """The last order's session was bound when its wait ended (spec 7.2)."""
+    given(target_top="novita/fp8", loaded_row=(SLUG, "gmicloud/fp8"))
+    session_file(AGENT, "ses_last")
+    assert feedback_of(reused(pane))["reload"] == "reloaded"
+    assert bindings() == []
+
+
+def llm_config(tmp_path) -> None:
+    config = tmp_path / SETTINGS_PATH
+    config.parent.mkdir(parents=True)
+    config.write_text('[llm]\nmodel = "a/generator"\n', encoding="utf-8")
+
+
+def test_refresh_llm_collects_with_activity_after_ranking(
+    data_dir, refreshes, tmp_path, monkeypatch
+):
+    llm_config(tmp_path)
+    seen: list[tuple[int, bool]] = []
+    monkeypatch.setattr(
+        observe,
+        "collect",
+        lambda con, cfg, **kwargs: seen.append((len(refreshes), kwargs["with_activity"])),
+    )
+    assert hooks.refresh_llm(tmp_path, AUTO) == {"llm:a/generator": "written"}
+    assert seen == [(1, True)]
+
+
+def test_a_failed_collection_changes_no_answer(data_dir, refreshes, tmp_path, monkeypatch):
+    llm_config(tmp_path)
+
+    def boom(*_a, **_kw):
+        raise RuntimeError("opencode.db vanished")
+
+    monkeypatch.setattr(observe, "collect", boom)
+    assert hooks.refresh_llm(tmp_path, AUTO) == {"llm:a/generator": "written"}
