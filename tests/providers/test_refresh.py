@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from lean_herdr import opencode
-from lean_herdr.providers import rank, store
+from lean_herdr.providers import observe, rank, store
 from lean_herdr.providers.observe import Measures
 from lean_herdr.providers.rank import Candidate, Ranking, should_switch
 from lean_herdr.settings import ProvidersSettings
@@ -362,3 +362,13 @@ def test_a_broken_row_of_the_same_role_is_store_error_not_a_raise(
     assert refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db) == "store_error"
     assert stored("builder", DEEPSEEK) is None
     assert not opencode.config_path("builder").exists()
+
+
+def test_refresh_collects_without_activity_first(data_dir, no_auth, no_opencode_db, monkeypatch):
+    """A dispatch never waits for /activity (spec 7.2)."""
+    seen: list[bool] = []
+    monkeypatch.setattr(
+        observe, "collect", lambda con, cfg, **kwargs: seen.append(kwargs["with_activity"])
+    )
+    assert refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db) == "written"
+    assert seen == [False]

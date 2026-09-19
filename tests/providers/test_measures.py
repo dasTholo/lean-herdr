@@ -11,7 +11,7 @@ import pytest
 from lean_herdr.providers import observe, store
 from lean_herdr.providers.pricing import Request
 from lean_herdr.settings import ProvidersSettings
-from tests.providers.helpers import endpoint_row
+from tests.providers.helpers import consumer_row, endpoint_row
 from tests.providers.opencode_db import Session, Step, make_opencode_db
 
 SLUG = "deepseek/deepseek-v3.2"
@@ -255,3 +255,82 @@ def test_an_llm_consumers_requests_are_its_recorded_rows(con):
         Request(at=DAY2_NOON, input=1000, cache_read=0, cache_write=0, output=10)
     ]
     assert observe.llm_requests(con, "llm:another/model", SLUG, CFG, now=lambda: NOW) == []
+
+
+# -- warnings (task 6) ----------------------------------------------------------------
+
+
+def test_a_roles_warnings_cover_its_target_top_and_its_agents_earlier_tops(con, no_opencode_db):
+    cfg = ProvidersSettings(min_samples=2)
+    home(con, discount=0.28, throughput_p50=100.0)
+    with store.transaction(con):
+        store.replace_endpoints(
+            con,
+            SLUG,
+            [endpoint_row(TOP, provider_name="GMICloud", discount=0.1, throughput_p50=100.0)],
+            fetched_at=DAY2_NOON,
+        )
+        store.upsert_consumer(con, consumer_row("builder", SLUG, TOP, written_at=DAY1_NOON))
+        store.open_load(con, AGENT, "builder", SLUG, "novita/fp8", at=DAY1_NOON - 600)
+        store.open_load(con, AGENT, "builder", SLUG, TOP, at=DAY1_NOON)
+        store.open_load(con, "reviewer-x", "reviewer", SLUG, "venice/fp8", at=DAY1_NOON)
+    for n, tps in enumerate([50.0, 60.0]):
+        obs(con, f"msg_{n}", at=DAY2_NOON + n, tps=tps)
+    for n in range(2):
+        obs(
+            con,
+            f"gen-top-{n}",
+            at=DAY2_NOON + 10 + n,
+            source="llm",
+            actual=0.002,
+            provider="DeepInfra",
+        )
+        obs(
+            con,
+            f"gen-old-{n}",
+            at=DAY2_NOON + 20 + n,
+            source="llm",
+            tag="novita/fp8",
+            actual=0.0015,
+        )
+        obs(
+            con,
+            f"gen-other-{n}",
+            at=DAY2_NOON + 30 + n,
+            source="llm",
+            tag="venice/fp8",
+            actual=0.005,
+        )
+    found = observe.warnings(
+        con, "builder", SLUG, "builder", cfg, now=lambda: NOW, db_path=no_opencode_db
+    )
+    assert found == [
+        {"warning": "cost_drift", "tag": TOP, "value": 2.0, "n": 2},
+        {"warning": "tps_drift", "tag": TOP, "value": 0.55, "n": 2},
+        {"warning": "fallback_share", "tag": TOP, "value": 1.0},
+        {"warning": "cost_drift", "tag": "novita/fp8", "value": 1.5, "n": 2},
+        {"warning": "discount_ended", "tag": TOP},
+    ], "venice is another role's top"
+
+
+def test_an_llm_consumers_warnings_follow_its_own_load_rows(con, no_opencode_db):
+    cfg = ProvidersSettings(min_samples=2)
+    with store.transaction(con):
+        store.open_load(con, LLM, None, SLUG, "novita/fp8", at=DAY1_NOON)
+        store.open_load(con, AGENT, "builder", SLUG, "venice/fp8", at=DAY1_NOON)
+    for n in range(2):
+        obs(con, f"gen-{n}", at=DAY2_NOON + n, source="llm", tag="novita/fp8", actual=0.003)
+        obs(con, f"gen-v-{n}", at=DAY2_NOON + 10 + n, source="llm", tag="venice/fp8", actual=0.003)
+    found = observe.warnings(con, LLM, SLUG, None, cfg, now=lambda: NOW, db_path=no_opencode_db)
+    assert found == [{"warning": "cost_drift", "tag": "novita/fp8", "value": 3.0, "n": 2}]
+
+
+def test_quiet_measures_warn_of_nothing(con, no_opencode_db):
+    with store.transaction(con):
+        store.upsert_consumer(con, consumer_row("builder", SLUG, TOP))
+    assert (
+        observe.warnings(
+            con, "builder", SLUG, "builder", CFG, now=lambda: NOW, db_path=no_opencode_db
+        )
+        == []
+    )

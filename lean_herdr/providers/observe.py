@@ -607,3 +607,63 @@ def discount_ended(history: Sequence[Mapping[str, Any]], since: float) -> bool:
         row["first_seen"] > since and (row["discount"] or 0) < (before["discount"] or 0)
         for before, row in itertools.pairwise(history)
     )
+
+
+def warnings(
+    con: sqlite3.Connection,
+    consumer: str,
+    model: str,
+    role: str | None,
+    cfg: ProvidersSettings,
+    *,
+    now: Callable[[], float] = time.time,
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    """What drifted for one consumer's tops (spec 7.4) -- only `providers list` and `check` show it.
+
+    The tops are the target top and every top its loaders had over `history_days`: a role's
+    agents (same `role`), or the `llm:` loader itself; same model either way. Warnings change
+    neither a ranking nor `ok` (D23).
+    """
+    since = now() - cfg.history_days * DAY_S
+    target = store.consumer_row(con, consumer, model)
+    if role is not None:
+        loads = store.loads_since(con, model, since, role=role)
+    else:
+        loads = store.loads_since(con, model, since, loader=consumer)
+    tags = [target["top_tag"]] if target is not None else []
+    tags += [row["top_tag"] for row in loads if row["top_tag"] and row["top_tag"] not in tags]
+    tags = list(dict.fromkeys(tags))
+    p50 = {row["tag"]: row["throughput_p50"] for row in store.endpoints(con, model)}
+    found: list[dict[str, Any]] = []
+    for tag in tags:
+        m = measures(con, model, tag, cfg, now=now, db_path=db_path)
+        if (
+            m.n_cost >= cfg.min_samples
+            and m.cost_factor is not None
+            and abs(m.cost_factor - 1) > cfg.drift_warn
+        ):
+            found.append(
+                {
+                    "warning": "cost_drift",
+                    "tag": tag,
+                    "value": round(m.cost_factor, 4),
+                    "n": m.n_cost,
+                }
+            )
+        p50_tag = p50.get(tag)
+        if m.n_tps >= cfg.min_samples and m.tps_own is not None and p50_tag:
+            ratio = m.tps_own / p50_tag
+            if abs(ratio - 1) > cfg.drift_warn:
+                found.append(
+                    {"warning": "tps_drift", "tag": tag, "value": round(ratio, 4), "n": m.n_tps}
+                )
+        if m.fallback_share is not None and m.fallback_share > cfg.fallback_warn:
+            found.append(
+                {"warning": "fallback_share", "tag": tag, "value": round(m.fallback_share, 4)}
+            )
+    if target is not None and discount_ended(
+        store.price_log(con, model, target["top_tag"]), target["written_at"]
+    ):
+        found.append({"warning": "discount_ended", "tag": target["top_tag"]})
+    return found

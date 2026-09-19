@@ -4,10 +4,10 @@ import json
 
 import pytest
 
-from lean_herdr import cli, opencode
+from lean_herdr import cli, opencode, openrouter
 from lean_herdr.herdr import Herdr
 from lean_herdr.providers import cli as providers_cli
-from lean_herdr.providers import store
+from lean_herdr.providers import observe, store
 from lean_herdr.providers.observe import Measures
 from lean_herdr.settings import SETTINGS_PATH, ProvidersSettings
 from tests.doubles import Completed, FakeProc, which_stub
@@ -62,7 +62,7 @@ def test_list_ranks_every_consumer_of_this_project_and_writes_no_target(
     ]
     builder = answer["consumers"][0]
     assert builder["top"] == "gmicloud/fp8" and builder["target"] is None
-    assert builder["warnings"] == [] and builder["activity"] is None
+    assert builder["warnings"] == [] and builder["activity"] == "no_management_key"
     first = builder["endpoints"][0]
     assert set(first) == set(providers_cli.ENDPOINT_FIELDS)
     assert (first["tag"], first["tps_openrouter"], first["cost_factor"], first["n_tps"]) == (
@@ -134,7 +134,7 @@ def test_check_names_a_running_pane_whose_loaded_order_differs(
     assert builder["reload_pending"] == [
         {"agent": "builder-feat", "loaded": "novita/fp8", "target": "gmicloud/fp8"}
     ]
-    assert builder["warnings"] == [] and builder["activity"] is None
+    assert builder["warnings"] == [] and builder["activity"] == "no_management_key"
     assert answer["consumers"][1]["reload_pending"] == []
 
 
@@ -324,3 +324,65 @@ def test_main_turns_a_newer_store_into_one_store_version_line(monkeypatch, tmp_p
         "ok": False,
         "error": "store_version: schema version 2, this lean-herdr knows 1",
     }
+
+
+# -- part D: /activity and warnings (plan D) ------------------------------------------
+
+MANAGED = {**KEY_ENV, observe.MANAGEMENT_KEY_ENV: "mk-test"}
+
+
+def with_activity(body: str | None):
+    """The fixtures' endpoints, and `body` for `/activity` -- each `/activity` url recorded."""
+    endpoints = answers()
+    asked: list[str] = []
+
+    def request(url, **kwargs):
+        if url.endswith("/activity"):
+            asked.append(url)
+            return body
+        return endpoints(url, **kwargs)
+
+    return request, asked
+
+
+def test_list_and_check_fetch_the_activity_once_a_day(
+    data_dir, tmp_path, no_auth, no_opencode_db, herdr_down
+):
+    request, asked = with_activity(fixture("activity-2026-09-15.json"))
+    listed = run("list", tmp_path, no_auth, no_opencode_db, request=request, env=MANAGED)
+    assert {c["activity"] for c in listed["consumers"]} == {"ok"}
+    checked = run(
+        "check", tmp_path, no_auth, no_opencode_db, request=request, env=MANAGED, herdr=herdr_down
+    )
+    assert {c["activity"] for c in checked["consumers"]} == {"ok"}
+    assert asked == [f"{openrouter.BASE_URL}/activity"], "once a UTC day"
+    con = store.connect()
+    assert store.activity(con, DEEPSEEK) != []
+    con.close()
+
+
+def test_apply_collects_with_activity_and_answers_as_before(
+    data_dir, tmp_path, no_auth, no_opencode_db
+):
+    request, asked = with_activity(None)
+    answer = run("apply", tmp_path, no_auth, no_opencode_db, request=request, env=MANAGED)
+    assert asked == [f"{openrouter.BASE_URL}/activity"]
+    assert answer["ok"] is True and set(answer) == {"ok", "command", "consumers"}
+
+
+def test_list_and_check_carry_each_consumers_warnings(
+    data_dir, tmp_path, no_auth, no_opencode_db, herdr_down, monkeypatch
+):
+    seen: list[tuple] = []
+    drift = {"warning": "cost_drift", "tag": "gmicloud/fp8", "value": 1.5, "n": 20}
+
+    def warned(con, consumer, model, role, cfg, **kwargs):
+        seen.append((consumer, model, role))
+        return [drift] if role is not None else []
+
+    monkeypatch.setattr(observe, "warnings", warned)
+    listed = run("list", tmp_path, no_auth, no_opencode_db)
+    assert [c["warnings"] for c in listed["consumers"]] == [[drift], []]
+    assert seen == [("builder", DEEPSEEK, "builder"), ("llm:" + GEMINI, GEMINI, None)]
+    checked = run("check", tmp_path, no_auth, no_opencode_db, herdr=herdr_down)
+    assert checked["consumers"][0]["warnings"] == [drift]

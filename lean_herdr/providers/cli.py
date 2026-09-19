@@ -24,7 +24,7 @@ from lean_herdr import openrouter
 from lean_herdr.bus import BusError, canonical_root
 from lean_herdr.dispatch import UsageError, _Parser
 from lean_herdr.herdr import Herdr
-from lean_herdr.providers import hooks, rank, store
+from lean_herdr.providers import hooks, observe, rank, store
 from lean_herdr.providers.hooks import Consumer
 from lean_herdr.providers.rank import Candidate, Ranking
 from lean_herdr.settings import (
@@ -101,7 +101,43 @@ def _top(ranking: Ranking) -> str | None:
     return ranking.candidates[0].tag if ranking.provider is not None else None
 
 
-def _list_view(con: sqlite3.Connection, consumer: Consumer, ranking: Ranking) -> dict[str, Any]:
+def _collect(
+    cfg: ProvidersSettings,
+    *,
+    request: Any,
+    env: Any,
+    now: Callable[[], float],
+    db_path: Path | None,
+) -> str | None:
+    """`observe.collect` with `/activity`, before every command (spec 6.6) -- its status."""
+    con = store.connect()
+    try:
+        return observe.collect(
+            con, cfg, with_activity=True, request=request, env=env, now=now, db_path=db_path
+        )
+    finally:
+        con.close()
+
+
+def _observed(
+    con: sqlite3.Connection,
+    consumer: Consumer,
+    cfg: ProvidersSettings,
+    activity: str | None,
+    *,
+    now: Callable[[], float],
+    db_path: Path | None,
+) -> dict[str, Any]:
+    """A consumer's warnings and the `/activity` status (spec 7.4)."""
+    found = observe.warnings(
+        con, consumer.consumer, consumer.model, consumer.role, cfg, now=now, db_path=db_path
+    )
+    return {"warnings": found, "activity": activity}
+
+
+def _list_view(
+    con: sqlite3.Connection, consumer: Consumer, ranking: Ranking, observed: dict[str, Any]
+) -> dict[str, Any]:
     target = store.consumer_row(con, consumer.consumer, consumer.model)
     view = {
         "consumer": consumer.consumer,
@@ -114,7 +150,7 @@ def _list_view(con: sqlite3.Connection, consumer: Consumer, ranking: Ranking) ->
         "warnings": [],
         "activity": None,
     }
-    # part D: warnings and activity here
+    view.update(observed)
     return view
 
 
@@ -124,6 +160,7 @@ def _check_view(
     ranking: Ranking,
     cfg: ProvidersSettings,
     running: set[str] | None,
+    observed: dict[str, Any],
 ) -> dict[str, Any]:
     target = store.consumer_row(con, consumer.consumer, consumer.model)
     pending: list[dict[str, Any]] = []
@@ -157,7 +194,7 @@ def _check_view(
         "warnings": [],
         "activity": None,
     }
-    # part D: warnings and activity here
+    view.update(observed)
     return view
 
 
@@ -191,7 +228,7 @@ def run(
 ) -> dict[str, Any]:
     """One command over this project's consumers. Raises `StoreError` for an unusable store."""
     found = hooks.consumers(root, data)
-    # part D: collect with /activity here
+    activity = _collect(cfg, request=request, env=env, now=now, db_path=db_path)
     if command == "apply":
         reasons = [
             {
@@ -229,10 +266,11 @@ def run(
                 now=now,
                 db_path=db_path,
             )
+            observed = _observed(con, c, cfg, activity, now=now, db_path=db_path)
             views.append(
-                _list_view(con, c, ranking)
+                _list_view(con, c, ranking, observed)
                 if command == "list"
-                else _check_view(con, c, ranking, cfg, running)
+                else _check_view(con, c, ranking, cfg, running, observed)
             )
     finally:
         con.close()

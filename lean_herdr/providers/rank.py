@@ -462,7 +462,7 @@ def refresh(
     except store.StoreError:
         return "store_error"
     try:
-        # part D: collect here
+        observe.collect(con, cfg, with_activity=False, now=now, db_path=db_path)
         ranking = rank(
             con,
             consumer,
