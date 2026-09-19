@@ -1,0 +1,457 @@
+"""Ranking a consumer's endpoints: fetch, filter, re-price, order (spec 6.3).
+
+Prices and measurements are the fixtures' (dated 2026-09-15). The default request of a role
+is 6061 input, 13939 cache-read and 202 output tokens (ProvidersSettings defaults).
+"""
+
+import json
+from typing import Any
+
+import pytest
+
+from lean_herdr.providers import observe, rank, store
+from lean_herdr.providers.observe import Measures
+from lean_herdr.providers.rank import Ranking
+from lean_herdr.settings import ProvidersSettings
+from tests.providers.helpers import KEY_ENV, Endpoints, fixture
+from tests.providers.opencode_db import Session, Step, make_opencode_db
+
+DEEPSEEK = "deepseek/deepseek-v3.2"
+QWEN = "qwen/qwen3-coder"
+GEMINI = "google/gemini-3.8-flash"
+
+
+@pytest.fixture
+def con(data_dir):
+    connection = store.connect()
+    yield connection
+    connection.close()
+
+
+def ranked(con, consumer, model, name, *, no_auth, db, cfg=None, now=1_000.0, **kwargs):
+    """`rank.rank` against fixture `name` -- or against the `request` a test hands in."""
+    request = kwargs.pop("request") if "request" in kwargs else Endpoints({model: fixture(name)})
+    return rank.rank(
+        con,
+        consumer,
+        model,
+        cfg or ProvidersSettings(),
+        request=request,
+        env=kwargs.pop("env", KEY_ENV),
+        auth_path=no_auth,
+        now=lambda: now,
+        db_path=db,
+        **kwargs,
+    )
+
+
+def tags(ranking, *, passing=True):
+    return [c.tag for c in ranking.candidates if (c.excluded is None) == passing]
+
+
+def rows_of(payload: Any) -> list[dict[str, Any]]:
+    """`parse_endpoints` of a body the test knows to be well-formed."""
+    rows = rank.parse_endpoints(payload)
+    assert rows is not None
+    return rows
+
+
+def provider_of(ranking: Ranking) -> dict[str, Any]:
+    """The provider object of a ranking the test knows to have one."""
+    assert ranking.provider is not None
+    return ranking.provider
+
+
+def test_parse_prefers_the_text_generation_workload():
+    rows = rows_of(json.loads(fixture("kimi-k2-workload-2026-09-15.json")))
+    by_tag = {row["tag"]: row for row in rows}
+    assert by_tag["moonshotai/fp8"]["throughput_p50"] == 80.0
+    assert by_tag["moonshotai/fp8"]["latency_p50_ms"] == 1200.0
+    assert by_tag["moonshotai/fp8"]["perf_requests"] == 5321
+    assert by_tag["groq"]["throughput_p50"] == 400.0
+    assert by_tag["groq"]["latency_p50_ms"] == 300.0
+    assert by_tag["groq"]["perf_requests"] is None
+    assert (by_tag["groq"]["tools"], by_tag["groq"]["reasoning"]) == (1, 0)
+
+
+def test_parse_without_a_key_leaves_latency_and_throughput_empty():
+    rows = rows_of(json.loads(fixture("deepseek-v3.2-nokey-2026-09-15.json")))
+    gmicloud = next(row for row in rows if row["tag"] == "gmicloud/fp8")
+    assert gmicloud["throughput_p50"] is None and gmicloud["latency_p50_ms"] is None
+    assert gmicloud["prompt"] == pytest.approx(0.2088e-6)
+    assert gmicloud["cache_read"] == pytest.approx(0.022e-6)
+    assert gmicloud["cache_write"] is None
+    assert gmicloud["discount"] == pytest.approx(0.28)
+    assert gmicloud["provider_name"] == "GMICloud"
+    assert gmicloud["overrides_json"] is None
+
+
+def test_parse_keeps_the_overrides_as_delivered():
+    rows = rows_of(json.loads(fixture("qwen3-coder-2026-09-15.json")))
+    alibaba = next(row for row in rows if row["tag"] == "alibaba/opensource")
+    assert json.loads(alibaba["overrides_json"])[0] == {
+        "min_prompt_tokens": 32000,
+        "prompt": "0.000001755",
+        "completion": "0.000008775",
+    }
+    turbo = next(row for row in rows if row["tag"] == "deepinfra/turbo")
+    assert (turbo["quantization"], turbo["status"]) == ("fp4", -2)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [{"data": []}, [], {"data": {"endpoints": "none"}}, {"error": {"code": 404}}],
+)
+def test_a_body_of_another_shape_is_no_endpoints(payload):
+    assert rank.parse_endpoints(payload) is None
+
+
+def test_an_endpoint_without_a_tag_is_left_out():
+    payload = {"data": {"endpoints": [{"provider_name": "x"}, {"tag": "y/fp8", "pricing": {}}]}}
+    assert [row["tag"] for row in rows_of(payload)] == ["y/fp8"]
+
+
+def test_the_cache_price_decides_a_roles_default_mix(con, no_auth, no_opencode_db):
+    """gmicloud's cache read at 0.022 $/M beats every lower prompt price (spec 2.1)."""
+    ranking = ranked(
+        con,
+        "builder",
+        DEEPSEEK,
+        "deepseek-v3.2-key-2026-09-15.json",
+        no_auth=no_auth,
+        db=no_opencode_db,
+    )
+    assert ranking.reason is None
+    assert tags(ranking) == [
+        "gmicloud/fp8",
+        "streamlake/fp8",
+        "novita/fp8",
+        "venice/fp8",
+        "atlas-cloud/fp8",
+    ]
+    assert [(c.tag, c.excluded) for c in ranking.candidates if c.excluded] == [
+        ("deepinfra/fp4", "quantization")
+    ]
+    top = ranking.candidates[0]
+    expected = (6061 * 0.2088e-6 + 13939 * 0.022e-6 + 202 * 0.2952e-6) / 20202 * 1_000_000
+    assert top.mix_price == pytest.approx(expected)
+    assert top.effective_price == pytest.approx(expected)
+    assert (top.throughput, top.latency_s) == (38.0, 1.35)
+    assert ranking.mix == {
+        "no_sessions": True,
+        "source": "default",
+        "requests": 1,
+        "input": 0.3,
+        "cache_read": 0.69,
+        "cache_write": 0.0,
+        "output": 0.01,
+    }
+
+
+def test_the_fetch_runs_only_when_the_stock_is_older_than_max_age(con, no_auth, no_opencode_db):
+    seen = Endpoints({DEEPSEEK: fixture("deepseek-v3.2-key-2026-09-15.json")})
+    cfg = ProvidersSettings(max_age_min=10.0)
+    for now in (1_000.0, 1_599.0):
+        ranked(
+            con,
+            "builder",
+            DEEPSEEK,
+            "",
+            no_auth=no_auth,
+            db=no_opencode_db,
+            cfg=cfg,
+            now=now,
+            request=seen,
+        )
+    assert len(seen.urls) == 1
+    ranked(
+        con,
+        "builder",
+        DEEPSEEK,
+        "",
+        no_auth=no_auth,
+        db=no_opencode_db,
+        cfg=cfg,
+        now=1_600.0,
+        request=seen,
+    )
+    assert len(seen.urls) == 2
+    ranked(
+        con,
+        "builder",
+        DEEPSEEK,
+        "",
+        no_auth=no_auth,
+        db=no_opencode_db,
+        cfg=cfg,
+        now=1_601.0,
+        request=seen,
+        force_fetch=True,
+    )
+    assert len(seen.urls) == 3
+    assert seen.urls[0] == "https://openrouter.ai/api/v1/models/deepseek/deepseek-v3.2/endpoints"
+    assert seen.headers[0] == {"Authorization": "Bearer sk-test"}
+
+
+def test_without_a_key_nothing_is_fetched_and_the_reason_is_no_key(con, no_auth, no_opencode_db):
+    seen = Endpoints({DEEPSEEK: fixture("deepseek-v3.2-key-2026-09-15.json")})
+    ranking = ranked(
+        con, "builder", DEEPSEEK, "", no_auth=no_auth, db=no_opencode_db, env={}, request=seen
+    )
+    assert ranking.reason == "no_key"
+    assert seen.urls == []
+
+
+def test_a_failed_fetch_keeps_the_stock(con, no_auth, no_opencode_db):
+    ranked(
+        con,
+        "builder",
+        DEEPSEEK,
+        "deepseek-v3.2-key-2026-09-15.json",
+        no_auth=no_auth,
+        db=no_opencode_db,
+    )
+    later = ranked(
+        con,
+        "builder",
+        DEEPSEEK,
+        "",
+        no_auth=no_auth,
+        db=no_opencode_db,
+        now=99_999.0,
+        request=Endpoints({DEEPSEEK: None}),
+    )
+    assert later.reason is None
+    assert tags(later)[0] == "gmicloud/fp8"
+    assert store.last_fetch(con, DEEPSEEK) == 1_000.0
+
+
+def test_no_stock_and_a_failed_fetch_is_no_endpoints(con, no_auth, no_opencode_db):
+    ranking = ranked(
+        con,
+        "builder",
+        DEEPSEEK,
+        "",
+        no_auth=no_auth,
+        db=no_opencode_db,
+        request=Endpoints({DEEPSEEK: "<html>rate limited</html>"}),
+    )
+    assert ranking.reason == "no_endpoints"
+    assert ranking.candidates == [] and ranking.provider is None
+
+
+@pytest.mark.parametrize(
+    ("cfg", "out", "why"),
+    [
+        (ProvidersSettings(min_uptime=95.0), "venice/fp8", "uptime"),
+        (ProvidersSettings(max_latency_p50_s=2.0), "streamlake/fp8", "latency"),
+        (ProvidersSettings(min_throughput_p50=30.0), "streamlake/fp8", "throughput"),
+    ],
+    ids=["uptime", "latency-in-seconds", "throughput"],
+)
+def test_a_threshold_excludes_whoever_misses_it(con, no_auth, no_opencode_db, cfg, out, why):
+    ranking = ranked(
+        con,
+        "builder",
+        DEEPSEEK,
+        "deepseek-v3.2-key-2026-09-15.json",
+        no_auth=no_auth,
+        db=no_opencode_db,
+        cfg=cfg,
+    )
+    assert out not in tags(ranking)
+    assert next(c.excluded for c in ranking.candidates if c.tag == out) == why
+
+
+def test_a_threshold_without_a_measurement_is_not_passed(con, no_auth, no_opencode_db):
+    ranking = ranked(
+        con,
+        "builder",
+        DEEPSEEK,
+        "deepseek-v3.2-nokey-2026-09-15.json",
+        no_auth=no_auth,
+        db=no_opencode_db,
+        cfg=ProvidersSettings(min_throughput_p50=10.0),
+    )
+    assert ranking.reason == "no_candidate"
+    assert ranking.provider is None
+    assert {c.excluded for c in ranking.candidates} == {"throughput"}
+
+
+def test_status_is_shown_not_filtered_and_an_equal_price_goes_by_tag(con, no_auth, no_opencode_db):
+    ranking = ranked(
+        con,
+        "builder",
+        "z-ai/glm-4.6",
+        "glm-4.6-2026-09-15.json",
+        no_auth=no_auth,
+        db=no_opencode_db,
+    )
+    assert tags(ranking) == ["baseten/fp8", "z-ai/fp8", "parasail/fp8"]
+    assert [c.status for c in ranking.candidates] == [-5, 0, -2]
+
+
+def test_price_alone_is_not_enough(con, no_auth, no_opencode_db):
+    """gemini's cheapest tier has 84 % uptime over a day and a 16 s median latency (spec 2.1)."""
+    cheap = ranked(
+        con,
+        "llm:" + GEMINI,
+        GEMINI,
+        "gemini-3.8-flash-2026-09-15.json",
+        no_auth=no_auth,
+        db=no_opencode_db,
+    )
+    assert tags(cheap)[0] == "google-vertex/global/flex"
+    assert next(c.excluded for c in cheap.candidates if c.tag == "deepinfra/fp8") == "no_reasoning"
+    sound = ranked(
+        con,
+        "llm:" + GEMINI,
+        GEMINI,
+        "gemini-3.8-flash-2026-09-15.json",
+        no_auth=no_auth,
+        db=no_opencode_db,
+        cfg=ProvidersSettings(min_uptime=95.0),
+    )
+    assert tags(sound) == ["google-ai-studio", "google-vertex/global"]
+    assert sound.mix["source"] == "default"
+    assert sound.mix["cache_read"] == 0.0
+
+
+def test_an_opencode_role_needs_tools_not_reasoning(con, no_auth, no_opencode_db):
+    ranking = ranked(
+        con,
+        "builder",
+        GEMINI,
+        "gemini-3.8-flash-2026-09-15.json",
+        no_auth=no_auth,
+        db=no_opencode_db,
+    )
+    assert "deepinfra/fp8" in tags(ranking)
+
+
+def test_the_provider_object_carries_order_fallbacks_and_the_set_thresholds(
+    con, no_auth, no_opencode_db
+):
+    cfg = ProvidersSettings(min_throughput_p50=30.0, max_latency_p50_s=2.0)
+    ranking = ranked(
+        con,
+        "builder",
+        DEEPSEEK,
+        "deepseek-v3.2-key-2026-09-15.json",
+        no_auth=no_auth,
+        db=no_opencode_db,
+        cfg=cfg,
+    )
+    assert ranking.provider == {
+        "order": ["gmicloud/fp8", "novita/fp8", "venice/fp8", "atlas-cloud/fp8"],
+        "allow_fallbacks": True,
+        "quantizations": ["fp8", "mxfp8", "fp16", "bf16", "fp32", "unknown"],
+        "preferred_min_throughput": {"p50": 30.0},
+        "preferred_max_latency": {"p50": 2.0},
+    }
+
+
+def test_max_price_is_off_by_default_and_takes_the_dearest_price_with_overrides(
+    con, no_auth, no_opencode_db
+):
+    plain = ranked(
+        con, "builder", QWEN, "qwen3-coder-2026-09-15.json", no_auth=no_auth, db=no_opencode_db
+    )
+    assert "max_price" not in provider_of(plain)
+    assert "preferred_max_latency" not in provider_of(plain)
+    capped = ranked(
+        con,
+        "builder",
+        QWEN,
+        "qwen3-coder-2026-09-15.json",
+        no_auth=no_auth,
+        db=no_opencode_db,
+        cfg=ProvidersSettings(max_price_factor=1.5),
+    )
+    assert provider_of(capped)["max_price"] == {
+        "prompt": pytest.approx(2.925 * 1.5),
+        "completion": pytest.approx(14.625 * 1.5),
+    }
+
+
+def test_a_roles_own_requests_are_priced_with_their_overrides(con, no_auth, tmp_path):
+    """40 000 prompt tokens per request: alibaba's first override holds, not its base."""
+    db = make_opencode_db(
+        tmp_path / "opencode.db",
+        [
+            Session(
+                "ses_1",
+                "builder",
+                QWEN,
+                updated_ms=1,
+                steps=[Step(at_ms=1, input=40000, output=1000)],
+            )
+        ],
+    )
+    ranking = ranked(con, "builder", QWEN, "qwen3-coder-2026-09-15.json", no_auth=no_auth, db=db)
+    alibaba = next(c for c in ranking.candidates if c.tag == "alibaba/opensource")
+    assert alibaba.mix_price == pytest.approx(
+        (40000 * 1.755e-6 + 1000 * 8.775e-6) / 41000 * 1_000_000
+    )
+    assert ranking.mix["source"] == "opencode" and ranking.mix["requests"] == 1
+    assert "no_sessions" not in ranking.mix
+
+
+def test_an_override_nobody_can_read_is_flagged(con, no_auth, no_opencode_db):
+    payload = json.loads(fixture("qwen3-coder-2026-09-15.json"))
+    alibaba = payload["data"]["endpoints"][-1]
+    alibaba["pricing"]["overrides"].append({"gpu_region": "eu", "prompt": "0.000009"})
+    ranking = ranked(
+        con,
+        "builder",
+        QWEN,
+        "",
+        no_auth=no_auth,
+        db=no_opencode_db,
+        request=Endpoints({QWEN: json.dumps(payload)}),
+    )
+    assert next(c.unknown_override for c in ranking.candidates if c.tag == "alibaba/opensource")
+    assert not next(c.unknown_override for c in ranking.candidates if c.tag == "venice/fp8")
+
+
+def test_the_effective_price_carries_the_capped_cost_factor(
+    con, no_auth, no_opencode_db, monkeypatch
+):
+    """Observed three times the predicted cost at gmicloud: capped at 2 and ranked by it."""
+
+    def measured(_con, _model, tag, _cfg):
+        return Measures(cost_factor=3.0, n_cost=20) if tag == "gmicloud/fp8" else Measures()
+
+    monkeypatch.setattr(observe, "measures", measured)
+    ranking = ranked(
+        con,
+        "builder",
+        DEEPSEEK,
+        "deepseek-v3.2-key-2026-09-15.json",
+        no_auth=no_auth,
+        db=no_opencode_db,
+    )
+    gmicloud = next(c for c in ranking.candidates if c.tag == "gmicloud/fp8")
+    assert gmicloud.mix_price is not None
+    assert gmicloud.effective_price == pytest.approx(gmicloud.mix_price * 2.0)
+    assert tags(ranking)[:2] == ["streamlake/fp8", "gmicloud/fp8"]
+
+
+def test_the_throughput_threshold_takes_own_samples_once_there_are_enough(
+    con, no_auth, no_opencode_db, monkeypatch
+):
+    def measured(_con, _model, tag, _cfg):
+        return Measures(tps_own=35.0, n_tps=20) if tag == "streamlake/fp8" else Measures()
+
+    monkeypatch.setattr(observe, "measures", measured)
+    ranking = ranked(
+        con,
+        "builder",
+        DEEPSEEK,
+        "deepseek-v3.2-key-2026-09-15.json",
+        no_auth=no_auth,
+        db=no_opencode_db,
+        cfg=ProvidersSettings(min_throughput_p50=30.0),
+    )
+    assert "streamlake/fp8" in tags(ranking)
+    assert next(c.throughput for c in ranking.candidates if c.tag == "streamlake/fp8") == 35.0

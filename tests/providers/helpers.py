@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
+
+from lean_herdr import openrouter
 
 
 def endpoint_row(tag: str, **rest: Any) -> dict[str, Any]:
@@ -44,3 +47,38 @@ def consumer_row(consumer: str, model: str, top: str, **rest: Any) -> dict[str, 
         "written_at": 1_789_000_000.0,
         **rest,
     }
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+#: A key that exists only in here; `auth_path` points at no file.
+KEY_ENV = {openrouter.KEY_ENV: "sk-test"}
+
+
+def fixture(name: str) -> str:
+    return (FIXTURES / name).read_text(encoding="utf-8")
+
+
+class Endpoints:
+    """Stands in for `openrouter.request`: answers per model slug, records every call."""
+
+    def __init__(self, answers: dict[str, str | None]) -> None:
+        self.answers = answers
+        self.urls: list[str] = []
+        self.headers: list[dict[str, str]] = []
+
+    def __call__(
+        self,
+        url: str,
+        *,
+        method: str = "GET",
+        headers: dict[str, str] | None = None,
+        body: str | None = None,
+        timeout_s: float,
+    ) -> str | None:
+        self.urls.append(url)
+        self.headers.append(dict(headers or {}))
+        for slug, answer in self.answers.items():
+            if url.endswith(f"/models/{slug}/endpoints"):
+                return answer
+        return None
