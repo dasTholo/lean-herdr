@@ -130,7 +130,7 @@ def test_a_first_refresh_writes_the_row_and_the_roles_config(data_dir, no_auth, 
     assert stat.S_IMODE(opencode.files_dir().stat().st_mode) == 0o700
 
 
-def test_an_unchanged_top_writes_nothing(data_dir, no_auth, no_opencode_db):
+def test_the_same_ranking_twice_writes_nothing(data_dir, no_auth, no_opencode_db):
     refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
     before = opencode.config_path("builder").read_bytes()
     assert (
@@ -139,6 +139,74 @@ def test_an_unchanged_top_writes_nothing(data_dir, no_auth, no_opencode_db):
     )
     assert target_row("builder", DEEPSEEK)["written_at"] == 1_000.0
     assert opencode.config_path("builder").read_bytes() == before
+
+
+def test_a_changed_block_that_keeps_the_top_rewrites_its_provider_object(
+    data_dir, no_auth, no_opencode_db
+):
+    """Stricter quantizations, same top: the order drops the tag, the file follows (spec 6.4)."""
+    refreshed("builder", GEMINI, no_auth=no_auth, db=no_opencode_db)
+    strict = ProvidersSettings(quantizations=("unknown",))
+    assert (
+        refreshed("builder", GEMINI, no_auth=no_auth, db=no_opencode_db, cfg=strict, now=2_000.0)
+        == "written"
+    )
+    row = target_row("builder", GEMINI)
+    assert (row["top_tag"], row["written_at"]) == ("google-vertex/global", 1_000.0), (
+        "the top is the target since the first write"
+    )
+    provider = json.loads(row["provider_json"])
+    assert provider["order"] == [
+        "google-vertex/global",
+        "google-vertex/global/flex",
+        "google-ai-studio",
+    ]
+    assert provider["quantizations"] == ["unknown"]
+    assert config("builder")["provider"]["openrouter"]["models"][GEMINI]["options"] == {
+        "provider": provider
+    }
+
+
+def test_a_cheaper_but_slower_endpoint_keeps_the_top_first(data_dir, no_auth, no_opencode_db):
+    """No flapping (spec 6.4): streamlake undercuts gmicloud but misses the tolerance."""
+    refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
+    payload = json.loads(fixture(FIXTURES[DEEPSEEK]))
+    streamlake = next(e for e in payload["data"]["endpoints"] if e["tag"] == "streamlake/fp8")
+    streamlake["pricing"]["input_cache_read"] = "0.00000001"
+    answer = rank.refresh(
+        "builder",
+        DEEPSEEK,
+        ProvidersSettings(),
+        force_fetch=True,
+        request=Endpoints({DEEPSEEK: json.dumps(payload)}),
+        env=KEY_ENV,
+        auth_path=no_auth,
+        now=lambda: 2_000.0,
+        db_path=no_opencode_db,
+    )
+    assert answer == "unchanged"
+    row = target_row("builder", DEEPSEEK)
+    assert row["top_tag"] == "gmicloud/fp8"
+    assert json.loads(row["provider_json"])["order"][:2] == ["gmicloud/fp8", "streamlake/fp8"]
+
+
+def test_an_llm_consumers_rewrite_without_a_new_top_keeps_its_load_row(
+    data_dir, no_auth, no_opencode_db
+):
+    """`llm.py` reads the row on every call; its load row moves only with the top."""
+    consumer = "llm:" + GEMINI
+    refreshed(consumer, GEMINI, no_auth=no_auth, db=no_opencode_db)
+    capped = ProvidersSettings(max_price_factor=1.5)
+    assert (
+        refreshed(consumer, GEMINI, no_auth=no_auth, db=no_opencode_db, cfg=capped, now=2_000.0)
+        == "written"
+    )
+    assert "max_price" in json.loads(target_row(consumer, GEMINI)["provider_json"])
+    con = store.connect()
+    loaded = store.current_load(con, consumer)
+    con.close()
+    assert loaded is not None
+    assert (loaded["top_tag"], loaded["loaded_at"]) == ("google-vertex/global/flex", 1_000.0)
 
 
 def test_one_role_on_two_models_keeps_two_rows_and_one_file_with_both(
@@ -192,6 +260,19 @@ def test_no_candidate_keeps_the_target(data_dir, no_auth, no_opencode_db):
         == "no_candidate"
     )
     assert target_row("builder", DEEPSEEK)["top_tag"] == "gmicloud/fp8"
+
+
+@pytest.mark.parametrize("consumer", ["builder", "llm:" + DEEPSEEK], ids=["role", "llm"])
+def test_zero_default_prompt_tokens_price_nothing_and_raise_nothing(
+    data_dir, no_auth, no_opencode_db, consumer
+):
+    """`default_prompt_tokens = 0` (spec 6.1): an empty default request prices no endpoint."""
+    empty = ProvidersSettings(default_prompt_tokens=0)
+    assert (
+        refreshed(consumer, DEEPSEEK, no_auth=no_auth, db=no_opencode_db, cfg=empty)
+        == "no_candidate"
+    )
+    assert stored(consumer, DEEPSEEK) is None
 
 
 def test_a_newer_store_is_store_version(data_dir, no_auth, no_opencode_db):

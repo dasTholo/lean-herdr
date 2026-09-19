@@ -187,11 +187,14 @@ def _requests(
     if not found or sum(request.tokens for request in found) <= 0:
         found = [pricing.default_request(cfg, llm=llm, at=at)]
         source = "default"
+    # 0 only for `default_prompt_tokens = 0`: an empty default request, which prices no
+    # endpoint (`no_price`), so the ranking ends `no_candidate` -- never a division by zero.
     total = sum(request.tokens for request in found)
     mix["source"] = source
     mix["requests"] = len(found)
     for key in ("input", "cache_read", "cache_write", "output"):
-        mix[key] = round(sum(getattr(request, key) for request in found) / total, 4)
+        share = sum(getattr(request, key) for request in found) / total if total else 0.0
+        mix[key] = round(share, 4)
     return found, mix
 
 
@@ -396,13 +399,17 @@ def refresh(
     now: Callable[[], float] = time.time,
     db_path: Path | None = None,
 ) -> str:
-    """Rank, compare, and write on a switch -- one reason, never a raise (spec 6.5, 8).
+    """Rank, compare, and write what changed -- one reason, never a raise (spec 6.4, 6.5, 8).
 
-    The row and, for a role, `<role>.json` out of ALL its rows land in ONE write transaction:
-    two refreshes at once lose no block. An `llm:` consumer has no file; its switch moves its
-    `load_log` row instead, because nothing else reloads `llm.py`. No running instance is
-    touched. A store or a config file that cannot be used, or a row of the role that is no
-    JSON, is `store_error` -- `providers apply` calls this directly and must get a reason.
+    The top changes only by the switch rule. Without a switch the target top stays first, and
+    the provider object is still rewritten when it differs from the stored one -- a changed
+    `[providers]` block, a tag that dropped out, the places behind the top -- with the row's
+    `written_at` kept. The row and, for a role, `<role>.json` out of ALL its rows land in ONE
+    write transaction: two refreshes at once lose no block. An `llm:` consumer has no file; its
+    switch moves its `load_log` row instead, because nothing else reloads `llm.py`. No running
+    instance is touched. A store or a config file that cannot be used, or a row of the role
+    that is no JSON, is `store_error` -- `providers apply` calls this directly and must get a
+    reason.
     """
     try:
         con = store.connect(busy_ms=store.WRITER_BUSY_MS)
@@ -429,26 +436,36 @@ def refresh(
         if ranking.reason is not None:
             return ranking.reason
         with store.transaction(con):
-            if not should_switch(store.consumer_row(con, consumer, model), ranking, cfg):
-                return "unchanged"
-            top = ranking.candidates[0]
+            target = store.consumer_row(con, consumer, model)
             stamp = now()
+            if target is None or should_switch(target, ranking, cfg):
+                top, since, switched = ranking.candidates[0], stamp, True
+            else:
+                # No switch: the target top stays first -- it passed every filter, or
+                # `should_switch` had said switch -- and keeps the moment it became the target.
+                top = next(c for c in ranking.candidates if c.tag == target["top_tag"])
+                since, switched = target["written_at"], False
+            rest = [c for c in ranking.candidates if c.excluded is None and c is not top]
+            provider = json.dumps(_provider([top, *rest], cfg), sort_keys=True)
+            written = (top.tag, provider)
+            if target is not None and (target["top_tag"], target["provider_json"]) == written:
+                return "unchanged"
             store.upsert_consumer(
                 con,
                 {
                     "consumer": consumer,
                     "model": model,
                     "top_tag": top.tag,
-                    "provider_json": json.dumps(ranking.provider, sort_keys=True),
+                    "provider_json": provider,
                     "mix_json": json.dumps(ranking.mix, sort_keys=True),
                     "predicted_price": top.effective_price,
-                    "written_at": stamp,
+                    "written_at": since,
                 },
             )
-            if consumer.startswith(LLM_PREFIX):
-                store.open_load(con, consumer, None, model, top.tag, at=stamp)
-            else:
+            if not consumer.startswith(LLM_PREFIX):
                 write_config(consumer, store.consumer_rows(con, consumer))
+            elif switched:
+                store.open_load(con, consumer, None, model, top.tag, at=stamp)
         return "written"
     except store.StoreBusy:
         return "store_busy"

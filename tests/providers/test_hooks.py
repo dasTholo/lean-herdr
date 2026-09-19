@@ -164,6 +164,33 @@ def test_a_second_launch_closes_the_first_load_row(data_dir, prepared, refreshes
     assert {(r[0], r[1] is None) for r in rows} == {(None, False), ("novita/fp8", True)}
 
 
+@pytest.mark.parametrize(
+    ("model", "slug"),
+    [
+        (MODEL, SLUG),
+        ("openrouter/z-ai/glm-4.6#high", "z-ai/glm-4.6"),
+        ("openrouter/#high", None),
+        ("anthropic/claude-sonnet#high", None),
+    ],
+    ids=["plain", "variant", "variant-alone", "no-openrouter"],
+)
+def test_the_slug_is_the_model_without_prefix_and_variant(model, slug):
+    """opencode takes `#variant` in `[roles].model`; the provider choice never sees it."""
+    assert hooks.model_slug(model) == slug
+
+
+def test_a_variant_model_ranks_and_loads_under_the_plain_slug(
+    data_dir, prepared, refreshes, tmp_path
+):
+    given(target_top="novita/fp8")
+    data = {"roles": {"builder": {"kind": "opencode", "model": MODEL + "#high"}}}
+    assert hooks.consumers(tmp_path, data)[0] == Consumer("builder", SLUG, "builder")
+    _, feedback = hooks.launch(tmp_path, AGENT, "builder", MODEL + "#high", AUTO)
+    assert feedback == {"refresh": "written", "reload": None, "top": "novita/fp8"}
+    assert refreshes == [("builder", SLUG)]
+    assert loaded()["model"] == SLUG
+
+
 def test_launch_never_raises(data_dir, prepared, monkeypatch, tmp_path):
     def boom(*_a, **_kw):
         raise RuntimeError("anything at all")

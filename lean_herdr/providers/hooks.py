@@ -53,9 +53,14 @@ class Reuse:
 
 
 def model_slug(model: str) -> str | None:
-    """`openrouter/<slug>` -> `<slug>`; any other model has no target order (spec 6.2)."""
-    if model.startswith(OPENROUTER_PREFIX) and len(model) > len(OPENROUTER_PREFIX):
-        return model[len(OPENROUTER_PREFIX) :]
+    """`openrouter/<slug>[#variant]` -> `<slug>`; any other model has no target order (spec 6.2).
+
+    The variant opencode takes after `#` plays no role in the provider choice (spec 6.3):
+    OpenRouter, opencode.db and `<role>.json` all name the model without it.
+    """
+    base = model.partition("#")[0]
+    if base.startswith(OPENROUTER_PREFIX) and len(base) > len(OPENROUTER_PREFIX):
+        return base[len(OPENROUTER_PREFIX) :]
     return None
 
 
