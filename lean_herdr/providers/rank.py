@@ -345,7 +345,7 @@ def rank(
     requests, mix = _requests(con, consumer, model, cfg, at=stamp, db_path=db_path)
     required = required_parameter(consumer)
     candidates = [
-        _candidate(con, row, model, requests, cfg, required, now=now, db_path=db_path)
+        _candidate(con, row, model, requests, cfg, required, now=lambda: stamp, db_path=db_path)
         for row in stock
     ]
     # An equal price goes by OpenRouter's `status`, higher first and a missing one last -- only

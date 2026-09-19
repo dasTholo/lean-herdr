@@ -4,6 +4,7 @@ Prices and measurements are the fixtures' (dated 2026-09-15). The default reques
 is 6061 input, 13939 cache-read and 202 output tokens (ProvidersSettings defaults).
 """
 
+import itertools
 import json
 from typing import Any
 
@@ -561,6 +562,32 @@ def test_rank_hands_its_clock_and_opencode_db_to_the_measures(
         now=1_234.0,
     )
     assert seen and set(seen) == {(1_234.0, no_opencode_db)}
+
+
+def test_every_measure_of_one_ranking_sees_its_one_moment(
+    con, no_auth, no_opencode_db, monkeypatch
+):
+    """The clock moves on while the endpoints are measured: the ranking's moment holds."""
+    seen: list[float] = []
+    clock = itertools.count(1_234.0)
+
+    def measured(_con, _model, _tag, _cfg, *, now, db_path):
+        seen.append(now())
+        return Measures()
+
+    monkeypatch.setattr(observe, "measures", measured)
+    rank.rank(
+        con,
+        "builder",
+        DEEPSEEK,
+        ProvidersSettings(),
+        request=Endpoints({DEEPSEEK: fixture("deepseek-v3.2-key-2026-09-15.json")}),
+        env=KEY_ENV,
+        auth_path=no_auth,
+        now=lambda: next(clock),
+        db_path=no_opencode_db,
+    )
+    assert len(seen) > 1 and set(seen) == {1_234.0}
 
 
 def test_an_llm_consumer_is_priced_by_its_requests_in_the_window(con, no_auth, no_opencode_db):
