@@ -127,6 +127,10 @@ A pane whose password file is gone keeps working, only without its server: `/cle
 bell are typed as always, and after a timeout the order's error is read out of opencode's own
 `opencode.db`.
 
+opencode also reads the alias `OPENCODE_PASSWORD`, and prefers it over the per-pane
+`OPENCODE_SERVER_PASSWORD` lean-herdr sets -- a shell profile that exports it breaks every
+opencode pane with `opencode_no_server`. Keep it out of the profiles the panes inherit.
+
 ## Updating
 
 `lean-herdr` on the PATH is a snapshot of `main`, not this checkout. After a
