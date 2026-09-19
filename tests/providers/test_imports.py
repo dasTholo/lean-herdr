@@ -34,3 +34,15 @@ def test_the_store_pulls_no_other_module_of_the_package():
 def test_the_worker_path_loads_nothing_of_the_package(module):
     """`report` runs on every worker step and imports `dispatch` at module level (spec 1.3)."""
     assert of_the_package(loaded_after(f"import {module}")) == set()
+
+
+def test_llm_loads_neither_sqlite3_nor_the_package():
+    """The commit path starts in every repository on this machine (spec 1.3, 13)."""
+    loaded = loaded_after("import lean_herdr.llm")
+    assert "sqlite3" not in loaded
+    assert of_the_package(loaded) == set()
+
+
+def test_opencode_imports_nothing_of_the_package():
+    """The dependency runs `providers -> opencode`, never back (spec 1.2 D26)."""
+    assert of_the_package(loaded_after("import lean_herdr.opencode")) == set()

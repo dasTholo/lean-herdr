@@ -42,6 +42,7 @@ from lean_herdr.settings import (
     missing_agent_config,
     model_warnings,
     models_settings,
+    providers_settings,
     read_settings,
     role_problem,
     role_prompt_path,
@@ -528,6 +529,7 @@ def _config_errors(root: Path) -> tuple[list[str], dict[str, Any], bool]:
             workspace_settings(data)
             auto = models_settings(data).auto
             llm_settings_layered(root, data)
+            providers_settings(data)
         except OverlayError as exc:
             # config.toml itself is fine; `dispatch --await` refuses the overlay.
             errors.append(f"config_error: {exc}")
@@ -789,6 +791,9 @@ def workspace_check(*, root: Path | None = None, runner: Any = subprocess.run) -
         return _unrooted(f"{exc} -- check that git is installed and on PATH", runner)
     except BusError as exc:
         return _unrooted(f"{exc} -- run this inside a git repository", runner)
+    # On the call (spec 1.3). It reads the store's file header and the key, nothing more.
+    from lean_herdr.providers.hooks import check as providers_check
+
     errors, data, auto = _config_errors(base)
     install, warnings = machine_report(base, data=data, overlay_auto=auto, runner=runner)
     templates, template_lines = _template_report(base)
@@ -799,6 +804,7 @@ def workspace_check(*, root: Path | None = None, runner: Any = subprocess.run) -
         "warnings": warnings
         + _role_warnings(base, data)
         + _claude_trust_warnings(base, data)
+        + providers_check(base, data)
         + template_lines
         + lean_md_warnings(base, runner=runner),
         "install": install,

@@ -240,6 +240,21 @@ def _content(stdout: str) -> str | None:
     return _unfence(text) or None
 
 
+def _provider(model: str) -> dict[str, Any] | None:
+    """The target order of `llm:<model>` out of lean-herdr.db -- or None, never a raise.
+
+    Imported on the call, and nothing of the package but the store (spec 1.3): the commit
+    path pays for sqlite3 only here. No row -- a model that came from $LEAN_HERDR_LLM_MODEL
+    alone, a missing, locked or foreign store -- sends the request as it always went.
+    """
+    try:
+        from lean_herdr.providers.store import read_provider
+
+        return read_provider(f"llm:{model}", model)
+    except Exception:  # noqa: BLE001 -- a commit never fails over the provider choice
+        return None
+
+
 def complete(
     prompt: str,
     *,
@@ -280,6 +295,14 @@ def complete(
     # worse than no call at all.
     if not key or any(char in key for char in '"\\\n\r'):
         return None
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "reasoning": {"effort": effort},
+    }
+    provider = _provider(model)
+    if provider is not None:
+        payload["provider"] = provider
     try:
         answer = request(
             ENDPOINT,
@@ -288,13 +311,7 @@ def complete(
                 "Authorization": f"Bearer {key}",
                 "Content-Type": "application/json",
             },
-            body=json.dumps(
-                {
-                    "model": model,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "reasoning": {"effort": effort},
-                }
-            ),
+            body=json.dumps(payload),
             timeout_s=timeout_s,
         )
     except OSError, ValueError:

@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -620,6 +621,12 @@ def test_a_project_init_never_touched_is_not_initialised(monkeypatch, repo, snap
             '[roles.builder]\ndirection = "links"\n', None, "direction", id="a role table"
         ),
         pytest.param('[llm]\neffort = "enormous"\n', None, "effort", id="the llm table"),
+        pytest.param(
+            "[providers]\nswitch_tolerance = 1\n",
+            None,
+            "switch_tolerance",
+            id="the providers table",
+        ),
         pytest.param(None, "[llm]\nmodel = 5\n", "lean-herdr models apply", id="the overlay"),
     ],
 )
@@ -912,3 +919,42 @@ def test_a_claude_state_nobody_can_read_gives_no_verdict(monkeypatch, repo, snap
     (repo / SETTINGS_PATH).write_text(CLAUDE_BUILDER, encoding="utf-8")
     warnings = workspace_check(root=repo)["warnings"]
     assert not any(w.startswith("claude does not trust") for w in warnings), warnings
+
+
+def no_openrouter_key(monkeypatch, tmp_path_factory):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    absent = tmp_path_factory.mktemp("no-auth") / "auth.json"
+    monkeypatch.setattr("lean_herdr.openrouter.AUTH_PATH", absent)
+
+
+def test_providers_auto_without_a_key_is_named(monkeypatch, repo, snapshot, tmp_path_factory):
+    initialised(monkeypatch, repo)
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    no_openrouter_key(monkeypatch, tmp_path_factory)
+    (repo / SETTINGS_PATH).write_text("[providers]\nauto = true\n", encoding="utf-8")
+    warnings = workspace_check(root=repo)["warnings"]
+    assert any("no OpenRouter key" in w for w in warnings), warnings
+
+
+def test_providers_off_asks_for_no_key(monkeypatch, repo, snapshot, tmp_path_factory):
+    initialised(monkeypatch, repo)
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    no_openrouter_key(monkeypatch, tmp_path_factory)
+    warnings = workspace_check(root=repo)["warnings"]
+    assert not any("OpenRouter key" in w for w in warnings), warnings
+
+
+def test_a_newer_store_is_named_as_store_version(monkeypatch, repo, snapshot):
+    from lean_herdr.providers import store
+
+    initialised(monkeypatch, repo)
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
+    (repo / SETTINGS_PATH).write_text("[providers]\nauto = true\n", encoding="utf-8")
+    store.connect().close()
+    raw = sqlite3.connect(store.path())
+    raw.execute("PRAGMA user_version = 2")
+    raw.commit()
+    raw.close()
+    warnings = workspace_check(root=repo)["warnings"]
+    assert any(w.startswith("store_version: ") for w in warnings), warnings

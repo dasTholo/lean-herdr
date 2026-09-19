@@ -1152,3 +1152,107 @@ def test_the_cli_takes_base_and_plan(monkeypatch):
     assert llm.main(["prereview", "--base", "abc1234", "--plan", "--order", "the spec"]) == 0
     assert fetched["base"] == "abc1234"
     assert judged_with["plan"] is True
+
+
+# -- the provider choice (plan C) ----------------------------------------------
+
+
+def stored_order(consumer: str, model: str, provider: dict) -> None:
+    from lean_herdr.providers import store
+
+    con = store.connect()
+    with store.transaction(con):
+        store.upsert_consumer(
+            con,
+            {
+                "consumer": consumer,
+                "model": model,
+                "top_tag": provider["order"][0],
+                "provider_json": json.dumps(provider),
+                "mix_json": "{}",
+                "predicted_price": 0.1,
+                "written_at": 1.0,
+            },
+        )
+    con.close()
+
+
+def test_the_request_carries_the_target_order_of_its_model(no_store):
+    provider = {"order": ["novita/fp8"], "allow_fallbacks": True}
+    stored_order("llm:some/model", "some/model", provider)
+    spy = SpyRequest(answer("feat(x): y"))
+    llm.complete(
+        "prompt",
+        effort="minimal",
+        model="some/model",
+        request=spy,
+        env={openrouter.KEY_ENV: "k"},
+        auth_path=no_store,
+    )
+    assert spy.json_body()["provider"] == provider
+
+
+def test_a_row_of_another_model_is_not_sent(no_store):
+    stored_order("llm:other/model", "other/model", {"order": ["x/fp8"], "allow_fallbacks": True})
+    spy = SpyRequest(answer("feat(x): y"))
+    llm.complete(
+        "prompt",
+        effort="minimal",
+        model="some/model",
+        request=spy,
+        env={openrouter.KEY_ENV: "k"},
+        auth_path=no_store,
+    )
+    assert "provider" not in spy.json_body()
+
+
+def test_without_a_store_nothing_changes_and_nothing_is_created(no_store):
+    from lean_herdr.providers import store
+
+    spy = SpyRequest(answer("feat(x): y"))
+    got = llm.complete(
+        "prompt",
+        effort="minimal",
+        model="some/model",
+        request=spy,
+        env={openrouter.KEY_ENV: "k"},
+        auth_path=no_store,
+    )
+    assert got == "feat(x): y"
+    assert "provider" not in spy.json_body()
+    assert not store.path().exists(), "the commit path never creates the store"
+
+
+def test_a_broken_store_changes_nothing(no_store):
+    from lean_herdr.providers import store
+
+    store.path().parent.mkdir(parents=True, exist_ok=True)
+    store.path().write_bytes(b"not a database at all " * 10)
+    spy = SpyRequest(answer("feat(x): y"))
+    got = llm.complete(
+        "prompt",
+        effort="minimal",
+        model="some/model",
+        request=spy,
+        env={openrouter.KEY_ENV: "k"},
+        auth_path=no_store,
+    )
+    assert got == "feat(x): y"
+    assert "provider" not in spy.json_body()
+
+
+def test_a_reader_that_raises_costs_the_field_and_nothing_else(no_store, monkeypatch):
+    def boom(*_a, **_kw):
+        raise RuntimeError("anything at all")
+
+    monkeypatch.setattr("lean_herdr.providers.store.read_provider", boom)
+    spy = SpyRequest(answer("feat(x): y"))
+    got = llm.complete(
+        "prompt",
+        effort="minimal",
+        model="some/model",
+        request=spy,
+        env={openrouter.KEY_ENV: "k"},
+        auth_path=no_store,
+    )
+    assert got == "feat(x): y" and "provider" not in spy.json_body()
