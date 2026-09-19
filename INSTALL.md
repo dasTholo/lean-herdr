@@ -112,6 +112,18 @@ appears key or not and `auto` or not: `lean-herdr providers` creates it, and so 
 start or reuse of an opencode pane on an `openrouter/` model -- a start records in it which
 order the pane loaded.
 
+`$OPENROUTER_MANAGEMENT_KEY` is optional. With it, `lean-herdr providers list | check | apply` and
+`workspace up` (while `[providers].auto` is on) fetch OpenRouter's `/activity` at most once a UTC day
+to set the bill against the prediction; without it they report `no_management_key` and take the exact
+costs of `llm generate` alone. The key is read from the environment only -- never from the config,
+`auth.json` or a command line. Usage of the same OpenRouter account from another machine lands in that
+bill as if it were this one's; an account used from here alone keeps the comparison honest.
+
+`dispatch --await` never creates `lean-herdr.db`: whenever it ends for an opencode worker, it binds the
+session named in `<agent>.session` there, so the order's requests can be read later -- if the database
+exists, as it does once a pane started on an `openrouter/` model or `lean-herdr providers` ran. Without
+it nothing is bound.
+
 ## The Herdr plugins
 
 The lean-herdr plugin ships inside the package. Link the installed copy --
@@ -132,9 +144,13 @@ lean-herdr keeps its state under lean-ctx's data directory -- `$LEAN_CTX_DATA_DI
 |---|---|---|
 | `lean-herdr/<repo>/orders/` | the order log of each repository | |
 | `lean-herdr/opencode/<agent>.secret` | the server password of one opencode pane | directory 0700, file 0600 |
-| `lean-herdr/opencode/<agent>.session` | the session id of that pane's running or last order | file 0600 |
-| `lean-herdr/lean-herdr.db` | endpoints, target orders per role and model, what each pane loaded | file 0600 |
+| `lean-herdr/opencode/<agent>.session` | the session id of that pane's running or last order, bound to the agent in `lean-herdr.db` when `dispatch --await` ends | file 0600 |
+| `lean-herdr/lean-herdr.db` | endpoints, target orders per role and model, what each pane loaded, the price history, bound sessions, observed requests and `/activity` days | file 0600 |
 | `lean-herdr/opencode/<role>.json` | the `OPENCODE_CONFIG` of each opencode role: `provider` blocks only | directory 0700, file 0600 |
+
+Each collection of the provider choice -- `lean-herdr providers list | check | apply`, each re-rank
+while `[providers].auto` is on, `workspace up` -- deletes the password and session files untouched for
+`history_days`; a role's `.json` stays.
 
 A pane whose password file is gone keeps working, only without its server: `/clear` and the
 bell are typed as always, and after a timeout the order's error is read out of opencode's own

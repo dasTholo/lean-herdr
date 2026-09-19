@@ -275,6 +275,50 @@ until the leader changes. `providers` in
 OpenRouter key nothing is ranked (`no_key`), and nothing fails. Only the operator runs
 `lean-herdr providers`: no agent's allowlist names it.
 
+## Checking the prediction
+
+The ranking predicts what a consumer's requests will cost at each endpoint. lean-herdr also keeps what
+happened, in the same `lean-herdr.db`, and lets it correct the endpoints that led:
+
+- a price history per endpoint -- a new row only when a price, the discount or an override changes, so
+  `discount_since` says since when the current discount holds; OpenRouter says neither when a discount
+  started nor when it ends;
+- every request of a bound worker session. However `dispatch --await` ends -- the order done, the
+  timeout passed, the worker blocked -- it binds the session named in `<agent>.session` to the agent:
+  the first session the start created, or the one the pane's server reported running
+  (`/api/session/active`) after a typed `/clear`. The requests are read out of opencode.db -- never
+  written -- with their tokens, the top the pane had loaded when the request began, and the cost
+  predicted at the price of that moment. A request's tok/s estimate is its output over the span from
+  its first reasoning (or its first streamed token) to the later of its last reasoning's end and its
+  last tool call's start, or without a tool call to the request's end -- a tool's run never counts,
+  and a request with neither start has none. Sessions
+  no order bound -- interactive opencode, the orchestrator, an order that ended before its session was
+  seen -- are not collected;
+- every `llm generate` and pre-review request, with who served it and what it cost, as OpenRouter
+  answered;
+- with `$OPENROUTER_MANAGEMENT_KEY` set, OpenRouter's `/activity` bill per day, model and endpoint
+  (named by its tag, e.g. `deepinfra/fp8`), fetched at most once a UTC day.
+
+A UTC day is **clean** for a model when `/activity` billed it, it lies wholly inside `history_days`,
+every request that day ran under one top and carries a prediction, and every opencode session of the
+model that day was bound. A clean day sets the bill against the predictions; every other day the `llm`
+requests count alone. From `min_samples` observations on:
+
+- `cost_factor` -- actual over predicted cost, held within `[1/cost_factor_cap, cost_factor_cap]` --
+  multiplies the endpoint's blended price in the ranking, so falling back to dearer providers shows in
+  the price of the top that caused it;
+- the own tok/s median replaces OpenRouter's p50 in the throughput threshold and the switch rule.
+
+Only endpoints that led ever get corrections; every other one keeps OpenRouter's numbers.
+
+`lean-herdr providers list` shows per endpoint `mix_price`, `effective_price`, `cost_factor`, `n_cost`,
+`tps_openrouter`, `perf_requests`, `tps_own`, `n_tps`, `fallback_share`, `discount`, `discount_since`
+and `unknown_override`, and per consumer `activity` (`ok`, `no_management_key`, `activity_failed`) and
+`warnings`: `cost_drift`, `tps_drift`, `fallback_share` and `discount_ended`, against `drift_warn` and
+`fallback_warn`. `check` carries the same warnings. Warnings change neither a ranking nor `ok`, and
+never appear in `dispatch` or `workspace up`. Everything older than `history_days` is dropped -- the
+newest price per endpoint excepted -- and so are password and session files untouched that long.
+
 ## What else ships here
 
 - `lean_herdr/plugin/herdr-plugin.toml` — the Herdr plugin: it shows the
