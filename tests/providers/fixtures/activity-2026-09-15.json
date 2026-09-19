@@ -1,0 +1,6 @@
+{"data": [
+{"date": "2026-09-14", "model": "deepseek/deepseek-v3.2", "model_permaslug": "deepseek/deepseek-v3.2", "endpoint_id": "3f1c2a9e-5d1b-4e0a-9c55-0d7a1b2c3d4e", "provider_name": "GMICloud", "usage": 0.0104, "byok_usage_inference": 0, "requests": 40, "prompt_tokens": 812000, "completion_tokens": 6100, "reasoning_tokens": 0},
+{"date": "2026-09-14", "model": "deepseek/deepseek-v3.2", "model_permaslug": "deepseek/deepseek-v3.2", "endpoint_id": "8b7a6c5d-4e3f-4a2b-9c1d-0e9f8a7b6c5d", "provider_name": "DeepInfra", "usage": 0.002, "byok_usage_inference": 0, "requests": 3, "prompt_tokens": 60000, "completion_tokens": 400, "reasoning_tokens": 0},
+{"date": "2026-09-14", "model": "deepseek/deepseek-v3.2", "model_permaslug": "deepseek/deepseek-v3.2", "endpoint_id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", "provider_name": "DeepInfra", "usage": 0.001, "byok_usage_inference": 0, "requests": 2, "prompt_tokens": 40000, "completion_tokens": 300, "reasoning_tokens": 0},
+{"date": "2026-09-13", "model": "google/gemini-3.8-flash", "model_permaslug": "google/gemini-3.8-flash", "endpoint_id": "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b", "provider_name": "Google AI Studio", "usage": 0.0031, "byok_usage_inference": 0, "requests": 12, "prompt_tokens": 14400, "completion_tokens": 480, "reasoning_tokens": 0}
+]}

@@ -4,13 +4,15 @@ Moments are 2026-09-14 12:00 UTC and around it; prices are per token, as the end
 """
 
 import json
+import os
 import sqlite3
 
 import pytest
 
+from lean_herdr import opencode
 from lean_herdr.providers import observe, store
 from lean_herdr.settings import ProvidersSettings
-from tests.providers.helpers import endpoint_row
+from tests.providers.helpers import endpoint_row, fixture
 from tests.providers.opencode_db import Session, Step, make_opencode_db
 
 SLUG = "deepseek/deepseek-v3.2"
@@ -329,3 +331,110 @@ def test_an_opencode_db_without_the_expected_tables_takes_nothing_over(con, tmp_
     bound(con, "ses_1")
     assert collect(con, db) is None
     assert rows(con) == []
+
+
+# -- /activity and the cleanup (task 4) --------------------------------------------
+
+MANAGEMENT = {observe.MANAGEMENT_KEY_ENV: "mk-test"}
+
+
+class Activity:
+    """Stands in for `openrouter.request`: one body for every url, `/activity` calls recorded."""
+
+    def __init__(self, body: str | None) -> None:
+        self.body = body
+        self.calls: list[tuple[str, dict[str, str], float]] = []
+
+    def __call__(self, url, *, method="GET", headers=None, body=None, timeout_s):
+        if url.endswith("/activity"):
+            self.calls.append((url, dict(headers or {}), timeout_s))
+        return self.body
+
+
+def billed(con, model=SLUG):
+    return {
+        (row["date"], row["provider_name"]): (row["requests"], round(row["usage"], 6))
+        for row in store.activity(con, model)
+    }
+
+
+def test_activity_is_fetched_with_the_management_key_and_summed_per_provider(con, no_opencode_db):
+    answer = Activity(fixture("activity-2026-09-15.json"))
+    assert collect(con, no_opencode_db, with_activity=True, request=answer, env=MANAGEMENT) == "ok"
+    [(url, headers, timeout)] = answer.calls
+    assert url == "https://openrouter.ai/api/v1/activity"
+    assert headers == {"Authorization": "Bearer mk-test"} and timeout == 3.0
+    assert billed(con) == {
+        ("2026-09-14", "GMICloud"): (40, 0.0104),
+        ("2026-09-14", "DeepInfra"): (5, 0.003),
+    }, "two DeepInfra endpoints, one row"
+    assert billed(con, "google/gemini-3.8-flash") == {
+        ("2026-09-13", "Google AI Studio"): (12, 0.0031)
+    }
+
+
+def test_activity_is_fetched_at_most_once_a_utc_day(con, no_opencode_db):
+    answer = Activity(fixture("activity-2026-09-15.json"))
+    collect(con, no_opencode_db, with_activity=True, request=answer, env=MANAGEMENT)
+    again = collect(
+        con, no_opencode_db, with_activity=True, request=answer, env=MANAGEMENT, now=NOON + 7_200
+    )
+    assert again == "ok" and len(answer.calls) == 1
+    collect(
+        con, no_opencode_db, with_activity=True, request=answer, env=MANAGEMENT, now=NOON + 86_400
+    )
+    assert len(answer.calls) == 2
+
+
+def test_no_activity_without_the_key_or_without_asking(con, no_opencode_db):
+    answer = Activity(fixture("activity-2026-09-15.json"))
+    assert (
+        collect(con, no_opencode_db, with_activity=True, request=answer, env={})
+        == "no_management_key"
+    )
+    assert collect(con, no_opencode_db, with_activity=False, request=answer, env=MANAGEMENT) is None
+    assert answer.calls == []
+
+
+@pytest.mark.parametrize(
+    "body", [None, "not json", '{"data": 3}'], ids=["no-answer", "no-json", "no-list"]
+)
+def test_a_failed_activity_keeps_the_stock(con, no_opencode_db, body):
+    first = Activity(fixture("activity-2026-09-15.json"))
+    collect(con, no_opencode_db, with_activity=True, request=first, env=MANAGEMENT)
+    before = billed(con)
+    status = collect(
+        con,
+        no_opencode_db,
+        with_activity=True,
+        request=Activity(body),
+        env=MANAGEMENT,
+        now=NOON + 86_400,
+    )
+    assert status == "activity_failed"
+    assert billed(con) == before
+
+
+def pane_file(name: str, at: float):
+    """A file of the files directory, last touched at `at`."""
+    path = opencode.ensure_files_dir() / name
+    path.write_text("x", encoding="utf-8")
+    os.utime(path, (at, at))
+    return path
+
+
+def test_collect_forgets_what_is_older_than_history_days(con, no_opencode_db):
+    old = NOON - 31 * 86_400
+    recorded(con, "gen-old", at=old)
+    recorded(con, "gen-new", at=NOON)
+    gone = [pane_file("builder-gone.secret", old), pane_file("builder-gone.session", old)]
+    kept = [
+        pane_file("builder-busy.secret", NOON),
+        pane_file("builder-busy.session", NOON),
+        pane_file("builder.json", old),
+    ]
+    collect(con, no_opencode_db)
+    assert [row["ref"] for row in rows(con)] == ["gen-new"]
+    assert [path.exists() for path in gone + kept] == [False, False, True, True, True], (
+        "passwords and session ids go by mtime; a role's config is not the pane's"
+    )

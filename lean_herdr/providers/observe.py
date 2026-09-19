@@ -10,6 +10,7 @@ and never written (spec 1.2 D13).
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 from collections.abc import Callable, Mapping
@@ -17,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from lean_herdr import export, openrouter
+from lean_herdr import export, opencode, openrouter
 from lean_herdr.providers import pricing, store
 from lean_herdr.providers.pricing import Request
 
@@ -62,6 +63,10 @@ MIN_TPS_TOKENS = 20
 MIN_TPS_SECONDS = 0.2
 
 DAY_S = 86_400.0
+
+#: `/activity` wants the management key -- from the environment only, never a file (spec 6.1).
+MANAGEMENT_KEY_ENV = "OPENROUTER_MANAGEMENT_KEY"
+ACTIVITY_TIMEOUT_S = 3.0
 
 
 @dataclass(frozen=True)
@@ -286,6 +291,90 @@ def _complete(con: sqlite3.Connection) -> None:
         )
 
 
+def _day(at: float) -> str:
+    """The UTC date of `at`, spelled as `/activity` spells it."""
+    return time.strftime("%Y-%m-%d", time.gmtime(at))
+
+
+def _activity_rows(raw: str | None, names: Mapping[str, str]) -> list[dict[str, Any]] | None:
+    """`/activity`'s `data[]` summed per (date, model, provider) -- None for any other body.
+
+    One row there per endpoint, so several endpoints of one provider make several rows (spec
+    7.2 step 4). `names` renames a model to the slug the rest of the store uses.
+    """
+    found = _data(raw).get("data") if raw is not None else None
+    if not isinstance(found, list):
+        return None
+    summed: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for item in found:
+        if not isinstance(item, dict):
+            continue
+        date, model, name = item.get("date"), item.get("model"), item.get("provider_name")
+        if not (isinstance(date, str) and isinstance(model, str) and isinstance(name, str)):
+            continue
+        model = names.get(model, model)
+        key = (date[:10], model, name)
+        row = summed.setdefault(
+            key,
+            {"date": key[0], "model": model, "provider_name": name, "requests": 0, "usage": 0.0},
+        )
+        row["requests"] += _count(item.get("requests"))
+        usage = item.get("usage")
+        if isinstance(usage, (int, float)) and not isinstance(usage, bool):
+            row["usage"] += float(usage)
+    return list(summed.values())
+
+
+def _activity(
+    con: sqlite3.Connection, stamp: float, *, request: Any, env: Mapping[str, str] | None
+) -> str:
+    """`GET /activity` at most once per UTC day, with the management key only (spec 7.2 step 4).
+
+    The day's check is the newest `fetched_at` in `activity_day`: an answer without a single
+    row leaves none, and the next call asks again. A failure keeps the stock.
+    """
+    environ = os.environ if env is None else env
+    key = (environ.get(MANAGEMENT_KEY_ENV) or "").strip()
+    if not key or any(char in key for char in '"\\\n\r'):
+        return "no_management_key"
+    last = store.last_activity_fetch(con)
+    if last is not None and _day(last) >= _day(stamp):
+        return "ok"
+    try:
+        raw = request(
+            f"{openrouter.BASE_URL}/activity",
+            headers={"Authorization": f"Bearer {key}"},
+            timeout_s=ACTIVITY_TIMEOUT_S,
+        )
+    except OSError, ValueError:
+        raw = None
+    rows = _activity_rows(raw, {})
+    if rows is None:
+        return "activity_failed"
+    with store.transaction(con):
+        store.replace_activity(con, rows, fetched_at=stamp)
+    return "ok"
+
+
+def _forget_files(cutoff: float) -> None:
+    """Password and session files untouched for `history_days` -- their panes are long gone.
+
+    Spec 3 and 7.2 step 5. A pane that still runs takes the path without its server from then
+    on (spec 5), and its next order's session is captured anew. A role's `<role>.json` stays.
+    """
+    try:
+        folder = opencode.files_dir()
+        files = [*folder.glob("*.secret"), *folder.glob("*.session")]
+    except OSError, RuntimeError:
+        return
+    for path in files:
+        try:
+            if path.stat().st_mtime < cutoff:
+                path.unlink()
+        except OSError:
+            continue
+
+
 def collect(
     con: sqlite3.Connection,
     cfg: ProvidersSettings,
@@ -304,6 +393,7 @@ def collect(
     `/activity` status: `ok`, `no_management_key`, `activity_failed`; None without
     `with_activity`.
     """
+    stamp = now()
     with store.transaction(con):
         sessions = store.bound_sessions(con)
         oc = _open_opencode(db_path) if sessions else None
@@ -317,4 +407,9 @@ def collect(
             finally:
                 oc.close()
         _complete(con)
-    return None
+    status = _activity(con, stamp, request=request, env=env) if with_activity else None
+    cutoff = stamp - cfg.history_days * DAY_S
+    with store.transaction(con):
+        store.cleanup(con, cutoff=cutoff)
+    _forget_files(cutoff)
+    return status

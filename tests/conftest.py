@@ -35,6 +35,16 @@ def no_user_lean_ctx_data(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("LEAN_CTX_DATA_DIR", str(tmp_path_factory.mktemp("lean-ctx-data")))
 
 
+@pytest.fixture(autouse=True)
+def no_management_key(monkeypatch):
+    """`observe.collect` asks OpenRouter's `/activity` with `$OPENROUTER_MANAGEMENT_KEY`.
+
+    Never from a test: the operator's key stays out of the suite, so no collection in here
+    reaches the network. A test that wants a key hands it in through `env=`.
+    """
+    monkeypatch.delenv("OPENROUTER_MANAGEMENT_KEY", raising=False)
+
+
 @pytest.fixture
 def opencode_server(monkeypatch) -> Iterator[StubServer]:
     """opencode 2.0's server for one test: every port `opencode.free_port` draws leads to it.
