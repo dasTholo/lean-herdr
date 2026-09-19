@@ -255,6 +255,21 @@ def _provider(model: str) -> dict[str, Any] | None:
         return None
 
 
+def _record(model: str, answer: str) -> None:
+    """The answer into lean-herdr.db's `request_obs` -- or nothing, never a raise (spec 7.2).
+
+    Imported on the call and nothing of the package but the store, like `_provider`: the
+    commit path pays for sqlite3 only here. Who served and what it cost are exact in the
+    answer; the store takes nothing else from it.
+    """
+    try:
+        from lean_herdr.providers.store import record_llm_request
+
+        record_llm_request(model, answer)
+    except Exception:  # noqa: BLE001 -- a commit never fails over a measurement
+        return
+
+
 def complete(
     prompt: str,
     *,
@@ -323,6 +338,7 @@ def complete(
         return None
     if answer is None:
         return None
+    _record(model, answer)
     return _content(answer)
 
 

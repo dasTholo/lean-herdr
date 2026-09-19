@@ -1256,3 +1256,71 @@ def test_a_reader_that_raises_costs_the_field_and_nothing_else(no_store, monkeyp
         auth_path=no_store,
     )
     assert got == "feat(x): y" and "provider" not in spy.json_body()
+
+
+# -- the recorded answer (plan D) ------------------------------------------------------
+
+#: One chat answer as OpenRouter sends it (shape measured 2026-09-18, plan D task 1).
+SERVED_2026_09_18 = {
+    "id": "gen-1789700000-abc",
+    "provider": "Google AI Studio",
+    "model": "google/gemini-3.8-flash",
+    "choices": [{"message": {"content": "feat(x): y"}}],
+    "usage": {
+        "prompt_tokens": 1200,
+        "completion_tokens": 40,
+        "total_tokens": 1240,
+        "prompt_tokens_details": {"cached_tokens": 1000},
+        "cost": 0.000123,
+    },
+}
+
+
+def served(no_store, request) -> str | None:
+    return llm.complete(
+        "prompt",
+        effort="minimal",
+        model="google/gemini-3.8-flash",
+        request=request,
+        env={openrouter.KEY_ENV: "k"},
+        auth_path=no_store,
+    )
+
+
+def test_the_answer_is_recorded_as_one_llm_request(no_store):
+    from lean_herdr.providers import store
+
+    store.connect().close()
+    assert served(no_store, SpyRequest(SERVED_2026_09_18)) == "feat(x): y"
+    con = store.connect()
+    rows = store.observations(con, "google/gemini-3.8-flash", since=0.0)
+    con.close()
+    assert [(r["source"], r["ref"], r["loader"]) for r in rows] == [
+        ("llm", "gen-1789700000-abc", "llm:google/gemini-3.8-flash")
+    ]
+    row = rows[0]
+    assert (row["provider_name"], row["input"], row["cache_read"], row["output"]) == (
+        "Google AI Studio",
+        200,
+        1000,
+        40,
+    )
+    assert row["actual_cost"] == pytest.approx(0.000123)
+    assert (row["tag"], row["predicted_cost"], row["tps"]) == (None, None, None)
+
+
+def test_a_record_that_raises_changes_no_answer(no_store, monkeypatch):
+    from lean_herdr.providers import store
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(store, "record_llm_request", boom)
+    assert served(no_store, SpyRequest(SERVED_2026_09_18)) == "feat(x): y"
+
+
+def test_without_a_store_the_record_creates_nothing(no_store):
+    from lean_herdr.providers import store
+
+    assert served(no_store, SpyRequest(SERVED_2026_09_18)) == "feat(x): y"
+    assert not store.path().exists(), "the commit path never creates the store"
