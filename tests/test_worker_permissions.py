@@ -187,6 +187,25 @@ def test_no_worker_gate_ever_names_the_dispatch_verb(gate_root):
         assert not offenders, f"claude/{role}.json: {offenders}"
 
 
+def test_no_gate_names_the_providers_verb(gate_root):
+    """`lean-herdr providers` is the operator's alone (spec 6.6): no agent ranks or applies."""
+    for role, block in opencode(gate_root)["agent"].items():
+        bash = (block.get("permission") or {}).get("bash") or {}
+        named = (
+            [key for key in bash if "lean-herdr providers" in key] if isinstance(bash, dict) else []
+        )
+        assert not named, f"{role} may run the providers verb: {named}"
+    named = [rule for rule in claude_allow(gate_root) if "lean-herdr providers" in rule]
+    assert not named, f".claude/settings.json: {named}"
+    for role in CLAUDE_ROLES:
+        named = [
+            rule
+            for rule in claude_rules(role, "allow", gate_root)
+            if "lean-herdr providers" in rule
+        ]
+        assert not named, f"claude/{role}.json: {named}"
+
+
 def test_the_repo_ships_the_claude_permissions_too():
     """Without this file a fresh checkout on another machine is silent."""
     allow = claude_allow()
