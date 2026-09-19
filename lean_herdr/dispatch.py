@@ -224,10 +224,15 @@ def wait_for_agent_id(
     interval_s: float = AGENT_READY_INTERVAL_S,
     sleep: Callable[[float], None] = time.sleep,
     now: Callable[[], float] = time.monotonic,
+    exclude: str | None = None,
 ) -> str | None:
     """Wait for the MCP server of the freshly started agent.
 
     Blocks in the shell call, not in the model -- that is the cheap part.
+
+    `exclude` is the agent_id a reload left behind (spec 6.5): lean-ctx starts anew on
+    `location/reload`, and its old registry entry outlives the old process for a moment,
+    so only ANOTHER id is the reloaded one.
     """
     path = registry_path if registry_path is not None else default_registry_path()
     deadline = now() + timeout_s
@@ -241,7 +246,7 @@ def wait_for_agent_id(
             except BusError:
                 registry = {}
             agent_id = resolve_agent_id(agents, info, agents_in_registry(registry), name=name)
-            if agent_id:
+            if agent_id and agent_id != exclude:
                 return agent_id
         if now() >= deadline:
             return None

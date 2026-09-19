@@ -174,6 +174,61 @@ def test_wait_for_agent_id_runs_the_real_pid_join(monkeypatch, tmp_path):
     assert h_proc.called_with("pane", "process-info", "--pane", "w1:p6")
 
 
+def test_the_waiter_passes_over_the_agent_id_it_was_told_to_exclude(monkeypatch, tmp_path):
+    """After a reload the old lean-ctx entry outlives its process: only another id is the new one."""
+    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    h_proc = FakeProc()
+    h_proc.replies = {
+        ("agent", "list"): {"result": {"agents": [{"name": "builder", "pane_id": "w1:p6"}]}},
+        ("pane", "process-info"): {"result": {"process_info": {"shell_pid": 4242}}},
+    }
+    registry_path = tmp_path / "registry.json"
+    registry_path.write_text(
+        json.dumps({"agents": [{"agent_id": AGENT_ID, "pid": 4242}]}), encoding="utf-8"
+    )
+
+    def sleep(_seconds: float) -> None:
+        registry_path.write_text(
+            json.dumps({"agents": [{"agent_id": "mcp-4242-new", "pid": 4242}]}), encoding="utf-8"
+        )
+
+    agent_id = wait_for_agent_id(
+        Herdr(runner=h_proc),
+        "builder",
+        registry_path=registry_path,
+        exclude=AGENT_ID,
+        sleep=sleep,
+        now=lambda: 0.0,
+    )
+    assert agent_id == "mcp-4242-new"
+
+
+def test_an_excluded_id_alone_runs_into_the_deadline(monkeypatch, tmp_path):
+    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    h_proc = FakeProc()
+    h_proc.replies = {
+        ("agent", "list"): {"result": {"agents": [{"name": "builder", "pane_id": "w1:p6"}]}},
+        ("pane", "process-info"): {"result": {"process_info": {"shell_pid": 4242}}},
+    }
+    registry_path = tmp_path / "registry.json"
+    registry_path.write_text(
+        json.dumps({"agents": [{"agent_id": AGENT_ID, "pid": 4242}]}), encoding="utf-8"
+    )
+    clock = iter([0.0, 0.0, 10.0])
+    assert (
+        wait_for_agent_id(
+            Herdr(runner=h_proc),
+            "builder",
+            registry_path=registry_path,
+            exclude=AGENT_ID,
+            timeout_s=1.0,
+            sleep=lambda _s: None,
+            now=lambda: next(clock),
+        )
+        is None
+    )
+
+
 def test_wait_for_agent_id_returns_none_when_no_pane_ever_appears(monkeypatch):
     """The 'not found' branch: no existing test drives this to completion."""
     monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
