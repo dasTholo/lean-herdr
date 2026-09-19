@@ -267,7 +267,9 @@ reused opencode pane whose loaded order has another leader than its target order
 over its own server before the `/clear`:
 `POST /api/location/reload` (opencode 2.0.6 and later) rebuilds the server's locations, and
 the TUI, the server and the pane stay. A pane without a server of ours (`no_server`) or on
-another model (`model_changed`) loads the new order at its next start. `providers` in
+another model (`model_changed`) loads the new order at its next start. A running pane keeps
+the places behind its leader and the `[providers]` settings it loaded until its next start or
+until the leader changes. `providers` in
 `dispatch`'s answer says what happened (`refresh`, `reload`, `top`) and never changes `ok`.
 `llm generate` and the pre-review send the order of their model as `provider`. Without an
 OpenRouter key nothing is ranked (`no_key`), and nothing fails. Only the operator runs

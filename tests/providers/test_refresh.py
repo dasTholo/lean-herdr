@@ -12,6 +12,7 @@ from lean_herdr.providers.observe import Measures
 from lean_herdr.providers.rank import Candidate, Ranking, should_switch
 from lean_herdr.settings import ProvidersSettings
 from tests.providers.helpers import KEY_ENV, Endpoints, consumer_row, fixture
+from tests.providers.opencode_db import Session, Step, make_opencode_db
 
 DEEPSEEK = "deepseek/deepseek-v3.2"
 GLM = "z-ai/glm-4.6"
@@ -21,6 +22,8 @@ FIXTURES = {
     GLM: "glm-4.6-2026-09-15.json",
     GEMINI: "gemini-3.8-flash-2026-09-15.json",
 }
+#: gmicloud's blended price for a role's default request, $/M (6061 input, 13939 cache, 202 out).
+GMICLOUD_PRICE = (6061 * 0.2088e-6 + 13939 * 0.022e-6 + 202 * 0.2952e-6) / 20202 * 1_000_000
 
 
 def cand(tag, price, *, tps=50.0, lat=1.0, excluded=None) -> Candidate:
@@ -117,9 +120,7 @@ def test_a_first_refresh_writes_the_row_and_the_roles_config(data_dir, no_auth, 
     row = target_row("builder", DEEPSEEK)
     assert row["top_tag"] == "gmicloud/fp8"
     assert row["written_at"] == 1_000.0
-    assert row["predicted_price"] == pytest.approx(
-        (6061 * 0.2088e-6 + 13939 * 0.022e-6 + 202 * 0.2952e-6) / 20202 * 1_000_000
-    )
+    assert row["predicted_price"] == pytest.approx(GMICLOUD_PRICE)
     assert json.loads(row["mix_json"])["source"] == "default"
     written = config("builder")
     assert list(written) == ["provider"]
@@ -167,27 +168,56 @@ def test_a_changed_block_that_keeps_the_top_rewrites_its_provider_object(
     }
 
 
-def test_a_cheaper_but_slower_endpoint_keeps_the_top_first(data_dir, no_auth, no_opencode_db):
-    """No flapping (spec 6.4): streamlake undercuts gmicloud but misses the tolerance."""
-    refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
+def undercut(cfg: ProvidersSettings, *, no_auth, db) -> str:
+    """`builder` on DEEPSEEK at 2 000 s: streamlake undercuts gmicloud, but misses the tolerance."""
     payload = json.loads(fixture(FIXTURES[DEEPSEEK]))
     streamlake = next(e for e in payload["data"]["endpoints"] if e["tag"] == "streamlake/fp8")
     streamlake["pricing"]["input_cache_read"] = "0.00000001"
-    answer = rank.refresh(
+    return rank.refresh(
         "builder",
         DEEPSEEK,
-        ProvidersSettings(),
+        cfg,
         force_fetch=True,
         request=Endpoints({DEEPSEEK: json.dumps(payload)}),
         env=KEY_ENV,
         auth_path=no_auth,
         now=lambda: 2_000.0,
-        db_path=no_opencode_db,
+        db_path=db,
     )
-    assert answer == "unchanged"
+
+
+def test_a_cheaper_but_slower_endpoint_keeps_the_top_first(data_dir, no_auth, no_opencode_db):
+    """No flapping (spec 6.4): the ranking leads with streamlake, the target keeps gmicloud."""
+    refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
+    assert undercut(ProvidersSettings(), no_auth=no_auth, db=no_opencode_db) == "unchanged"
     row = target_row("builder", DEEPSEEK)
     assert row["top_tag"] == "gmicloud/fp8"
     assert json.loads(row["provider_json"])["order"][:2] == ["gmicloud/fp8", "streamlake/fp8"]
+
+
+def test_a_rewrite_under_another_leader_carries_the_kept_tops_price(
+    data_dir, no_auth, no_opencode_db
+):
+    """`predicted_price` is the target top's, not the price of whoever leads the ranking."""
+    refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
+    capped = ProvidersSettings(max_price_factor=1.5)
+    assert undercut(capped, no_auth=no_auth, db=no_opencode_db) == "written"
+    row = target_row("builder", DEEPSEEK)
+    assert (row["top_tag"], row["written_at"]) == ("gmicloud/fp8", 1_000.0)
+    assert row["predicted_price"] == pytest.approx(GMICLOUD_PRICE)
+
+
+def test_a_new_mix_alone_writes_nothing(data_dir, no_auth, no_opencode_db, tmp_path):
+    """The role's own requests replace the default mix, the order stays: `unchanged`."""
+    refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
+    own = Step(at_ms=1, input=6000, cache_read=14000, output=200)
+    db = make_opencode_db(
+        tmp_path / "opencode.db", [Session("ses_1", "builder", DEEPSEEK, updated_ms=1, steps=[own])]
+    )
+    assert refreshed("builder", DEEPSEEK, no_auth=no_auth, db=db, now=2_000.0) == "unchanged"
+    row = target_row("builder", DEEPSEEK)
+    assert json.loads(row["mix_json"])["source"] == "default", "the first write's mix stays"
+    assert row["predicted_price"] == pytest.approx(GMICLOUD_PRICE)
 
 
 def test_an_llm_consumers_rewrite_without_a_new_top_keeps_its_load_row(

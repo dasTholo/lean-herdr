@@ -308,8 +308,8 @@ def rank(
     requests, mix = _requests(con, consumer, model, cfg, at=stamp, db_path=db_path)
     required = required_parameter(consumer)
     candidates = [_candidate(con, row, model, requests, cfg, required) for row in stock]
-    # An equal price goes by OpenRouter's `status`, higher first (0 is healthy, -2 and -5
-    # degraded; no status after any), and only then by tag (spec 6.3 step 7).
+    # An equal price goes by OpenRouter's `status`, higher first and a missing one last -- only
+    # its order counts, its meaning is undocumented (spec 2.1) -- then by tag (spec 6.3 step 7).
     passing = sorted(
         (c for c in candidates if c.excluded is None),
         key=lambda c: (c.effective_price, float("inf") if c.status is None else -c.status, c.tag),

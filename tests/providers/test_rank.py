@@ -278,15 +278,22 @@ def test_a_threshold_without_a_measurement_is_not_passed(con, no_auth, no_openco
     assert {c.excluded for c in ranking.candidates} == {"throughput"}
 
 
-@pytest.mark.parametrize("baseten", [-5, None], ids=["degraded", "no-status"])
+@pytest.mark.parametrize(
+    ("baseten", "zai"),
+    [(-5, 0), (None, 0), (None, -5)],
+    ids=["negative-after-0", "missing-after-0", "missing-after-negative"],
+)
 def test_status_is_shown_not_filtered_and_breaks_a_price_tie_before_tag(
-    con, no_auth, no_opencode_db, baseten
+    con, no_auth, no_opencode_db, baseten, zai
 ):
-    """baseten and z-ai cost the same: 0 leads a negative status, and one without leads nobody."""
+    """baseten and z-ai cost the same: the higher status leads, a missing one comes last."""
     payload = json.loads(fixture("glm-4.6-2026-09-15.json"))
-    endpoint = next(e for e in payload["data"]["endpoints"] if e["tag"] == "baseten/fp8")
-    if baseten is None:
-        del endpoint["status"]
+    for endpoint in payload["data"]["endpoints"]:
+        status = {"baseten/fp8": baseten, "z-ai/fp8": zai}.get(endpoint["tag"], endpoint["status"])
+        if status is None:
+            del endpoint["status"]
+        else:
+            endpoint["status"] = status
     ranking = ranked(
         con,
         "builder",
@@ -297,7 +304,7 @@ def test_status_is_shown_not_filtered_and_breaks_a_price_tie_before_tag(
         request=Endpoints({"z-ai/glm-4.6": json.dumps(payload)}),
     )
     assert tags(ranking) == ["z-ai/fp8", "baseten/fp8", "parasail/fp8"]
-    assert [c.status for c in ranking.candidates] == [0, baseten, -2]
+    assert [c.status for c in ranking.candidates] == [zai, baseten, -2]
     assert ranking.candidates[0].effective_price == ranking.candidates[1].effective_price
 
 
