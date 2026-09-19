@@ -266,6 +266,13 @@ theoretisches Problem.
 Antwort). `prereview` → `low`; dort ist Nachdenken den Cent wert, und die
 Vorprüfung ersetzt im Erfolgsfall einen kompletten Reviewer-Dispatch.
 
+**Nachtrag 2026-09-19 (Abnahme Plan D Anbieterwahl):** `generate` schickt vor dem Prompt eine
+feste System-Nachricht (`GENERATE_SYSTEM`: nur die Commit-Message, keine Einleitung, keine
+Rückfragen, keine Anführungszeichen, keine Code-Blöcke); der Prompt selbst geht unverändert als
+User-Nachricht. worktrunks Vorlage verlangt das schon, ein Prompt ohne Anweisung — ein nackter
+Diffstat — bekam aber Rückfragen zurück, und die wären die Commit-Message geworden. `prereview`
+schickt keine System-Nachricht; seine Anweisung steht in seinem eigenen Prompt.
+
 ### Neu: `bin/herdr-llm`
 
 Zwei Modi, nicht drei — worktrunk kennt nur **ein**

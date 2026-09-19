@@ -96,6 +96,16 @@ GENERATE_TIMEOUT_S = 20.0
 #: tokens, 26x cheaper, and a byte-identical answer (spec 2.2).
 GENERATE_EFFORT = "minimal"
 
+#: The commit generator's standing order, the system message ahead of whatever prompt
+#: arrives. worktrunk's template already asks for the message alone; a prompt without
+#: that -- a bare diffstat, acceptance of plan D, 2026-09-19 -- got questions back, and
+#: that text would have become the commit. prereview() instructs in its own prompt.
+GENERATE_SYSTEM = (
+    "You write git commit messages. Reply with the commit message only: a subject line, "
+    "then optionally a blank line and a body. No preface, no questions, no quotes, "
+    "no code fences."
+)
+
 #: worktrunk's prompt carries the diffstat in this block. The fallback
 #: reads the file names out of it instead of starting a `git`
 #: subprocess on the error path -- the error path is the one place
@@ -279,8 +289,12 @@ def complete(
     request: Any = openrouter.request,
     env: Any = None,
     auth_path: Any = None,
+    system: str | None = None,
 ) -> str | None:
     """One completion, or None. Never raises, never blocks forever.
+
+    `system`, when given, goes ahead of the prompt as the system message;
+    the prompt itself is sent unchanged.
 
     None means "no usable answer" for every reason there is: no key, a
     prompt over the cap, the transport failing, an HTTP error, a body we
@@ -310,9 +324,12 @@ def complete(
     # worse than no call at all.
     if not key or any(char in key for char in '"\\\n\r'):
         return None
+    messages = [{"role": "user", "content": prompt}]
+    if system:
+        messages.insert(0, {"role": "system", "content": system})
     payload: dict[str, Any] = {
         "model": model,
-        "messages": [{"role": "user", "content": prompt}],
+        "messages": messages,
         "reasoning": {"effort": effort},
     }
     provider = _provider(model)
@@ -462,6 +479,7 @@ def generate(
         request=request,
         env=env,
         auth_path=auth_path,
+        system=GENERATE_SYSTEM,
     )
     return answer or fallback_message(prompt)
 

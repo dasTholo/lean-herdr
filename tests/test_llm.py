@@ -221,6 +221,28 @@ def test_without_a_file_and_without_an_environment_the_constants_win(no_store):
     assert body["reasoning"] == {"effort": llm.GENERATE_EFFORT}
 
 
+def test_generate_asks_for_the_message_alone(no_store):
+    """A prompt without instructions still asks for a commit message.
+
+    worktrunk's rendered prompt says what to write; a bare diffstat did not, and the
+    model answered with questions (acceptance of plan D, 2026-09-19). The system
+    message stands ahead of every prompt; the user message stays the prompt, unchanged.
+    """
+    prompt = "<diffstat>\n notes.txt | 1 +\n</diffstat>"
+    spy = SpyRequest(answer("feat(x): y"))
+    llm.generate(
+        prompt,
+        request=spy,
+        env={openrouter.KEY_ENV: "k"},
+        auth_path=no_store,
+        settings=LlmSettings(),
+    )
+    assert spy.json_body()["messages"] == [
+        {"role": "system", "content": llm.GENERATE_SYSTEM},
+        {"role": "user", "content": prompt},
+    ]
+
+
 def test_the_first_non_empty_candidate_wins():
     assert llm._first(None, "", "third", fallback="f") == "third"
     assert llm._first(None, "", fallback="f") == "f"
@@ -672,6 +694,11 @@ def test_the_judges_precedence_runs_all_six_levels(no_store):
         "with nothing of its own the judge shares the model"
     )
     assert judged(no_store)["model"] == llm.DEFAULT_MODEL
+
+
+def test_the_judge_gets_no_commit_instruction(no_store):
+    """The commit generator's system message is not the judge's: its prompt carries its own."""
+    assert [message["role"] for message in judged(no_store)["messages"]] == ["user"]
 
 
 def test_the_judge_does_not_inherit_the_commit_generators_effort(no_store):
