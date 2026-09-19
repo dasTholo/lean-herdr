@@ -95,7 +95,7 @@ def test_install_names_every_runtime_dependency():
         # Plan runs: lean-md reads the plan's structure, ty serves Python workers.
         "`lean-md` >= 0.2.4",
         "uv tool install ty",
-        "seven verbs",
+        "eight verbs",
     ):
         assert requirement in text, f"INSTALL.md does not name {requirement!r}"
 

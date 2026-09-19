@@ -11,7 +11,7 @@ Herdr installs no toolchains — these things must be present:
 
 | What | What for | Installation |
 |---|---|---|
-| `lean-herdr` (this project) | one binary, seven verbs: dispatch, llm, models, plan, plugin, report, workspace | `uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@main"` — a snapshot of `main`, see [Updating](#updating) |
+| `lean-herdr` (this project) | one binary, eight verbs: dispatch, llm, models, plan, plugin, providers, report, workspace | `uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@main"` — a snapshot of `main`, see [Updating](#updating) |
 | `herdr` >= 0.9.1 (measured on 0.9.1 in this tree) | panes, agents, workspaces; 0.9.1 takes the key `ctrl+c` | see the Herdr project |
 | `lean-ctx` >= 3.10.1 | agent bus, project memory, tool profiles | `cargo install lean-ctx` |
 | `lean-md` >= 0.2.4 | a plan's structure (`lean-herdr plan`), the briefs, the skills behind the lean-ctx gateway | by hand: the release asset under `~/.local/share/lean-ctx/addons/bin/lean-md/<version>/`, then `command` and `binary_sha256` of the `lean-md` gateway entry in `~/.config/lean-ctx/config.toml`, and a lean-ctx restart; `lean-md outline - --json` must answer |
@@ -101,6 +101,14 @@ true of every agent in this project, but here without a model in between that
 could refuse. In a repository with secrets in it, do not configure the
 generator.
 
+## The provider choice
+
+`[providers]` needs the same OpenRouter key as the commit generator: `$OPENROUTER_API_KEY`,
+else opencode's `auth.json`. Without one, `lean-herdr providers` answers `no_key` and writes
+nothing, and `lean-herdr workspace check` names the missing key while `[providers].auto` is on.
+A store written by a newer lean-herdr is named there too (`store_version`); every reader then
+takes its fallback.
+
 ## The Herdr plugins
 
 The lean-herdr plugin ships inside the package. Link the installed copy --
@@ -122,6 +130,8 @@ lean-herdr keeps its state under lean-ctx's data directory -- `$LEAN_CTX_DATA_DI
 | `lean-herdr/<repo>/orders/` | the order log of each repository | |
 | `lean-herdr/opencode/<agent>.secret` | the server password of one opencode pane | directory 0700, file 0600 |
 | `lean-herdr/opencode/<agent>.session` | the session id of that pane's running or last order | file 0600 |
+| `lean-herdr/lean-herdr.db` | endpoints, target orders per role and model, what each pane loaded | file 0600 |
+| `lean-herdr/opencode/<role>.json` | the `OPENCODE_CONFIG` of each opencode role: `provider` blocks only | directory 0700, file 0600 |
 
 A pane whose password file is gone keeps working, only without its server: `/clear` and the
 bell are typed as always, and after a timeout the order's error is read out of opencode's own

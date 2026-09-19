@@ -228,6 +228,46 @@ the two jobs resolve to, and a model with no
 `benchmarks.artificial_analysis` block does not clear an index floor:
 missing evidence is not a pass.
 
+## Choosing the provider
+
+Which OpenRouter provider serves a model is lean-herdr's call, not OpenRouter's -- for every
+opencode role with an `openrouter/` model and for both `[llm]` models. It fetches the model's
+endpoints, prices the consumer's own recent requests at each of them -- a role's last
+`mix_sessions` sessions in opencode.db, a default request where there are none -- and ranks:
+
+1. filters: the consumer's must-have parameter (`tools` for a role, `reasoning` for `[llm]`)
+   and a quantization out of `quantizations`;
+2. thresholds, each off at 0: `min_uptime` (over 30 minutes and over a day),
+   `min_throughput_p50`, `max_latency_p50_s` -- a threshold with nothing measured to compare
+   is not met;
+3. the blended price of those requests in dollars per million tokens, with every price
+   override that holds for a request (`min_prompt_tokens`, UTC hours and weekdays). Cache
+   prices count, and they differ between providers more than prompt prices do.
+
+The cheapest survivor leads `provider.order`, the rest follow, and `allow_fallbacks` stays on.
+The order changes only when its leader fails a filter or a threshold, or when a cheaper
+endpoint is at most `switch_tolerance` slower. It is kept per role and model -- every
+`builder` on that model shares it, whatever its branch or plan -- in `lean-herdr.db` under
+lean-ctx's data directory, and written to `opencode/<role>.json` beside it, which the pane
+gets as `OPENCODE_CONFIG`.
+
+    lean-herdr providers list    # the ranking of every consumer of this project
+    lean-herdr providers check   # would it switch, and which running pane still has the old order
+    lean-herdr providers apply   # fetch and write now, whatever `auto` says
+
+With `[providers].auto = true`, a start through `dispatch` or `workspace up`, the reuse of a
+pane, and `workspace up` for the `[llm]` models re-rank by themselves; a model's endpoints are
+fetched at most every `max_age_min`. Without it -- the default -- nothing is fetched or
+written by itself. Either way, a reused opencode pane whose loaded order differs from its
+target order reloads it over its own server before the `/clear`:
+`POST /api/location/reload` (opencode 2.0.6 and later) rebuilds the server's locations, and
+the TUI, the server and the pane stay. A pane without a server of ours (`no_server`) or on
+another model (`model_changed`) loads the new order at its next start. `providers` in
+`dispatch`'s answer says what happened (`refresh`, `reload`, `top`) and never changes `ok`.
+`llm generate` and the pre-review send the order of their model as `provider`. Without an
+OpenRouter key nothing is ranked (`no_key`), and nothing fails. Only the operator runs
+`lean-herdr providers`: no agent's allowlist names it.
+
 ## What else ships here
 
 - `lean_herdr/plugin/herdr-plugin.toml` — the Herdr plugin: it shows the
@@ -397,13 +437,15 @@ edit the project behaves exactly as it does without the file. Precedence is
 **CLI flag > file > built-in default**; `[default]` applies to every role,
 `[roles.<role>]` beats `[default]`.
 
-Six sections: `[routing]` names the role behind each kind of work, `[default]` and
+Seven sections: `[routing]` names the role behind each kind of work, `[default]` and
 `[roles.<role>]` describe how a pane is
 split, `[llm]` the commit generator and the pre-review judge, and
 `[workspace]` the pane `lean-herdr workspace up` opens for the
 orchestrator — `label` alone, and that one optional. `[models]` decides
 whether `workspace up` may keep `[llm].model` current from OpenRouter's
 catalogue by itself; see [Keeping the model current](#keeping-the-model-current).
+`[providers]` decides whether starts and `workspace up` may re-rank the OpenRouter endpoints by
+themselves; see [Choosing the provider](#choosing-the-provider).
 
 Which model, and how hard it thinks, is configured per project in
 `.lean-ctx/lean-herdr/config.toml` under `[llm]` — the same file the role
