@@ -248,8 +248,8 @@ def handle_bootstrap(cfg: Config) -> None:
             # capped: this process is Herdr's, and a hung first bootstrap
             # would hold it for another PANE_FREE_TIMEOUT_S plus a whole
             # retry. The cold start stays the accepted false alarm it already
-            # is -- and it now cures itself, because the aborted attempt warms
-            # the project and the next press comes up warm.
+            # is; nothing is aborted on this path, so the pane's process just
+            # keeps running (workspace.start_orchestrator, M17).
             retry_on_hang=False,
         )
     # `canonical_root()` answers a missing, hung or undecodable git with

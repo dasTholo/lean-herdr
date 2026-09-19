@@ -175,10 +175,12 @@ def agent_name(
 def agent_args(kind: str, model: str, role_file: Path, role: str, *, root: Path) -> list[str]:
     """Native arguments. Role prompts travel as a FILE, never as text (H2).
 
-    Both runtimes are told the ROLE, never the prompt file's stem: an `--role-file`
-    override changes the prompt and nothing else. A claude worker also gets its
-    role's settings file -- `deny` beats every `allow` from every source, so that
-    file can only narrow what `.claude/settings.json` grants.
+    A claude worker is told the ROLE through its native arguments, never the
+    prompt file's stem: an `--role-file` override changes the prompt and
+    nothing else. It also gets its role's settings file -- `deny` beats every
+    `allow` from every source, so that file can only narrow what
+    `.claude/settings.json` grants. opencode's native arguments carry no role
+    at all (`[]`, below); it travels instead through `opencode.start(role=...)`.
     """
     if kind == "claude":
         return [

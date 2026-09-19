@@ -399,7 +399,7 @@ def test_a_start_that_works_costs_neither_a_key_nor_a_second_attempt(monkeypatch
 
 
 def test_a_hung_start_is_aborted_and_the_second_attempt_carries_it(monkeypatch):
-    """The measured cure: `ctrl-c`, then the very same start in 3.4 s."""
+    """The measured cure: `ctrl+c`, then the very same start in 3.4 s."""
     monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
     clock = Clock()
     proc = ScriptedProc(
@@ -426,7 +426,7 @@ def test_a_hung_start_is_aborted_and_the_second_attempt_carries_it(monkeypatch):
 def test_free_pane_sends_both_keys_before_it_may_end_on_an_empty_agent_list(monkeypatch):
     """A hung start never became an agent, so `agent_list()` is empty from
     the very first poll -- and that must not let the wait end after a single
-    `ctrl-c`. Regression for the bug where PANE_FREE_TIMEOUT_S and the
+    `ctrl+c`. Regression for the bug where PANE_FREE_TIMEOUT_S and the
     second key were dead code on exactly this path.
     """
     monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
@@ -452,7 +452,7 @@ def test_a_refusal_is_named_at_once_and_costs_no_second_attempt(monkeypatch):
 
 
 def test_a_second_attempt_that_fails_too_is_opencode_stuck(monkeypatch):
-    """The honest exit of the residual risk: `ctrl-c` may not reach it."""
+    """The honest exit of the residual risk: `ctrl+c` may not reach it."""
     monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
     clock = Clock()
     proc = ScriptedProc(
@@ -477,8 +477,8 @@ def test_without_a_retry_budget_the_hang_is_reported_at_once(monkeypatch):
     There a hang is a deliberately accepted false alarm
     (handlers.KEYSTROKE_READY_TIMEOUT_S) -- blocking that process for a
     second attempt would be the very thing the cap exists to prevent.
-    Nothing is lost: the aborted first attempt warms the project anyway,
-    so the next press carries.
+    Nothing is aborted on this path -- `free_pane` is never called, and
+    the hung process just keeps running (M17).
     """
     monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
     clock = Clock()
@@ -592,7 +592,7 @@ def test_a_hang_that_answered_with_a_body_is_still_opencode_stuck(monkeypatch):
 
     `start_agent` asks `if reply:`. A hang whose answer carried a body
     would come back `{"ok": True}` for a start that never came up: no
-    `ctrl-c`, no second attempt, no warm-up -- and `up` would then sit out
+    `ctrl+c`, no second attempt, no warm-up -- and `up` would then sit out
     the waiter's full `ready_timeout_s` and report `no_agent_id`. That is
     the very bug this branch set out to remove, under the wrong one of the
     three names.
@@ -628,7 +628,7 @@ def test_agent_read_answers_empty_text_when_herdr_refuses(fake):
 
 
 def test_a_blocked_first_attempt_is_named_before_any_key_goes_into_the_pane(monkeypatch):
-    """`ctrl-c` into a dialog is an answer -- the question comes first, and nothing follows it."""
+    """`ctrl+c` into a dialog is an answer -- the question comes first, and nothing follows it."""
     monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
     clock = Clock()
     proc = ScriptedProc(clock=clock, script={("agent", "start"): (12.0, [{}, STARTED])})

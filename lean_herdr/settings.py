@@ -715,14 +715,17 @@ def claude_settings_path(root: Path, role: str) -> Path:
 
 
 def missing_agent_config(root: Path, kind: str, agent: str) -> str | None:
-    """Why opencode could not resolve `--agent <agent>` here. None: it can.
+    """Why opencode could not resolve this agent name. None: it can.
 
-    Measured 2026-09-04. The agent is a NAME, and opencode resolves it out of
-    the project's own `opencode.jsonc`. Where that file or its block is missing,
-    opencode starts, prints "Agent not found", never becomes an agent and never
-    registers its MCP server -- and the caller sat out the full `ready_timeout_s`
-    for an agent id that could not arrive, then answered the misleading
-    `no_agent_id`. Look first instead.
+    Measured 2026-09-04, against opencode's then `--agent <agent>` TUI flag;
+    under opencode 2.0 the agent travels with the first session instead
+    (opencode.start, role), never as a TUI flag. The agent is a NAME, and
+    opencode resolves it out of the project's own `opencode.jsonc`. Where
+    that file or its block is missing, opencode starts, prints "Agent not
+    found", never becomes an agent and never registers its MCP server --
+    and the caller sat out the full `ready_timeout_s` for an agent id that
+    could not arrive, then answered the misleading `no_agent_id`. Look
+    first instead.
 
     Only opencode resolves a project-level agent name, so only opencode is
     checked; a claude worker's role travels as files (dispatch.agent_args).

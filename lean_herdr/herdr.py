@@ -437,13 +437,15 @@ def start_agent(
 ) -> dict[str, Any]:
     """Start an agent, with a second attempt for opencode's first bootstrap.
 
-    opencode's FIRST bootstrap in a project that carries a project plugin
-    hangs -- and `workspace init` writes exactly such a plugin. Measured
-    2026-09-04: the process stops right after loading the project config
-    and never paints anything, not even after 300 s. A bootstrap that got
-    far enough and was then ABORTED warms the project; the next start
-    measures 3.4 s. So the aborted first attempt IS the warm-up, and the
-    second one needs no special path at all.
+    Under opencode 1.x: opencode's FIRST bootstrap in a project that
+    carries a project plugin hung -- and `workspace init` writes exactly
+    such a plugin. Measured 2026-09-04: the process stopped right after
+    loading the project config and never painted anything, not even after
+    300 s. A bootstrap that got far enough and was then ABORTED warmed the
+    project; the next start measured 3.4 s. So the aborted first attempt
+    WAS the warm-up, and the second one needed no special path at all.
+    opencode 2.0 showed no such first-start hang to warm up from (Plan AB,
+    Task 1, M17); the second attempt below still catches an ordinary stall.
 
     The detector is Herdr's own `--timeout`, never a poll of ours: it is
     documented, and Herdr knows before we do whether the agent is ready
@@ -474,9 +476,11 @@ def start_agent(
     turns the hang straight into `opencode_stuck`. That is for a caller
     that must not block: the keystroke runs inside Herdr's handler
     process (handlers.KEYSTROKE_READY_TIMEOUT_S), and there a hang is a
-    deliberately accepted false alarm. It still pays nothing for the
-    choice -- the aborted first attempt warms the project either way, so
-    the next press is the one that carries.
+    deliberately accepted false alarm. Nothing is aborted on that path --
+    `free_pane` is never called, and the pane's process keeps running.
+    Under opencode 1.x an aborted first attempt warmed the project for the
+    next press; opencode 2.0 showed no first-start hang to warm up from
+    (Plan AB, Task 1, M17).
 
     `blocked` is asked whenever an attempt ends without an agent: after the
     first one BEFORE `free_pane`, whose INTERRUPT_KEY would be a keystroke into a

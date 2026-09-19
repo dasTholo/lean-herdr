@@ -261,7 +261,7 @@ def test_a_hung_start_is_reported_as_opencode_stuck_with_pane_and_workspace(
 
 
 def test_a_dialog_at_the_orchestrators_start_is_named_with_pane_and_workspace(monkeypatch):
-    """claude's folder trust at `up`: the dialog travels -- no `ctrl-c` into it, no retry."""
+    """claude's folder trust at `up`: the dialog travels -- no `ctrl+c` into it, no retry."""
     replies = {
         ("workspace", "list"): BY_WORKTREE,
         ("agent", "list"): {

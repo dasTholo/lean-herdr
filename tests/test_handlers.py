@@ -488,8 +488,8 @@ def test_the_keystroke_asks_for_no_second_attempt(world, monkeypatch):
     `KEYSTROKE_READY_TIMEOUT_S` caps the wait for a measured reason; a
     retry behind it would add PANE_FREE_TIMEOUT_S plus a whole second
     start to a process that is not ours to block. The cold start stays
-    the accepted false alarm it already is -- and it now cures itself,
-    because the aborted attempt warms the project.
+    the accepted false alarm it already is; nothing is aborted on this
+    path, so the pane's process just keeps running (M17).
     """
     _, _, tmp_path = world
     seen: list[dict] = []
