@@ -174,3 +174,282 @@ def test_read_provider_takes_a_broken_row_for_no_row(data_dir):
     con.close()
     assert store.read_provider("llm:a/m", "a/m") is None
     assert store.read_provider("llm:b/m", "b/m") is None
+
+
+# -- part D: price history, bindings, observations, activity (plan D) ---------------
+
+#: 2026-09-10 00:26:40 UTC -- the cutoff of the cleanup test.
+CUTOFF = 1_789_000_000.0
+
+#: One chat answer as OpenRouter sends it (shape measured 2026-09-18, plan D task 1).
+ANSWER_2026_09_18 = json.dumps(
+    {
+        "id": "gen-1789700000-abc",
+        "provider": "Google AI Studio",
+        "model": "google/gemini-3.8-flash",
+        "choices": [{"message": {"content": "feat(x): y"}}],
+        "usage": {
+            "prompt_tokens": 1200,
+            "completion_tokens": 40,
+            "total_tokens": 1240,
+            "prompt_tokens_details": {"cached_tokens": 1000},
+            "cost": 0.000123,
+        },
+    }
+)
+
+
+def observed(con, **row):
+    base = {
+        "source": "opencode",
+        "loader": "b",
+        "model": "a/m",
+        "at": 10.0,
+        "input": 1,
+        "cache_read": 0,
+        "cache_write": 0,
+        "output": 1,
+    }
+    store.add_observation(con, {**base, **row})
+
+
+def first_seen_at(con, at: float) -> float:
+    row = store.price_at(con, "a/m", "x/fp8", at)
+    assert row is not None
+    return row["first_seen"]
+
+
+def top_at(con, loader: str, model: str, at: float) -> str:
+    row = store.load_at(con, loader, model, at)
+    assert row is not None
+    return row["top_tag"]
+
+
+def test_a_repeated_price_moves_last_seen_and_a_changed_one_opens_a_row(data_dir):
+    con = store.connect()
+    overrides = '[{"min_prompt_tokens": 32000, "prompt": "0.000001"}]'
+    for at, rest in [
+        (10.0, {"discount": 0.28}),
+        (20.0, {"discount": 0.28}),
+        (30.0, {"discount": 0.0}),
+        (40.0, {"discount": 0.0, "overrides_json": overrides}),
+    ]:
+        with store.transaction(con):
+            store.replace_endpoints(con, "a/m", [endpoint_row("x/fp8", **rest)], fetched_at=at)
+    history = store.price_log(con, "a/m", "x/fp8")
+    assert [(r["first_seen"], r["last_seen"], r["discount"]) for r in history] == [
+        (10.0, 20.0, 0.28),
+        (30.0, 30.0, 0.0),
+        (40.0, 40.0, 0.0),
+    ]
+    assert first_seen_at(con, 25.0) == 10.0
+    assert first_seen_at(con, 30.0) == 30.0
+    assert store.price_at(con, "a/m", "x/fp8", 5.0) is None
+    con.close()
+
+
+def test_a_session_binding_is_an_upsert_that_keeps_its_watermark(data_dir):
+    con = store.connect()
+    with store.transaction(con):
+        store.bind_session(con, "ses_1", "builder-feat", at=10.0)
+        store.set_ingested(con, "ses_1", 5_000)
+        store.bind_session(con, "ses_1", "builder-feat", at=20.0)
+    assert store.bound_sessions(con) == [
+        {"session_id": "ses_1", "agent": "builder-feat", "bound_at": 20.0, "ingested_until": 5_000}
+    ]
+    con.close()
+
+
+def test_an_observation_is_kept_once_per_source_and_ref(data_dir):
+    con = store.connect()
+    with store.transaction(con):
+        observed(con, ref="msg_1", output=7)
+        observed(con, ref="msg_1", output=99)
+    assert [r["output"] for r in store.observations(con, "a/m", since=0.0)] == [7]
+    assert store.observations(con, "a/m", since=11.0) == []
+    con.close()
+
+
+def test_pending_rows_are_untagged_llm_rows_and_tagged_rows_without_a_prediction(data_dir):
+    con = store.connect()
+    with store.transaction(con):
+        observed(con, source="llm", ref="gen-1", loader="llm:a/m")
+        observed(con, ref="msg_1")
+        observed(con, ref="msg_2", tag="x/fp8")
+        observed(con, ref="msg_3", tag="x/fp8", predicted_cost=0.1)
+    assert [r["ref"] for r in store.pending_observations(con)] == ["gen-1", "msg_2"]
+    with store.transaction(con):
+        store.complete_observation(con, "llm", "gen-1", tag="x/fp8", predicted_cost=0.2)
+    assert [r["ref"] for r in store.pending_observations(con)] == ["msg_2"]
+    [done] = [r for r in store.observations(con, "a/m", since=0.0) if r["ref"] == "gen-1"]
+    assert (done["tag"], done["predicted_cost"]) == ("x/fp8", 0.2)
+    con.close()
+
+
+def test_the_load_row_that_contains_a_moment(data_dir):
+    con = store.connect()
+    with store.transaction(con):
+        store.open_load(con, "b", "builder", "a/m", "x/fp8", at=10.0)
+        store.open_load(con, "b", "builder", "a/m", "y/fp8", at=20.0)
+        store.open_load(con, "b", "builder", "z/m", "z/fp8", at=30.0)
+        store.open_load(con, "llm:a/m", None, "a/m", "w/fp8", at=5.0)
+    assert top_at(con, "b", "a/m", 15.0) == "x/fp8"
+    assert top_at(con, "b", "a/m", 20.0) == "y/fp8"
+    assert store.load_at(con, "b", "a/m", 35.0) is None, "that row ended when z/m was loaded"
+    assert store.load_at(con, "b", "a/m", 5.0) is None
+    assert top_at(con, "b", "z/m", 99.0) == "z/fp8"
+    assert [r["top_tag"] for r in store.loads_since(con, "a/m", 25.0, role="builder")] == ["y/fp8"]
+    assert [r["top_tag"] for r in store.loads_since(con, "a/m", 0.0, loader="llm:a/m")] == ["w/fp8"]
+    con.close()
+
+
+def test_activity_is_replaced_per_date(data_dir):
+    def day(date: str, usage: float) -> dict:
+        return {"date": date, "model": "a/m", "provider_name": "X", "requests": 1, "usage": usage}
+
+    con = store.connect()
+    with store.transaction(con):
+        store.replace_activity(
+            con, [day("2026-09-13", 1.0), day("2026-09-14", 2.0)], fetched_at=10.0
+        )
+    with store.transaction(con):
+        store.replace_activity(con, [day("2026-09-14", 3.0)], fetched_at=20.0)
+    assert [(r["date"], r["usage"]) for r in store.activity(con, "a/m")] == [
+        ("2026-09-13", 1.0),
+        ("2026-09-14", 3.0),
+    ]
+    assert store.last_activity_fetch(con) == 20.0
+    assert store.activity(con, "b/m") == []
+    con.close()
+
+
+def test_an_llm_request_is_recorded_as_openrouter_answered_it(data_dir):
+    store.connect().close()
+    store.record_llm_request("google/gemini-3.8-flash", ANSWER_2026_09_18, at=50.0)
+    con = store.connect()
+    rows = store.observations(con, "google/gemini-3.8-flash", since=0.0)
+    con.close()
+    assert rows == [
+        {
+            "source": "llm",
+            "ref": "gen-1789700000-abc",
+            "loader": "llm:google/gemini-3.8-flash",
+            "model": "google/gemini-3.8-flash",
+            "tag": None,
+            "provider_name": "Google AI Studio",
+            "at": 50.0,
+            "input": 200,
+            "cache_read": 1000,
+            "cache_write": 0,
+            "output": 40,
+            "tps": None,
+            "predicted_cost": None,
+            "actual_cost": 0.000123,
+        }
+    ]
+
+
+def test_an_answer_without_cache_details_or_provider_still_counts(data_dir):
+    store.connect().close()
+    plain = json.dumps({"id": "gen-2", "usage": {"prompt_tokens": 70, "completion_tokens": 5}})
+    store.record_llm_request("a/m", plain, at=60.0)
+    con = store.connect()
+    [row] = store.observations(con, "a/m", since=0.0)
+    con.close()
+    assert (row["input"], row["cache_read"], row["output"]) == (70, 0, 5)
+    assert (row["provider_name"], row["actual_cost"]) == (None, None)
+
+
+def test_recording_never_creates_the_file(data_dir):
+    store.record_llm_request("a/m", ANSWER_2026_09_18)
+    assert not store.path().exists()
+
+
+def test_a_newer_store_records_nothing_and_raises_nothing(data_dir):
+    """Spec 8: a foreign version makes the file unusable -- the commit path leaves it alone."""
+    store.connect().close()
+    set_version(2)
+    store.record_llm_request("a/m", ANSWER_2026_09_18)
+    raw = sqlite3.connect(store.path())
+    count = raw.execute("SELECT COUNT(*) FROM request_obs").fetchone()[0]
+    raw.close()
+    assert count == 0
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["not json", "[]", json.dumps({"choices": []}), json.dumps({"id": ""})],
+    ids=["no-json", "a-list", "no-id", "empty-id"],
+)
+def test_an_answer_without_an_id_records_nothing(data_dir, answer):
+    store.connect().close()
+    store.record_llm_request("a/m", answer)
+    con = store.connect()
+    assert store.observations(con, "a/m", since=0.0) == []
+    con.close()
+
+
+def test_a_busy_store_swallows_the_record(data_dir, monkeypatch):
+    monkeypatch.setattr(store, "LLM_BUSY_MS", 20)
+    holder = store.connect()
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        store.record_llm_request("a/m", ANSWER_2026_09_18)
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    con = store.connect()
+    assert store.observations(con, "a/m", since=0.0) == []
+    con.close()
+
+
+def test_cleanup_drops_the_old_and_keeps_what_must_stay(data_dir):
+    old, new = CUTOFF - 1_000, CUTOFF + 1_000
+    con = store.connect()
+    with store.transaction(con):
+        store.replace_endpoints(
+            con, "a/m", [endpoint_row("x/fp8", discount=0.28)], fetched_at=old - 10
+        )
+        store.replace_endpoints(con, "a/m", [endpoint_row("x/fp8", discount=0.0)], fetched_at=old)
+        observed(con, ref="msg_old", at=old, loader="b-idle")
+        observed(con, ref="msg_new", at=new, loader="b-busy")
+        store.replace_activity(
+            con,
+            [
+                {
+                    "date": "2026-09-09",
+                    "model": "a/m",
+                    "provider_name": "X",
+                    "requests": 1,
+                    "usage": 0.1,
+                },
+                {
+                    "date": "2026-09-10",
+                    "model": "a/m",
+                    "provider_name": "X",
+                    "requests": 1,
+                    "usage": 0.1,
+                },
+            ],
+            fetched_at=new,
+        )
+        store.bind_session(con, "ses_old", "b-idle", at=old)
+        store.bind_session(con, "ses_new", "b-busy", at=new)
+        con.execute(
+            "INSERT INTO load_log VALUES ('b-gone', 'builder', 'a/m', 'x/fp8', ?, ?)",
+            (old - 5, old),
+        )
+        store.open_load(con, "b-idle", "builder", "a/m", "x/fp8", at=old)
+        store.open_load(con, "b-busy", "builder", "a/m", "x/fp8", at=old)
+        store.open_load(con, "llm:a/m", None, "a/m", "x/fp8", at=old)
+    with store.transaction(con):
+        store.cleanup(con, cutoff=CUTOFF)
+    assert [r["first_seen"] for r in store.price_log(con, "a/m", "x/fp8")] == [old], (
+        "the newest stays"
+    )
+    assert [r["ref"] for r in store.observations(con, "a/m", since=0.0)] == ["msg_new"]
+    assert [r["date"] for r in store.activity(con, "a/m")] == ["2026-09-10"]
+    assert [r["session_id"] for r in store.bound_sessions(con)] == ["ses_new"]
+    loaders = {row[0] for row in con.execute("SELECT loader FROM load_log")}
+    assert loaders == {"b-busy", "llm:a/m"}, "an llm: row stays open: only a switch reopens it"
+    con.close()
