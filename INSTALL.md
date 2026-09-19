@@ -120,6 +120,30 @@ requests count alone, and `providers list` and `check` -- not `apply`, not `work
 config, `auth.json` or a command line. Usage of the same OpenRouter account from another machine lands
 in that bill as if it were this one's; an account used from here alone keeps the comparison honest.
 
+Keep the management key out of the environment of every shell: it can create and revoke API keys,
+and an `export` in the shell profile hands it to every Herdr pane and every agent in it. A `.env` in
+the repository is no better -- the agents read the worktree, and nothing here reads `.env` anyway.
+Put it in a file of its own instead, readable by you alone, outside every repository (zsh):
+
+    install -d -m 700 ~/.config/lean-herdr
+    ( umask 077; read -rs 'K?OpenRouter management key: ' \
+        && print -r -- "$K" > ~/.config/lean-herdr/openrouter-management.key )
+
+and let a shell function hand it to the two commands that fetch `/activity`, and to nothing else
+(zsh and bash alike):
+
+    lean-herdr() {
+      case "$1" in
+        workspace|providers)
+          OPENROUTER_MANAGEMENT_KEY="$(<~/.config/lean-herdr/openrouter-management.key)" \
+            command lean-herdr "$@" ;;
+        *) command lean-herdr "$@" ;;
+      esac
+    }
+
+An agent running as your user can still read that file; what the function keeps the key out of is the
+environment of every pane and of every process started there.
+
 `dispatch --await` never creates `lean-herdr.db`: whenever it ends for an opencode worker, it binds the
 session named in `<agent>.session` there, so the order's requests can be read later -- if the database
 exists, as it does once a pane started on an `openrouter/` model or `lean-herdr providers` ran. Without
