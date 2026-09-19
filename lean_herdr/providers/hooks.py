@@ -274,8 +274,10 @@ def bind(agent: str) -> None:
     `capture_session` did in a round of the wait. Never `agent list`, never Herdr's
     `agent_session` (null for opencode 2.0), never `find_session`. It only reads a file, so a
     blocked agent is bound like any other (D27). The store opens as `llm.py` opens it --
-    `mode=rw` WITHOUT `c`, `LLM_BUSY_MS`: no file, no store or another schema version, and
-    nothing is bound. A binding never creates the store.
+    `mode=rw` WITHOUT `c`: no file, no store or another schema version, and nothing is bound.
+    A binding never creates the store. It waits `WRITER_BUSY_MS`, not the llm wait (spec
+    v1.7): `collect` holds the write lock while it reads opencode.db, and a binding that gave
+    up after 200 ms would be lost without a word -- `await_task` is not on the commit path.
     """
     try:
         session = opencode.session_path(agent).read_text(encoding="utf-8").strip()
@@ -284,12 +286,12 @@ def bind(agent: str) -> None:
         con = sqlite3.connect(
             f"{store.path().absolute().as_uri()}?mode=rw",
             uri=True,
-            timeout=store.LLM_BUSY_MS / 1000,
+            timeout=store.WRITER_BUSY_MS / 1000,
         )
     except Exception:  # noqa: BLE001 -- D16: a missed binding costs a measure, never an answer
         return
     try:
-        con.execute(f"PRAGMA busy_timeout = {store.LLM_BUSY_MS}")
+        con.execute(f"PRAGMA busy_timeout = {store.WRITER_BUSY_MS}")
         if con.execute("PRAGMA user_version").fetchone()[0] == store.SCHEMA_VERSION:
             store.bind_session(con, session, agent, at=time.time())
             con.commit()

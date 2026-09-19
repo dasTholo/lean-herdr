@@ -2,6 +2,8 @@
 
 import json
 import sqlite3
+import threading
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -489,6 +491,25 @@ def test_bind_never_raises(data_dir, monkeypatch, broken):
     session_file(AGENT, "ses_9")
     monkeypatch.setattr(opencode if broken == "session_path" else store, broken, boom)
     hooks.bind(AGENT)
+
+
+def test_bind_waits_for_a_writer_as_long_as_every_writer_does(data_dir, monkeypatch):
+    """`collect` holds the write lock while it reads opencode.db (spec v1.7).
+
+    `await_task` is no commit path: `bind` waits `WRITER_BUSY_MS`, never the llm wait.
+    """
+    monkeypatch.setattr(store, "LLM_BUSY_MS", 20)
+    a_store()
+    session_file(AGENT, "ses_9")
+    holder = store.connect()
+    holder.execute("BEGIN IMMEDIATE")
+    binding = threading.Thread(target=hooks.bind, args=(AGENT,))
+    binding.start()
+    time.sleep(0.3)
+    holder.execute("ROLLBACK")
+    holder.close()
+    binding.join()
+    assert bindings() == [("ses_9", AGENT)]
 
 
 def test_reuse_binds_nothing(data_dir, pane, refreshes):
