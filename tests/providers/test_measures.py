@@ -148,6 +148,18 @@ def test_a_tag_nothing_ran_under_never_opens_opencode_db(con, db, monkeypatch):
     assert measured(con, db) == observe.Measures()
 
 
+def test_a_tag_nothing_ran_under_never_reads_the_models_requests(con, no_opencode_db, monkeypatch):
+    """One lookup per endpoint, not every request of the model: the discount alone is said."""
+    home(con, discount=0.28)
+    obs(con, "msg_1", at=DAY1_NOON, tag="novita/fp8")
+
+    def refuse(*_a, **_kw):
+        raise AssertionError("every request of the model read for a tag that never led")
+
+    monkeypatch.setattr(store, "observations", refuse)
+    assert measured(con, no_opencode_db) == observe.Measures(discount_since=DAY1_NOON - 999)
+
+
 @pytest.mark.parametrize(
     "spoiler",
     ["clean", "no-bill", "today", "unbound-session", "untagged-row", "two-tags", "no-opencode-db"],

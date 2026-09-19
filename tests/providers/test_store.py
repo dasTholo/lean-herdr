@@ -270,6 +270,18 @@ def test_an_observation_is_kept_once_per_source_and_ref(data_dir):
     con.close()
 
 
+def test_observed_says_whether_a_tag_ran_a_request_of_the_model_since_a_moment(data_dir):
+    con = store.connect()
+    with store.transaction(con):
+        observed(con, ref="msg_1", tag="x/fp8", at=10.0)
+        observed(con, ref="msg_2", tag="y/fp8", at=10.0, model="b/m")
+    assert store.observed(con, "a/m", "x/fp8", since=10.0) is True
+    assert store.observed(con, "a/m", "x/fp8", since=10.5) is False, "before the window"
+    assert store.observed(con, "a/m", "y/fp8", since=0.0) is False, "another model's tag"
+    assert store.observed(con, "b/m", "x/fp8", since=0.0) is False
+    con.close()
+
+
 def test_pending_rows_are_untagged_llm_rows_and_tagged_rows_without_a_prediction(data_dir):
     con = store.connect()
     with store.transaction(con):

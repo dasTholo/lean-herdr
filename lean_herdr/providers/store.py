@@ -519,6 +519,16 @@ def observations(con: sqlite3.Connection, model: str, *, since: float) -> list[d
         )
 
 
+def observed(con: sqlite3.Connection, model: str, tag: str, *, since: float) -> bool:
+    """Whether `tag` ran a request of `model` from `since` on -- one row looked up, not all."""
+    with _guard():
+        row = con.execute(
+            "SELECT 1 FROM request_obs WHERE model = ? AND tag = ? AND at >= ? LIMIT 1",
+            (model, tag, since),
+        ).fetchone()
+    return row is not None
+
+
 def pending_observations(con: sqlite3.Connection) -> list[dict[str, Any]]:
     """Rows still waiting: `llm` rows without a tag, tagged rows without a prediction (spec 7.2)."""
     with _guard():

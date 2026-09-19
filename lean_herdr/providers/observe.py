@@ -176,11 +176,12 @@ def measures(
     """
     stamp = now()
     since = stamp - cfg.history_days * DAY_S
-    rows = store.observations(con, model, since=since)
     history = store.price_log(con, model, tag)
-    if not any(row["tag"] == tag for row in rows):
-        # Never a top in the window: nothing measured, and no reason to open opencode.db.
+    if not store.observed(con, model, tag, since=since):
+        # Never a top in the window: nothing measured -- no reason to read every request of
+        # the model (`rank` asks for every endpoint on every refresh) or to open opencode.db.
         return Measures(discount_since=discount_since(history))
+    rows = store.observations(con, model, since=since)
     by_day: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
         by_day.setdefault(_day(row["at"]), []).append(row)
