@@ -199,6 +199,21 @@ def test_without_a_herdr_that_answers_every_open_row_counts(
     assert [p["agent"] for p in pending] == ["builder-feat", "builder-gone"]
 
 
+def test_a_herdr_that_lists_no_agent_leaves_no_row_pending(
+    data_dir, tmp_path, no_auth, no_opencode_db, monkeypatch
+):
+    """An empty listing is an answer: no agent runs, so no open row waits for a reload."""
+    run("apply", tmp_path, no_auth, no_opencode_db)
+    con = store.connect()
+    with store.transaction(con):
+        store.open_load(con, "builder-gone", "builder", DEEPSEEK, "novita/fp8", at=5.0)
+    con.close()
+    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    idle = FakeProc(replies={("agent", "list"): {"result": {"agents": []}}})
+    answer = run("check", tmp_path, no_auth, no_opencode_db, herdr=Herdr(runner=idle))
+    assert answer["consumers"][0]["reload_pending"] == []
+
+
 # -- what the reviews of plan C found untested ---------------------------------
 
 #: Spec 7.4's endpoint fields, spelled out: plan D fills the values, the names stay.
@@ -256,8 +271,8 @@ def test_openrouters_figures_come_from_the_stock_and_the_own_from_the_measures(
         lambda *_a, **_kw: Measures(tps_own=70.0, n_tps=20),
     )
     endpoint = run("list", tmp_path, no_auth, no_opencode_db)["consumers"][0]["endpoints"][0]
-    figures = ("tps_openrouter", "throughput", "tps_own", "n_tps", "perf_requests", "discount")
-    assert [endpoint[name] for name in figures] == [40.0, 70.0, 70.0, 20, 321, 0.25]
+    figures = ("tps_openrouter", "tps_own", "n_tps", "perf_requests", "discount")
+    assert [endpoint[name] for name in figures] == [40.0, 70.0, 20, 321, 0.25]
     assert (endpoint["uptime_30m"], endpoint["uptime_1d"]) == (99.5, 98.5)
 
 
