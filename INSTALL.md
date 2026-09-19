@@ -114,10 +114,11 @@ order the pane loaded.
 
 `$OPENROUTER_MANAGEMENT_KEY` is optional. With it, `lean-herdr providers list | check | apply` and
 `workspace up` (while `[providers].auto` is on) fetch OpenRouter's `/activity` at most once a UTC day
-to set the bill against the prediction; without it they report `no_management_key` and take the exact
-costs of `llm generate` alone. The key is read from the environment only -- never from the config,
-`auth.json` or a command line. Usage of the same OpenRouter account from another machine lands in that
-bill as if it were this one's; an account used from here alone keeps the comparison honest.
+to set the bill against the prediction. Without it the exact costs of `llm generate` and pre-review
+requests count alone, and `providers list` and `check` -- not `apply`, not `workspace up` -- report
+`no_management_key` in `activity`. The key is read from the environment only -- never from the
+config, `auth.json` or a command line. Usage of the same OpenRouter account from another machine lands
+in that bill as if it were this one's; an account used from here alone keeps the comparison honest.
 
 `dispatch --await` never creates `lean-herdr.db`: whenever it ends for an opencode worker, it binds the
 session named in `<agent>.session` there, so the order's requests can be read later -- if the database

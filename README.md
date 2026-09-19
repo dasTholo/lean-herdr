@@ -316,8 +316,9 @@ Only endpoints that led ever get corrections; every other one keeps OpenRouter's
 and `unknown_override`, and per consumer `activity` (`ok`, `no_management_key`, `activity_failed`) and
 `warnings`: `cost_drift`, `tps_drift`, `fallback_share` and `discount_ended`, against `drift_warn` and
 `fallback_warn`. `check` carries the same warnings. Warnings change neither a ranking nor `ok`, and
-never appear in `dispatch` or `workspace up`. Everything older than `history_days` is dropped -- the
-newest price per endpoint excepted -- and so are password and session files untouched that long.
+never appear in `dispatch` or `workspace up`. Everything older than `history_days` is dropped -- but
+the newest price per endpoint and a load row still open, an `llm` consumer's always and a pane's while
+it has requests -- and so are password and session files untouched that long.
 
 ## What else ships here
 
