@@ -1,21 +1,24 @@
-"""What was observed: a role's requests out of opencode.db, and the measures that correct a rank.
+"""What was observed: requests out of opencode.db and llm.py, and the measures that correct a rank.
 
-Part C reads opencode.db for a role's token mix (spec 6.3 step 4) and answers NEUTRAL measures --
-cost factor 1, no own tok/s (spec 1.1). Part D fills `measures` and `llm_requests` and adds the
-collection (spec 7). opencode.db is read `mode=ro`, without `immutable` so that the newest steps
-in its WAL count, and never written (spec 1.2 D13).
+Part C reads opencode.db for a role's token mix (spec 6.3 step 4). Part D collects: a bound
+session's requests with their tok/s, the tag each request ran under and the cost predicted for
+it, and OpenRouter's `/activity` bill -- and draws the measures and warnings from them (spec 7).
+opencode.db is read `mode=ro`, without `immutable` so that the newest steps in its WAL count,
+and never written (spec 1.2 D13).
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from lean_herdr import export
+from lean_herdr import export, openrouter
+from lean_herdr.providers import pricing, store
 from lean_herdr.providers.pricing import Request
 
 if TYPE_CHECKING:
@@ -40,6 +43,25 @@ WHERE m.type = 'assistant'
   AND json_extract(m.data, '$.tokens.input') IS NOT NULL
 ORDER BY m.time_created
 """
+
+#: A bound session's finished steps past its watermark, oldest first (spec 7.2 step 1): one
+#: `assistant` entry each. A step still running has no `time.completed` yet and waits.
+_STEPS_SQL = """
+SELECT id, time_created, data
+FROM session_message
+WHERE session_id = ?
+  AND type = 'assistant'
+  AND time_created > ?
+  AND json_extract(data, '$.time.completed') IS NOT NULL
+  AND json_extract(data, '$.tokens.input') IS NOT NULL
+ORDER BY time_created, seq
+"""
+
+#: Below this many output tokens or this many seconds a step's tok/s says nothing (spec 7.2).
+MIN_TPS_TOKENS = 20
+MIN_TPS_SECONDS = 0.2
+
+DAY_S = 86_400.0
 
 
 @dataclass(frozen=True)
@@ -77,6 +99,20 @@ def _request(created_ms: Any, raw: Any) -> Request | None:
     )
 
 
+def _open_opencode(db_path: Path | None) -> sqlite3.Connection | None:
+    """opencode.db read-only -- None when it is missing or will not open (spec 8, `no_sessions`).
+
+    `mode=ro` without `immutable`: opencode keeps its newest steps in the WAL.
+    """
+    path = Path(db_path) if db_path is not None else export.OPENCODE_DB
+    if not path.is_file():
+        return None
+    try:
+        return sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True, timeout=2.0)
+    except sqlite3.Error:
+        return None
+
+
 def opencode_requests(
     role: str, model: str, *, sessions: int, db_path: Path | None = None
 ) -> list[Request] | None:
@@ -85,12 +121,8 @@ def opencode_requests(
     None is `no_sessions`: opencode.db is missing, locked, or lacks the tables and
     columns read here -- the caller prices a default request instead (spec 8).
     """
-    path = Path(db_path) if db_path is not None else export.OPENCODE_DB
-    if not path.is_file():
-        return None
-    try:
-        con = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True, timeout=2.0)
-    except sqlite3.Error:
+    con = _open_opencode(db_path)
+    if con is None:
         return None
     try:
         rows = con.execute(_REQUESTS_SQL, (role, model, sessions)).fetchall()
@@ -130,3 +162,159 @@ def cost_factor(m: Measures, cfg: ProvidersSettings) -> float:
         return 1.0
     cap = cfg.cost_factor_cap
     return min(max(m.cost_factor, 1.0 / cap), cap)
+
+
+def _data(raw: Any) -> dict[str, Any]:
+    """A JSON object out of a column or an answer -- {} for anything else."""
+    try:
+        data = json.loads(raw)
+    except TypeError, ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _as_request(row: Mapping[str, Any]) -> Request:
+    """A `request_obs` row as the price sees it."""
+    return Request(
+        at=row["at"],
+        input=row["input"] or 0,
+        cache_read=row["cache_read"] or 0,
+        cache_write=row["cache_write"] or 0,
+        output=row["output"] or 0,
+    )
+
+
+def _moment(value: Any) -> int | None:
+    """A moment in opencode's milliseconds -- None for anything else."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _times(content: Any, kind: str, key: str) -> list[int]:
+    """`time.<key>` of each item of `kind` in a step's `content`."""
+    items = content if isinstance(content, list) else []
+    spans = [
+        item.get("time") for item in items if isinstance(item, dict) and item.get("type") == kind
+    ]
+    found = [_moment(span.get(key)) for span in spans if isinstance(span, dict)]
+    return [moment for moment in found if moment is not None]
+
+
+def _tps(data: Mapping[str, Any], output: int) -> float | None:
+    """Output tokens over the span a step produced them (spec 7.2 step 1) -- pace, no latency.
+
+    Begin: the earliest `time.created` of its reasoning items, else the step's `time.streamed`;
+    without either the step has no tok/s. End: the latest `time.completed` of its reasoning
+    items and `time.created` of its tool items -- without a tool item the step's
+    `time.completed`, which with one includes the tools' run (spec 2.6).
+    """
+    content, when = data.get("content"), data.get("time")
+    step = when if isinstance(when, dict) else {}
+    starts, tools = _times(content, "reasoning", "created"), _times(content, "tool", "created")
+    begin = min(starts) if starts else _moment(step.get("streamed"))
+    if tools:
+        end = max(_times(content, "reasoning", "completed") + tools)
+    else:
+        end = _moment(step.get("completed"))
+    if begin is None or end is None:
+        return None
+    seconds = (end - begin) / 1000
+    if output < MIN_TPS_TOKENS or seconds < MIN_TPS_SECONDS:
+        return None
+    return output / seconds
+
+
+def _ingest(con: sqlite3.Connection, oc: sqlite3.Connection, bound: Mapping[str, Any]) -> None:
+    """One bound session's new finished steps into `request_obs` (spec 7.2 step 1).
+
+    A step is one `assistant` entry of `session_message`, and one request, dated by its begin.
+    The tag is the top the agent's pane had loaded for this model then (D20). The watermark
+    moves to the newest step taken over, so none is taken twice; a step still running is its
+    session's newest and stays past the watermark until a later call finds it finished.
+    """
+    session, agent, until = bound["session_id"], bound["agent"], bound["ingested_until"]
+    head = oc.execute("SELECT model FROM session_v2 WHERE id = ?", (session,)).fetchone()
+    model = _data(head[0]) if head is not None else {}
+    slug = model.get("id")
+    if model.get("providerID") != "openrouter" or not isinstance(slug, str):
+        return
+    for message, created, raw in oc.execute(_STEPS_SQL, (session, until)).fetchall():
+        until = max(until, created)
+        request = _request(created, raw)
+        if request is None:
+            continue
+        load = store.load_at(con, agent, slug, request.at)
+        store.add_observation(
+            con,
+            {
+                "source": "opencode",
+                "ref": message,
+                "loader": agent,
+                "model": slug,
+                "tag": None if load is None else load["top_tag"],
+                "at": request.at,
+                "input": request.input,
+                "cache_read": request.cache_read,
+                "cache_write": request.cache_write,
+                "output": request.output,
+                "tps": _tps(_data(raw), request.output),
+            },
+        )
+    store.set_ingested(con, session, until)
+
+
+def _complete(con: sqlite3.Connection) -> None:
+    """A tag for each `llm` row, a predicted cost for each tagged row (spec 7.2 steps 2-3).
+
+    The tag is the top of the loader's load row of this model that contains the request; the
+    prediction prices the request at the `price_log` row that held then. Without either the
+    row waits -- it counts for no measure and makes its day unclean (spec 8).
+    """
+    for row in store.pending_observations(con):
+        tag = row["tag"]
+        if tag is None:
+            load = store.load_at(con, row["loader"], row["model"], row["at"])
+            tag = None if load is None else load["top_tag"]
+        if tag is None:
+            continue
+        price = store.price_at(con, row["model"], tag, row["at"])
+        predicted = None
+        if price is not None:
+            request = _as_request(row)
+            predicted = pricing.request_cost(pricing.prices_at(price, request)[0], request)
+        store.complete_observation(
+            con, row["source"], row["ref"], tag=tag, predicted_cost=predicted
+        )
+
+
+def collect(
+    con: sqlite3.Connection,
+    cfg: ProvidersSettings,
+    *,
+    with_activity: bool,
+    request: Any = openrouter.request,
+    env: Mapping[str, str] | None = None,
+    now: Callable[[], float] = time.time,
+    db_path: Path | None = None,
+) -> str | None:
+    """What happened since the last call, into the store (spec 7.2). Raises only `StoreError`.
+
+    The requests of every bound session out of opencode.db, a tag for every `llm` row, a
+    predicted cost for every tagged one. With `with_activity` OpenRouter's `/activity` too --
+    `refresh` runs without it, so a dispatch never waits for that call. Answers the
+    `/activity` status: `ok`, `no_management_key`, `activity_failed`; None without
+    `with_activity`.
+    """
+    with store.transaction(con):
+        sessions = store.bound_sessions(con)
+        oc = _open_opencode(db_path) if sessions else None
+        if oc is not None:
+            try:
+                for bound in sessions:
+                    _ingest(con, oc, bound)
+            except sqlite3.Error:
+                # opencode.db without the tables or columns read here: nothing is taken over (spec 8).
+                pass
+            finally:
+                oc.close()
+        _complete(con)
+    return None
