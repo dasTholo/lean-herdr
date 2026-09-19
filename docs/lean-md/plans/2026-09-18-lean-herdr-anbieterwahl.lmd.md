@@ -4,7 +4,7 @@ crp: compact
 
 # lean-herdr Anbieterwahl — Index der Pläne
 
-Spec: `docs/specs/2026-09-15-lean-herdr-anbieterwahl-design.md` v1.5 (§1–§15).
+Spec: `docs/specs/2026-09-15-lean-herdr-anbieterwahl-design.md` v1.7 (§1–§15).
 
 Die Anbieterwahl ist in drei Pläne geteilt, die nacheinander laufen. Jeder rendert eine Task je Aufruf:
 `lean-md render <plan> --phase task-N`.
@@ -50,6 +50,17 @@ weiter (pytest 9.1 findet sie sonst bei gemischter Dateireihenfolge nicht). Die 
 von Plan D, Tasks 2–9 samt den bedingten Regeln M8, M10 und M11, sind auf diesem Stand auf einer Kopie
 nachgespielt worden; jedes Expected hielt. `dispatch.py` steht bei 688 Produktions-LOC. Die Messungen
 von Task 1 in D stehen aus.
+
+Stand 2026-09-19, nach Plan D (Spec v1.7): Plan D ist gelaufen und gemergt (`main` `5a042d5`, Abnahme
+bestanden); damit sind alle drei Pläne umgesetzt. Aus seiner Task 1: `usage.cost` kommt ohne
+`usage.include` (M8); die tok/s-Näherung liegt beim 1,1-Fachen des OpenRouter-p50 und zählt (M10);
+`/activity` nennt in `model` die Modell-ID, in `provider_name` aber den Tag des Endpoints, nicht den
+Anbieternamen (M11). Spec v1.6: für `fallback_share` zählt eine `/activity`-Zeile als die Spitze, wenn
+ihr `provider_name` gleich dem Tag oder normalisiert gleich dem Anbieternamen ist. Final-Review und Fix
+brachten Spec v1.7: `hooks.bind` wartet `WRITER_BUSY_MS`, und `measures` fragt vor dem Lesen aller
+Beobachtungen, ob ein Tag je Spitze war. Die Abnahme lief mit allen Rollen auf deepseek-v4.1-flash.
+Danach auf `main` (`d1c8a3f`): `generate` schickt eine System-Nachricht vor dem Prompt, und
+`DEFAULT_MODEL` ist `z-ai/glm-5.3`.
 
 ## Voraussetzungen
 

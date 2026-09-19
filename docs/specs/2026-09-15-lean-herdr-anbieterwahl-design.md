@@ -1,6 +1,6 @@
 # lean-herdr: Anbieterwahl und opencode-Server — Teilprojekt „Anbieterwahl“ — Design v1.7
 
-**Stand:** 2026-09-15, v1.2 2026-09-18, v1.3 2026-09-18, v1.4 2026-09-19, v1.5 2026-09-19, v1.6 2026-09-19, v1.7 2026-09-19 · **Status:** beschlossen; Teile A und B implementiert (Plan AB, `main` `741ae0a`), C implementiert (Plan C, `main` `570209f`), D nicht implementiert
+**Stand:** 2026-09-15, v1.2 2026-09-18, v1.3 2026-09-18, v1.4 2026-09-19, v1.5 2026-09-19, v1.6 2026-09-19, v1.7 2026-09-19 · **Status:** beschlossen; Teile A und B implementiert (Plan AB, `main` `741ae0a`), C implementiert (Plan C, `main` `570209f`), D implementiert (Plan D, `main` `5a042d5`)
 **Anlass:** Welcher OpenRouter-Anbieter ein Modell bedient, entscheidet heute OpenRouter allein.
 Das Teilprojekt fragt die Endpoints je Modell ab, bildet eine Rangliste aus Preis nach Rabatt,
 Durchsatz, Latenz und Uptime und richtet sie mit Fallback für opencode-Agents und `llm.py` ein.
