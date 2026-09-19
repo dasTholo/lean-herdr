@@ -19,6 +19,8 @@ from tests.providers.opencode_db import Session, Step, make_opencode_db
 DEEPSEEK = "deepseek/deepseek-v3.2"
 QWEN = "qwen/qwen3-coder"
 GEMINI = "google/gemini-3.8-flash"
+#: The measured fields of an endpoint row -- the ones two deployments behind one tag fold.
+FIGURES = ("uptime_30m", "uptime_1d", "throughput_p50", "latency_p50_ms", "perf_requests")
 
 
 @pytest.fixture
@@ -109,6 +111,52 @@ def test_a_body_of_another_shape_is_no_endpoints(payload):
 def test_an_endpoint_without_a_tag_is_left_out():
     payload = {"data": {"endpoints": [{"provider_name": "x"}, {"tag": "y/fp8", "pricing": {}}]}}
     assert [row["tag"] for row in rows_of(payload)] == ["y/fp8"]
+
+
+def test_parse_folds_a_tag_served_twice_into_one_row_with_the_weaker_figures():
+    """baseten serves glm-5.3 twice under fp4 and twice under fp8 (answer of 2026-09-19)."""
+    rows = rows_of(json.loads(fixture("glm-5.3-2026-09-19.json")))
+    found = [row["tag"] for row in rows]
+    assert len(found) == 32 and len(set(found)) == 32
+    assert (found.index("baseten/fp4"), found.index("baseten/fp8")) == (19, 31)
+    by_tag = {row["tag"]: row for row in rows}
+    fp8 = [by_tag["baseten/fp8"][key] for key in FIGURES]
+    assert fp8 == pytest.approx([98.54014598540147, 97.21513369577278, 96.0, 812.0, 439])
+    fp4 = [by_tag["baseten/fp4"][key] for key in FIGURES]
+    # uptime_30m: one deployment has no value for the window, which is not the worse one
+    assert fp4 == pytest.approx([100.0, 99.76111723631018, 56.0, 1777.5, 827])
+
+
+def test_folding_keeps_the_first_entrys_prices_and_leaves_an_unmeasured_field_empty():
+    first = {"tag": "x/fp8", "pricing": {"prompt": "0.000001"}, "uptime_last_1d": 99.0}
+    second = {
+        "tag": "x/fp8",
+        "pricing": {"prompt": "0.000002"},
+        "uptime_last_1d": None,
+        "throughput_last_30m": {"p50": 40},
+    }
+    rows = rows_of({"data": {"endpoints": [first, {"tag": "y/fp8"}, second]}})
+    assert [row["tag"] for row in rows] == ["x/fp8", "y/fp8"]
+    assert rows[0]["prompt"] == pytest.approx(1e-6)
+    assert [rows[0][key] for key in FIGURES] == [None, 99.0, 40.0, None, None]
+
+
+def test_a_tag_served_twice_fills_the_store_and_is_ranked(con, no_auth, no_opencode_db):
+    rows = rows_of(json.loads(fixture("glm-5.3-2026-09-19.json")))
+    with store.transaction(con):
+        store.replace_endpoints(con, "z-ai/glm-5.3", rows, fetched_at=900.0)
+    stock = {row["tag"]: row for row in store.endpoints(con, "z-ai/glm-5.3")}
+    assert len(stock) == 32 and stock["baseten/fp8"]["latency_p50_ms"] == 812.0
+    ranking = ranked(
+        con,
+        "builder",
+        "z-ai/glm-5.3",
+        "glm-5.3-2026-09-19.json",
+        no_auth=no_auth,
+        db=no_opencode_db,
+        force_fetch=True,
+    )
+    assert ranking.reason is None and len(ranking.candidates) == 32
 
 
 def test_the_cache_price_decides_a_roles_default_mix(con, no_auth, no_opencode_db):

@@ -59,7 +59,10 @@ vom gespeicherten abweicht — geänderter `[providers]`-Block, ausgefallener Ta
 werden weiter nur bei geänderter Spitze nachgeladen (§6.4, §6.5). `default_prompt_tokens = 0`
 ergibt einen leeren Default-Request: kein Endpoint hat einen Mischpreis, Grund `no_candidate`
 statt einer Division durch null (§6.3 Schritt 4). Gleicher effektiver Mischpreis geht nach
-`status` (höher zuerst, ohne `status` zuletzt), erst dann nach `tag` (§6.3 Schritt 7).
+`status` (höher zuerst, ohne `status` zuletzt), erst dann nach `tag` (§6.3 Schritt 7). Ein Tag kann
+in der Endpoint-Liste mehrfach vorkommen (mehrere Deployments eines Anbieters, Abnahme C
+2026-09-19); lean-herdr fasst sie zu einem Endpoint zusammen und nimmt die Leistungswerte des
+schlechteren (§6.3 Schritt 1).
 **Bezug:** `2026-09-14-lean-herdr-plan-design.md` (§1.1, §13, §16: Teilprojekt Anbieterwahl; §5.5
 `PATH`; §7 Plan-Modus); `2026-09-15-lean-herdr-abnahme-haerten-design.md` (`agent_blocked`, Dialoge);
 `2026-09-04-lean-herdr-rollenmodelle-und-katalog-design.md` (`openrouter.py`, Katalog, Overlay);
@@ -615,7 +618,11 @@ anderer Projekte bleiben unberührt. `model` ist in `consumer_provider`, `endpoi
 1. **Abruf:** Ist das jüngste `fetched_at` des Modells älter als `max_age_min` (oder `apply`):
    `GET /models/<slug>/endpoints` mit Key über `openrouter.request`, Frist 3 s, die Zeilen in
    `endpoint` ersetzen und `price_log` fortschreiben (§7.2). Sonst gilt der Bestand. Die Schritte 2–7
-   laufen immer.
+   laufen immer. Ein Tag kann mehrfach vorkommen (mehrere Deployments eines Anbieters); lean-herdr
+   fasst sie zu einem Endpoint an der Stelle des ersten zusammen und nimmt die Leistungswerte des
+   schlechteren — je Uptime-Fenster und beim Durchsatz den kleinsten, bei der Latenz den größten
+   bekannten Wert, `perf_requests` als Summe, ein fehlender Wert zählt nicht —, Preise, `status` und
+   alles Übrige vom ersten Eintrag.
 2. **Pflichtfilter:** `supported_parameters` enthält den Pflichtparameter; `quantization` steht in
    `quantizations`.
 3. **Schwellen:** Uptime ist `uptime_30m` und `uptime_1d`, soweit vorhanden, beide ≥ `min_uptime`;

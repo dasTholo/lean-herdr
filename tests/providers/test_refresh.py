@@ -17,10 +17,13 @@ from tests.providers.opencode_db import Session, Step, make_opencode_db
 DEEPSEEK = "deepseek/deepseek-v3.2"
 GLM = "z-ai/glm-4.6"
 GEMINI = "google/gemini-3.8-flash"
+#: baseten serves it twice under fp4 and twice under fp8 (answer of 2026-09-19).
+GLM5 = "z-ai/glm-5.3"
 FIXTURES = {
     DEEPSEEK: "deepseek-v3.2-key-2026-09-15.json",
     GLM: "glm-4.6-2026-09-15.json",
     GEMINI: "gemini-3.8-flash-2026-09-15.json",
+    GLM5: "glm-5.3-2026-09-19.json",
 }
 #: gmicloud's blended price for a role's default request, $/M (6061 input, 13939 cache, 202 out).
 GMICLOUD_PRICE = (6061 * 0.2088e-6 + 13939 * 0.022e-6 + 202 * 0.2952e-6) / 20202 * 1_000_000
@@ -140,6 +143,12 @@ def test_the_same_ranking_twice_writes_nothing(data_dir, no_auth, no_opencode_db
     )
     assert target_row("builder", DEEPSEEK)["written_at"] == 1_000.0
     assert opencode.config_path("builder").read_bytes() == before
+
+
+def test_a_model_with_a_tag_served_twice_is_written(data_dir, no_auth, no_opencode_db):
+    assert refreshed("builder", GLM5, no_auth=no_auth, db=no_opencode_db) == "written"
+    order = json.loads(target_row("builder", GLM5)["provider_json"])["order"]
+    assert len(order) == len(set(order))
 
 
 def test_a_changed_block_that_keeps_the_top_rewrites_its_provider_object(

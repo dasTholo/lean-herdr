@@ -9,6 +9,7 @@ nothing is written (D3), but the stock is still ranked for `providers list`.
 from __future__ import annotations
 
 import json
+import operator
 import os
 import sqlite3
 import tempfile
@@ -119,21 +120,52 @@ def _row(endpoint: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+#: How the figures of two deployments behind one tag fold: the weaker one's, the requests of both.
+_WEAKER: dict[str, Callable[[Any, Any], Any]] = {
+    "uptime_30m": min,
+    "uptime_1d": min,
+    "throughput_p50": min,
+    "latency_p50_ms": max,
+    "perf_requests": operator.add,
+}
+
+
+def _fold(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per tag, at the place of its first entry (spec 6.3 step 1).
+
+    OpenRouter lists a tag once per deployment of a provider. Prices, status and the rest are
+    the first entry's; each figure in `_WEAKER` takes the weaker deployment's value, and a
+    missing one is no value -- the field stays empty only when every deployment lacks it.
+    """
+    folded: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        kept = folded.setdefault(row["tag"], row)
+        if kept is row:
+            continue
+        for key, weaker in _WEAKER.items():
+            ours, theirs = kept[key], row[key]
+            kept[key] = theirs if ours is None else ours if theirs is None else weaker(ours, theirs)
+    return list(folded.values())
+
+
 def parse_endpoints(payload: Any) -> list[dict[str, Any]] | None:
     """`data.endpoints[]` as table rows; None when the body is not that shape at all.
 
     Latency and throughput come from `perf_last_30m_by_workload.text_generation` when it is
-    there, else from `latency_last_30m`/`throughput_last_30m` (spec 3, D17).
+    there, else from `latency_last_30m`/`throughput_last_30m` (spec 3, D17). A tag listed
+    more than once is one row (`_fold`).
     """
     data = payload.get("data") if isinstance(payload, dict) else None
     found = data.get("endpoints") if isinstance(data, dict) else None
     if not isinstance(found, list):
         return None
-    return [
-        _row(endpoint)
-        for endpoint in found
-        if isinstance(endpoint, dict) and isinstance(endpoint.get("tag"), str)
-    ]
+    return _fold(
+        [
+            _row(endpoint)
+            for endpoint in found
+            if isinstance(endpoint, dict) and isinstance(endpoint.get("tag"), str)
+        ]
+    )
 
 
 def _key(env: Any, auth_path: Any) -> str | None:
