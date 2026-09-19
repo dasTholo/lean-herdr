@@ -12,6 +12,7 @@ from lean_herdr.providers.observe import Measures
 from lean_herdr.settings import SETTINGS_PATH, ProvidersSettings
 from tests.doubles import Completed, FakeProc, which_stub
 from tests.providers.helpers import KEY_ENV, Endpoints, consumer_row, endpoint_row, fixture
+from tests.providers.opencode_db import Session, Step, make_opencode_db
 
 DEEPSEEK = "deepseek/deepseek-v3.2"
 GEMINI = "google/gemini-3.8-flash"
@@ -386,3 +387,64 @@ def test_list_and_check_carry_each_consumers_warnings(
     assert seen == [("builder", DEEPSEEK, "builder"), ("llm:" + GEMINI, GEMINI, None)]
     checked = run("check", tmp_path, no_auth, no_opencode_db, herdr=herdr_down)
     assert checked["consumers"][0]["warnings"] == [drift]
+
+
+# -- the whole loop, nothing stubbed but the network (final review of plan D) ---------
+
+#: One `llm generate` answer as OpenRouter sends it (shape measured 2026-09-18, plan D task 1).
+LLM_ANSWER_2026_09_18 = json.dumps(
+    {
+        "id": "gen-1789700000-abc",
+        "provider": "Google AI Studio",
+        "model": GEMINI,
+        "choices": [{"message": {"content": "feat(x): y"}}],
+        "usage": {
+            "prompt_tokens": 1200,
+            "completion_tokens": 40,
+            "prompt_tokens_details": {"cached_tokens": 1000},
+            "cost": 0.000123,
+        },
+    }
+)
+
+
+def test_a_recorded_llm_answer_reaches_the_list_as_its_tops_cost_factor(
+    data_dir, tmp_path, no_auth, no_opencode_db
+):
+    """apply opens the consumer's load row; list tags, predicts, measures and ranks the answer.
+
+    The answer runs under the top apply wrote. Its mix -- mostly cached tokens -- may rank
+    another endpoint first now: the measure belongs to the top it ran under.
+    """
+    run("apply", tmp_path, no_auth, no_opencode_db)
+    store.record_llm_request(GEMINI, LLM_ANSWER_2026_09_18, at=1_000.0)
+    llm_view = run("list", tmp_path, no_auth, no_opencode_db)["consumers"][1]
+    con = store.connect()
+    [row] = store.observations(con, GEMINI, since=0.0)
+    con.close()
+    assert row["tag"] == llm_view["target"] and row["predicted_cost"] > 0
+    top = next(e for e in llm_view["endpoints"] if e["tag"] == llm_view["target"])
+    assert top["n_cost"] == 1
+    assert top["cost_factor"] == pytest.approx(0.000123 / row["predicted_cost"])
+    others = [e["n_cost"] for e in llm_view["endpoints"] if e is not top]
+    assert others and set(others) == {0}
+
+
+def test_a_bound_workers_step_reaches_the_list_as_its_tops_own_tok_per_second(
+    data_dir, tmp_path, no_auth
+):
+    """The pane had loaded the top and its order's session is bound: list counts the step."""
+    step = Step(500_000, 6061, 202, cache_read=13939, reasoning_ms=(500_000, 501_000))
+    db = make_opencode_db(
+        tmp_path / "opencode.db",
+        [Session("ses_1", "builder", DEEPSEEK, updated_ms=501_000, steps=[step])],
+    )
+    con = store.connect()
+    with store.transaction(con):
+        store.open_load(con, "builder-feat", "builder", DEEPSEEK, "gmicloud/fp8", at=5.0)
+        store.bind_session(con, "ses_1", "builder-feat", at=900.0)
+    con.close()
+    builder = run("list", tmp_path, no_auth, db)["consumers"][0]
+    top = builder["endpoints"][0]
+    assert (builder["top"], top["tag"]) == ("gmicloud/fp8", "gmicloud/fp8")
+    assert (top["n_tps"], top["tps_own"]) == (1, pytest.approx(202.0))
