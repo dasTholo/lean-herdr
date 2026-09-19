@@ -30,9 +30,15 @@ def test_the_store_pulls_no_other_module_of_the_package():
     }
 
 
-@pytest.mark.parametrize("module", ["lean_herdr.report", "lean_herdr.dispatch"])
+@pytest.mark.parametrize(
+    "module",
+    ["lean_herdr.report", "lean_herdr.dispatch", "lean_herdr.workspace", "lean_herdr.handlers"],
+)
 def test_the_worker_path_loads_nothing_of_the_package(module):
-    """`report` runs on every worker step and imports `dispatch` at module level (spec 1.3)."""
+    """`report` runs on every worker step and imports `dispatch` at module level (spec 1.3).
+
+    `workspace` (`up`) and `handlers` (every keystroke) reach `hooks` on the call alone, too.
+    """
     assert of_the_package(loaded_after(f"import {module}")) == set()
 
 

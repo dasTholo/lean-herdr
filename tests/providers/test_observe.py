@@ -204,3 +204,46 @@ def test_the_effective_throughput_is_openrouters_until_enough_own_samples():
 def test_the_cost_factor_is_one_until_enough_samples_and_capped(measures, expected):
     cfg = ProvidersSettings(min_samples=20, cost_factor_cap=2.0)
     assert observe.cost_factor(measures, cfg) == pytest.approx(expected)
+
+
+def test_opencode_db_is_only_read_and_the_steps_in_its_wal_count(tmp_path):
+    """`mode=ro` without `immutable` (spec 1.2 D13): the WAL is read and left as opencode left it.
+
+    A connection that may write checkpoints the WAL into the file on close and deletes it.
+    """
+    db = make_opencode_db(
+        tmp_path / "opencode.db",
+        [Session("ses_a", "builder", SLUG, updated_ms=1_000, steps=[Step(900, 5, 5)])],
+    )
+    con = sqlite3.connect(db)
+    con.execute("PRAGMA journal_mode = WAL")
+    # opencode still runs: its newest step sits in the WAL, not yet in the file.
+    con.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+    con.execute(
+        "INSERT INTO session_message SELECT id || '-wal', session_id, type, seq + 10, "
+        "time_created + 1, time_updated, data FROM session_message WHERE type = 'assistant'"
+    )
+    con.commit()
+    con.close()
+    wal = tmp_path / "opencode.db-wal"
+    before = wal.read_bytes()
+    assert len(requests_of("builder", SLUG, db)) == 2
+    assert wal.is_file() and wal.read_bytes() == before
+
+
+def test_a_negative_token_count_counts_as_none(tmp_path):
+    db = make_opencode_db(
+        tmp_path / "opencode.db",
+        [
+            Session(
+                "ses_neg",
+                "builder",
+                SLUG,
+                updated_ms=1_000,
+                steps=[Step(at_ms=500, input=10, output=-3, reasoning=4, cache_read=-1)],
+            )
+        ],
+    )
+    assert requests_of("builder", SLUG, db) == [
+        Request(at=0.5, input=10, cache_read=0, cache_write=0, output=4)
+    ]

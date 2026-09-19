@@ -1931,3 +1931,11 @@ def test_a_broken_providers_block_is_a_config_error_before_any_start(monkeypatch
     answer = _line(BUILD_ARGS, root, monkeypatch, capsys)
     assert answer["ok"] is False
     assert answer["error"].startswith("config_error: providers.switch_tolerance"), answer
+
+
+def test_the_reuse_hook_gets_the_providers_block_dispatch_got(world, monkeypatch):
+    """Under `[providers].auto = true` a reused worker refreshes: the block reaches the hook."""
+    seen = reusing(world, monkeypatch, Reuse(None, None))
+    cfg = ProvidersSettings(auto=True)
+    run_dispatch(world, reg=registry(), request=or_request(), providers_cfg=cfg)
+    assert seen[0]["cfg"] is cfg

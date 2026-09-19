@@ -283,6 +283,24 @@ def test_reuse_never_raises(data_dir, pane, refreshes, monkeypatch):
     assert reused(pane) == Reuse({"refresh": "auto_off", "reload": None, "top": None}, None)
 
 
+def test_the_agent_id_to_pass_over_is_read_before_the_reload(
+    data_dir, pane, refreshes, monkeypatch
+):
+    """lean-ctx registers the pane anew while the server reloads: `exclude` is the OLD id."""
+    given(target_top="novita/fp8", loaded_row=(SLUG, "gmicloud/fp8"))
+    reload = opencode.Server.reload
+
+    def reregistering(server):
+        pane.registry.write_text(
+            json.dumps({"agents": [{"agent_id": "mcp-42-new", "pid": 42}]}), encoding="utf-8"
+        )
+        return reload(server)
+
+    monkeypatch.setattr(opencode.Server, "reload", reregistering)
+    answer = reused(pane)
+    assert (feedback_of(answer)["reload"], answer.exclude) == ("reloaded", OLD_ID)
+
+
 # -- consumers, refresh_llm, check -----------------------------------------
 
 
@@ -314,6 +332,15 @@ def test_the_default_table_reaches_every_role(tmp_path):
     data = {"default": {"kind": "opencode", "model": MODEL}}
     roles = [c.role for c in hooks.consumers(tmp_path, data) if c.role is not None]
     assert roles == ["builder", "orchestrator", "plan-reviewer", "plan-writer", "reviewer"]
+
+
+def test_a_claude_role_on_an_openrouter_model_is_no_consumer(tmp_path):
+    """claude reads no opencode config: no target order to keep for it (spec 1.2 D2)."""
+    data = {
+        "roles": {"reviewer": {"kind": "claude", "model": MODEL}},
+        "llm": {"model": "a/generator"},
+    }
+    assert hooks.consumers(tmp_path, data) == [Consumer("llm:a/generator", "a/generator", None)]
 
 
 def test_refresh_llm_ranks_the_llm_consumers_only(data_dir, refreshes, tmp_path):
@@ -362,3 +389,9 @@ def test_check_takes_an_auth_json_that_is_not_utf8_for_no_key(data_dir, monkeypa
     monkeypatch.setattr(openrouter, "AUTH_PATH", auth)
     lines = hooks.check(tmp_path, {"providers": {"auto": True}})
     assert len(lines) == 1 and "no OpenRouter key" in lines[0]
+
+
+def test_check_says_nothing_for_a_key_and_a_store_of_this_version(data_dir, monkeypatch, tmp_path):
+    monkeypatch.setenv(openrouter.KEY_ENV, "sk-test")
+    store.connect().close()
+    assert hooks.check(tmp_path, {"providers": {"auto": True}}) == []

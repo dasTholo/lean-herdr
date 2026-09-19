@@ -1126,3 +1126,21 @@ def test_a_broken_providers_block_stops_up_before_anything_starts(monkeypatch, t
     monkeypatch.setattr(workspace, "start_orchestrator", boom)
     with pytest.raises(SettingsError, match="providers.min_uptime"):
         workspace.workspace_up(root=tmp_path, herdr=herdr)
+
+
+def test_a_failed_start_still_carries_the_provider_feedback(monkeypatch):
+    """`hooks.launch` opened the load row already: its feedback travels past a failed start."""
+    herdr, _ = herdr_with(monkeypatch, FOUND)
+    hooked(monkeypatch)
+    monkeypatch.setattr(
+        opencode, "start_agent", lambda *a, **kw: {"ok": False, "error": "opencode_stuck"}
+    )
+    answer = core(herdr, model="openrouter/z-ai/glm-4.6", waiter=_no_waiter)
+    assert (answer["error"], answer["providers"]) == ("opencode_stuck", FEEDBACK)
+
+
+def test_no_agent_id_still_carries_the_provider_feedback(monkeypatch):
+    herdr, _ = herdr_with(monkeypatch, FOUND)
+    hooked(monkeypatch)
+    answer = core(herdr, model="openrouter/z-ai/glm-4.6", waiter=lambda *a, **k: None)
+    assert (answer["error"], answer["providers"]) == ("no_agent_id", FEEDBACK)

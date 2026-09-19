@@ -455,3 +455,22 @@ def test_the_throughput_threshold_takes_own_samples_once_there_are_enough(
     )
     assert "streamlake/fp8" in tags(ranking)
     assert next(c.throughput for c in ranking.candidates if c.tag == "streamlake/fp8") == 35.0
+
+
+@pytest.mark.parametrize(
+    ("min_uptime", "out"),
+    [(99.0, "gmicloud/fp8"), (93.0, "venice/fp8")],
+    ids=["the-day-is-worse", "the-half-hour-is-worse"],
+)
+def test_the_worse_uptime_window_decides(con, no_auth, no_opencode_db, min_uptime, out):
+    """gmicloud: 99.1 % over 30 min, 98.7 % over a day; venice: 92.0 % and 93.5 %."""
+    ranking = ranked(
+        con,
+        "builder",
+        DEEPSEEK,
+        "deepseek-v3.2-key-2026-09-15.json",
+        no_auth=no_auth,
+        db=no_opencode_db,
+        cfg=ProvidersSettings(min_uptime=min_uptime),
+    )
+    assert next(c.excluded for c in ranking.candidates if c.tag == out) == "uptime"

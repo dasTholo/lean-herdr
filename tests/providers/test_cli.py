@@ -8,9 +8,10 @@ from lean_herdr import cli, opencode
 from lean_herdr.herdr import Herdr
 from lean_herdr.providers import cli as providers_cli
 from lean_herdr.providers import store
+from lean_herdr.providers.observe import Measures
 from lean_herdr.settings import SETTINGS_PATH, ProvidersSettings
 from tests.doubles import Completed, FakeProc, which_stub
-from tests.providers.helpers import KEY_ENV, Endpoints, fixture
+from tests.providers.helpers import KEY_ENV, Endpoints, consumer_row, endpoint_row, fixture
 
 DEEPSEEK = "deepseek/deepseek-v3.2"
 GEMINI = "google/gemini-3.8-flash"
@@ -196,3 +197,115 @@ def test_without_a_herdr_that_answers_every_open_row_counts(
     answer = run("check", tmp_path, no_auth, no_opencode_db, herdr=Herdr(runner=silent))
     pending = answer["consumers"][0]["reload_pending"]
     assert [p["agent"] for p in pending] == ["builder-feat", "builder-gone"]
+
+
+# -- what the reviews of plan C found untested ---------------------------------
+
+#: Spec 7.4's endpoint fields, spelled out: plan D fills the values, the names stay.
+SPEC_FIELDS = (
+    "tag",
+    "provider_name",
+    "status",
+    "quantization",
+    "excluded",
+    "mix_price",
+    "effective_price",
+    "cost_factor",
+    "n_cost",
+    "tps_openrouter",
+    "perf_requests",
+    "tps_own",
+    "n_tps",
+    "fallback_share",
+    "discount",
+    "discount_since",
+    "unknown_override",
+    "throughput",
+    "latency_s",
+    "uptime_30m",
+    "uptime_1d",
+)
+
+
+def test_every_endpoint_carries_the_spec_fields_by_name(
+    data_dir, tmp_path, no_auth, no_opencode_db
+):
+    assert set(providers_cli.ENDPOINT_FIELDS) == set(SPEC_FIELDS)
+    answer = run("list", tmp_path, no_auth, no_opencode_db)
+    endpoints = [e for c in answer["consumers"] for e in c["endpoints"]]
+    assert endpoints and all(set(e) == set(SPEC_FIELDS) for e in endpoints)
+
+
+def test_openrouters_figures_come_from_the_stock_and_the_own_from_the_measures(
+    data_dir, tmp_path, no_auth, no_opencode_db, monkeypatch
+):
+    con = store.connect()
+    with store.transaction(con):
+        row = endpoint_row(
+            "a/fp8",
+            throughput_p50=40.0,
+            perf_requests=321,
+            discount=0.25,
+            uptime_30m=99.5,
+            uptime_1d=98.5,
+        )
+        store.replace_endpoints(con, DEEPSEEK, [row], fetched_at=1_000.0)
+    con.close()
+    monkeypatch.setattr(
+        "lean_herdr.providers.observe.measures",
+        lambda *_a, **_kw: Measures(tps_own=70.0, n_tps=20),
+    )
+    endpoint = run("list", tmp_path, no_auth, no_opencode_db)["consumers"][0]["endpoints"][0]
+    figures = ("tps_openrouter", "throughput", "tps_own", "n_tps", "perf_requests", "discount")
+    assert [endpoint[name] for name in figures] == [40.0, 70.0, 70.0, 20, 321, 0.25]
+    assert (endpoint["uptime_30m"], endpoint["uptime_1d"]) == (99.5, 98.5)
+
+
+def test_no_candidate_names_no_top_and_no_candidate(
+    data_dir, tmp_path, no_auth, no_opencode_db, herdr_down
+):
+    """Every endpoint fails the filters: the first of the list is an excluded one, never a top."""
+    cfg = ProvidersSettings(min_uptime=100.0)
+    listed = run("list", tmp_path, no_auth, no_opencode_db, cfg=cfg)["consumers"][0]
+    assert (listed["reason"], listed["top"]) == ("no_candidate", None)
+    assert listed["endpoints"][0]["excluded"] is not None
+    checked = run("check", tmp_path, no_auth, no_opencode_db, cfg=cfg, herdr=herdr_down)
+    builder = checked["consumers"][0]
+    assert (builder["reason"], builder["candidate"]) == ("no_candidate", None)
+
+
+def test_a_second_apply_is_unchanged_and_still_ok(data_dir, tmp_path, no_auth, no_opencode_db):
+    run("apply", tmp_path, no_auth, no_opencode_db)
+    answer = run("apply", tmp_path, no_auth, no_opencode_db)
+    assert answer["ok"] is True
+    assert {c["reason"] for c in answer["consumers"]} == {"unchanged"}
+
+
+def test_check_prices_the_target_top_as_it_ranks_now(
+    data_dir, tmp_path, no_auth, no_opencode_db, herdr_down
+):
+    """`predicted_price` is what the target row says, `price_now` what its top costs today."""
+    con = store.connect()
+    with store.transaction(con):
+        store.upsert_consumer(con, consumer_row("builder", DEEPSEEK, "novita/fp8"))
+    con.close()
+    listed = run("list", tmp_path, no_auth, no_opencode_db)["consumers"][0]
+    novita = next(e for e in listed["endpoints"] if e["tag"] == "novita/fp8")
+    checked = run("check", tmp_path, no_auth, no_opencode_db, herdr=herdr_down)
+    builder = checked["consumers"][0]
+    assert (builder["target"], builder["predicted_price"]) == ("novita/fp8", 0.1)
+    assert builder["price_now"] == pytest.approx(novita["effective_price"])
+
+
+def test_main_turns_a_newer_store_into_one_store_version_line(monkeypatch, tmp_path, capsys):
+    def newer(*_a, **_kw):
+        raise store.StoreVersion("schema version 2, this lean-herdr knows 1")
+
+    monkeypatch.setattr("lean_herdr.providers.cli.canonical_root", lambda *a, **kw: tmp_path)
+    monkeypatch.setattr(store, "connect", newer)
+    assert providers_cli.main(["list"]) == 0
+    answer = json.loads(capsys.readouterr().out)
+    assert answer == {
+        "ok": False,
+        "error": "store_version: schema version 2, this lean-herdr knows 1",
+    }
