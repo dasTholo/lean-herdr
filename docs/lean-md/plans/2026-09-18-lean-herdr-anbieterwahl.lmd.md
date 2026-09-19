@@ -4,7 +4,7 @@ crp: compact
 
 # lean-herdr Anbieterwahl — Index der Pläne
 
-Spec: `docs/specs/2026-09-15-lean-herdr-anbieterwahl-design.md` v1.4 (§1–§15).
+Spec: `docs/specs/2026-09-15-lean-herdr-anbieterwahl-design.md` v1.5 (§1–§15).
 
 Die Anbieterwahl ist in drei Pläne geteilt, die nacheinander laufen. Jeder rendert eine Task je Aufruf:
 `lean-md render <plan> --phase task-N`.
@@ -37,10 +37,24 @@ gibt es nicht. Die Branches `dryrun/*-v13b` zeigen C und D deshalb noch in der F
 erweitert die Fixture `tests/providers/opencode_db.py` nicht mehr, und `dispatch.py` steht nach D bei
 693 Produktions-LOC. Die Messungen von Task 1 in C und D stehen aus.
 
+Stand 2026-09-19, nach Plan C (Spec v1.5): Plan C ist gelaufen und gemergt (`main` `570209f`, Abnahme
+bestanden). Aus seiner Task 1: `location/reload` startet lean-ctx neu (die `agent_id` wechselt, Task 8
+und 9 liefen mit `exclude`), und die Preise in `overrides` sind schon rabattiert. Final-Review und
+Abnahme brachten Spec v1.5: `hooks.model_slug` streicht eine Variante (`#…`); `refresh` schreibt das
+`provider`-Objekt neu, sobald es sich ändert, auch bei gleicher Spitze (`written_at` bleibt); bei
+gleichem Preis entscheidet `status` vor `tag`; `default_prompt_tokens = 0` ergibt `no_candidate` statt
+eines Fehlers; OpenRouter listet einen Tag manchmal doppelt (zwei Deployments eines Anbieters), und
+`rank.parse_endpoints` fasst sie zu einem Endpoint mit den schwächeren Leistungswerten zusammen.
+`tests/conftest.py` reicht `data_dir`, `no_auth` und `no_opencode_db` aus `tests/providers/conftest.py`
+weiter (pytest 9.1 findet sie sonst bei gemischter Dateireihenfolge nicht). Die Code- und Testblöcke
+von Plan D, Tasks 2–9 samt den bedingten Regeln M8, M10 und M11, sind auf diesem Stand auf einer Kopie
+nachgespielt worden; jedes Expected hielt. `dispatch.py` steht bei 688 Produktions-LOC. Die Messungen
+von Task 1 in D stehen aus.
+
 ## Voraussetzungen
 
-- `main` trägt TP2 und die Abnahme-Härtung (`90945ab` oder später) und diese Spec in v1.4; für C und D
-  ist Plan AB gemergt (`741ae0a`).
+- `main` trägt TP2 und die Abnahme-Härtung (`90945ab` oder später) und diese Spec in v1.5; für C und D
+  ist Plan AB gemergt (`741ae0a`), für D auch Plan C (`570209f`).
 - opencode ≥ 2.0.6, herdr 0.9.1 oder später (Spec §2.6).
 - Jeder Plan beginnt auf einem `main`, auf dem sein Vorgänger gemergt ist. Die Anker eines Plans auf
   bestehenden Code lösen erst dann richtig auf.
