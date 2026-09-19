@@ -337,19 +337,25 @@ Dateien schreiben, Inhalt wörtlich:
 
 `{{ dir }}/ctxtree.py`:
 
-    """ctxtree.py -- the status of the newest lean-ctx `ctx_tree` call in opencode.db, read-only."""
+    """ctxtree.py -- the status of the newest lean-ctx `ctx_tree` call in opencode.db, read-only.
 
-    import json
+    opencode 2.0 keeps a tool call as a `tool` item in the `content` of its `assistant` entry
+    in `session_message`; 1.x's `part` table is no longer written.
+    """
+
     import sqlite3
 
     from lean_herdr.export import OPENCODE_DB
 
     con = sqlite3.connect(f"{OPENCODE_DB.as_uri()}?mode=ro", uri=True)
     rows = con.execute(
-        "SELECT data FROM part WHERE json_extract(data, '$.tool') LIKE '%ctx_tree%'"
-        " ORDER BY time_created DESC LIMIT 1"
+        "SELECT json_extract(c.value, '$.state.status')"
+        " FROM session_message AS m, json_each(m.data, '$.content') AS c"
+        " WHERE m.type = 'assistant' AND json_extract(c.value, '$.type') = 'tool'"
+        " AND json_extract(c.value, '$.name') LIKE '%ctx_tree%'"
+        " ORDER BY json_extract(c.value, '$.time.created') DESC LIMIT 1"
     ).fetchall()
-    print([json.loads(row[0]).get("state", {}).get("status") for row in rows])
+    print([row[0] for row in rows])
 
 `{{ dir }}/direct.py`:
 
@@ -431,8 +437,8 @@ Run: `/usr/bin/python3 -m py_compile {{ dir }}/secret.py {{ dir }}/port.py {{ di
 
 # lean-herdr Anbieterwahl — Plan C: Rangliste und Soll-Rangfolge
 
-Spec: `docs/specs/2026-09-15-lean-herdr-anbieterwahl-design.md` v1.3 (Änderung v1.3; §1.2 mit D10, D12,
-D16, D24–D27, D31; §1.3; §2.6; §3; §6; §7.1; §8–§14).
+Spec: `docs/specs/2026-09-15-lean-herdr-anbieterwahl-design.md` v1.4 (Änderungen v1.3 und v1.4; §1.2 mit
+D10, D12, D16, D24–D27, D31; §1.3; §2.6; §3; §6; §7.1; §8–§14).
 Index: `docs/lean-md/plans/2026-09-18-lean-herdr-anbieterwahl.lmd.md` — die Abschnitte „Übergabe AB → C“
 (was dieser Plan vorfindet) und „Übergabe C → D“ (was er liefert) sind verbindlich.
 Render je Task: `lean-md render docs/lean-md/plans/2026-09-18-lean-herdr-anbieterwahl-c-rangliste.lmd.md --phase task-N`.
@@ -2302,14 +2308,21 @@ Run: `uv run pytest -q tests/providers/test_pricing.py` — Expected: PASS.
 `tests/providers/test_observe.py`.
 
 **Consumes:** Task 4 (`Request`); `export.OPENCODE_DB` (`lean_herdr/export.py:19`); Spec §6.2, §6.3 Schritt 4,
-§7.3 (Wirkung auf die Rangregel). Die Form von `opencode.db` gilt für opencode 2.0.6 (Spec §2.6; Plan AB,
-Task 1, Mess-Task 5 hat die Spalten mit `db.py` gedruckt): `session(id, agent, model, directory,
-time_created, time_updated, …)` mit `model` = `{"id": "<slug>", "providerID": "openrouter"}`,
-`part(id, message_id, session_id, time_created, time_updated, data)`, Index `part_session_idx`; ein
-`step-finish`-Teil trägt `{"type": "step-finish", "tokens": {"input", "output", "reasoning",
-"cache": {"read", "write"}}, …}`, und `input` zählt die Cache-Tokens **nicht** mit (§2.4). Nennt der
-Bericht von AB, Task 1 für `session` kein `time_updated` oder für `part` kein `session_id`, `time_created`
-oder `data`, oder trägt `step-finish` dort kein `tokens` mit diesen Schlüsseln: mit BLOCKED enden.
+§7.3 (Wirkung auf die Rangregel). Die Form von `opencode.db` gilt für opencode 2.0 (Spec §2.6 v1.4,
+gemessen 2026-09-19 mit opencode 2.0.8; die Tabellen `session`, `message` und `part` von 1.x schreibt 2.0
+nicht mehr): `session_v2(id, directory, agent, model, time_created, time_updated, …)` mit `model` =
+`{"id": "<slug>", "providerID": "openrouter"}`, teils mit `"variant"`; `session_message(id, session_id, type,
+seq, time_created, time_updated, data)` mit dem Index `(session_id, seq)` UNIQUE und `type` ∈ `user`,
+`assistant`, `idle`, `synthetic`. Ein `assistant`-Eintrag ist ein Schritt und damit ein Request: `data` trägt
+`time` `{"created", "completed"}` (`created` = Spalte `time_created`, der Beginn des Schritts), `tokens`
+`{"input", "output", "reasoning", "cache": {"read", "write"}}` und `cost`, und `input` zählt die Cache-Tokens
+**nicht** mit (§2.4). Ein laufender Schritt hat noch kein `time.completed` und kein `tokens`; ein
+gescheiterter kann ohne verwertbares `tokens` enden — beide zählen nicht (Bedingung:
+`json_extract(data, '$.time.completed') IS NOT NULL` und `json_extract(data, '$.tokens.input') IS NOT NULL`).
+Gelesen wird `mode=ro` ohne `immutable`, damit der WAL mitzählt (wie `export.opencode_messages` seit
+Plan AB). Nennt Spec §2.6 für `session_v2` kein `agent`, `model` oder `time_updated`, für `session_message`
+kein `session_id`, `type`, `time_created` oder `data`, oder trägt ein `assistant`-Eintrag dort kein
+`time.completed` oder kein `tokens` mit diesen Schlüsseln: mit BLOCKED enden.
 
 **Interfaces — Produces** (Index „Übergabe C → D“):
 - `Measures` (frozen dataclass, Felder wie im Index; in Teil C immer `Measures()`)
@@ -2317,19 +2330,23 @@ oder `data`, oder trägt `step-finish` dort kein `tokens` mit diesen Schlüsseln
 - `llm_requests(con, consumer, model, cfg) -> list[Request]` — Teil C: `[]`
 - `measures(con, model, tag, cfg) -> Measures` — Teil C: `Measures()`
 - `effective_throughput(m, endpoint, cfg) -> float | None`, `cost_factor(m, cfg) -> float`
-- Test-Baukasten `tests/providers/opencode_db.py`: `Step`, `Session`, `make_opencode_db(path, sessions) -> Path`
-  (Plan D benutzt ihn weiter)
+- Test-Baukasten `tests/providers/opencode_db.py`: `SCHEMA`, `Step`, `Session`,
+  `make_opencode_db(path, sessions) -> Path` (Plan D benutzt ihn weiter; `Step` trägt schon die Zeiten, die
+  Plan D für tok/s liest: `reasoning_ms`, `tool_at_ms`, `streamed_ms`, `completed_ms`, dazu `finished`)
 
 ### Schritt 1 — der Baukasten
 
 `tests/providers/opencode_db.py`:
 
-    """A fixture opencode.db in the shape opencode writes (measured 2026-09-18, confirmed by plan AB).
+    """A fixture opencode.db in the shape opencode 2.0 writes (measured 2026-09-19, opencode 2.0.8).
 
-    Only what lean-herdr reads: `session` (`agent`, `model` as JSON with `id` and `providerID`,
-    `time_updated`), `message`, and `part` (`session_id`, `time_created` in ms, `data` as JSON).
-    A `step-finish` part carries `tokens` {input, output, reasoning, cache {read, write}}; `input`
-    excludes the cached tokens. Text, reasoning and tool parts come before it, with their `time`.
+    Only what lean-herdr reads: `session_v2` (`agent`, `model` as JSON with `id` and `providerID`,
+    `time_updated`) and `session_message` (`session_id`, `type`, `seq`, `time_created` in ms, `data`
+    as JSON). Each session opens with a `user` entry; each step after it is one `assistant` entry,
+    and one request. Its `data` carries `time` {created, completed}, `tokens` {input, output,
+    reasoning, cache {read, write}} -- `input` excludes the cached tokens -- and `content`, whose
+    reasoning and tool items have a `time` of their own; a text item has none. A step still
+    running has neither `time.completed` nor `tokens`.
     """
 
     from __future__ import annotations
@@ -2338,27 +2355,30 @@ oder `data`, oder trägt `step-finish` dort kein `tokens` mit diesen Schlüsseln
     import sqlite3
     from dataclasses import dataclass, field
     from pathlib import Path
+    from typing import Any
 
     SCHEMA = (
         (
-            "CREATE TABLE session (id TEXT PRIMARY KEY, agent TEXT, model TEXT, "
-            "time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL)"
+            "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT NOT NULL, agent TEXT, "
+            "model TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL)"
         ),
         (
-            "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, "
-            "time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL)"
+            "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, "
+            "type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, "
+            "time_updated INTEGER NOT NULL, data TEXT NOT NULL)"
         ),
-        (
-            "CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT NOT NULL, session_id TEXT NOT NULL, "
-            "time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL)"
-        ),
-        "CREATE INDEX part_session_idx ON part (session_id)",
+        "CREATE UNIQUE INDEX session_message_session_seq_idx ON session_message (session_id, seq)",
     )
 
 
     @dataclass
     class Step:
-        """One model step, closed by its `step-finish` part at `at_ms`."""
+        """One model step, begun at `at_ms` -- the entry's `time_created` and `time.created`.
+
+        `completed_ms` None is the latest time the step knows: `at_ms`, `streamed_ms`, the
+        reasoning's end or `tool_at_ms`. `finished=False` is a step still running: no
+        `time.completed`, no `tokens`.
+        """
 
         at_ms: int
         input: int
@@ -2366,9 +2386,11 @@ oder `data`, oder trägt `step-finish` dort kein `tokens` mit diesen Schlüsseln
         reasoning: int = 0
         cache_read: int = 0
         cache_write: int = 0
-        text_ms: tuple[int, int] | None = None
         reasoning_ms: tuple[int, int] | None = None
         tool_at_ms: int | None = None
+        streamed_ms: int | None = None
+        completed_ms: int | None = None
+        finished: bool = True
 
 
     @dataclass
@@ -2381,50 +2403,94 @@ oder `data`, oder trägt `step-finish` dort kein `tokens` mit diesen Schlüsseln
         steps: list[Step] = field(default_factory=list)
 
 
+    def _completed_ms(step: Step) -> int:
+        if step.completed_ms is not None:
+            return step.completed_ms
+        known = [step.at_ms]
+        if step.streamed_ms is not None:
+            known.append(step.streamed_ms)
+        if step.reasoning_ms is not None:
+            known.append(step.reasoning_ms[1])
+        if step.tool_at_ms is not None:
+            known.append(step.tool_at_ms)
+        return max(known)
+
+
+    def _assistant(session: Session, step: Step, seq: int) -> dict[str, Any]:
+        """The `data` of the `assistant` entry of `step`."""
+        completed = _completed_ms(step)
+        content: list[dict[str, Any]] = []
+        if step.reasoning_ms is not None:
+            start, end = step.reasoning_ms
+            content.append(
+                {
+                    "type": "reasoning",
+                    "text": "...",
+                    "state": {},
+                    "time": {"created": start, "completed": end},
+                }
+            )
+        content.append({"type": "text", "text": "..."})
+        if step.tool_at_ms is not None:
+            tool_time = {"created": step.tool_at_ms}
+            if step.finished:
+                tool_time["completed"] = completed
+            content.append(
+                {
+                    "type": "tool",
+                    "id": f"call_{seq}",
+                    "name": "bash",
+                    "state": {"status": "completed" if step.finished else "running", "input": {}},
+                    "time": tool_time,
+                }
+            )
+        when = {"created": step.at_ms}
+        if step.streamed_ms is not None:
+            when["streamed"] = step.streamed_ms
+        data: dict[str, Any] = {
+            "agent": session.agent,
+            "model": {"id": session.model, "providerID": session.provider},
+            "content": content,
+            "time": when,
+        }
+        if step.finished:
+            when["completed"] = completed
+            data["tokens"] = {
+                "input": step.input,
+                "output": step.output,
+                "reasoning": step.reasoning,
+                "cache": {"read": step.cache_read, "write": step.cache_write},
+            }
+            data["cost"] = 0.0
+            data["finish"] = "stop" if step.tool_at_ms is None else "tool-calls"
+        return data
+
+
     def make_opencode_db(path: Path, sessions: list[Session]) -> Path:
         con = sqlite3.connect(path)
         for statement in SCHEMA:
             con.execute(statement)
-        counter = 0
         for session in sessions:
             model = json.dumps({"id": session.model, "providerID": session.provider})
             con.execute(
-                "INSERT INTO session VALUES (?, ?, ?, ?, ?)",
-                (session.id, session.agent, model, session.updated_ms, session.updated_ms),
+                "INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?)",
+                (session.id, "/repo", session.agent, model, session.updated_ms, session.updated_ms),
             )
-            for number, step in enumerate(session.steps):
-                message = f"{session.id}-msg-{number}"
+            # The prompt at seq 0 is an entry of the session, but no request.
+            opened = min((step.at_ms for step in session.steps), default=session.updated_ms)
+            entries: list[tuple[str, int, int, dict[str, Any]]] = [
+                ("user", opened, opened, {"text": "...", "time": {"created": opened}})
+            ]
+            for seq, step in enumerate(session.steps, start=1):
+                data = _assistant(session, step, seq)
+                updated = data["time"].get("completed", step.at_ms)
+                entries.append(("assistant", step.at_ms, updated, data))
+            for seq, (kind, created, updated, data) in enumerate(entries):
+                message = f"{session.id}-msg-{seq}"
                 con.execute(
-                    "INSERT INTO message VALUES (?, ?, ?, ?, ?)",
-                    (message, session.id, step.at_ms, step.at_ms, json.dumps({"role": "assistant"})),
+                    "INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (message, session.id, kind, seq, created, updated, json.dumps(data)),
                 )
-                parts: list[tuple[int, dict]] = []
-                if step.reasoning_ms is not None:
-                    start, end = step.reasoning_ms
-                    parts.append((start, {"type": "reasoning", "time": {"start": start, "end": end}}))
-                if step.text_ms is not None:
-                    start, end = step.text_ms
-                    parts.append((start, {"type": "text", "time": {"start": start, "end": end}}))
-                if step.tool_at_ms is not None:
-                    parts.append((step.tool_at_ms, {"type": "tool", "tool": "bash"}))
-                tokens = {
-                    "total": step.input
-                    + step.output
-                    + step.reasoning
-                    + step.cache_read
-                    + step.cache_write,
-                    "input": step.input,
-                    "output": step.output,
-                    "reasoning": step.reasoning,
-                    "cache": {"read": step.cache_read, "write": step.cache_write},
-                }
-                parts.append((step.at_ms, {"type": "step-finish", "tokens": tokens, "cost": 0.0}))
-                for created, data in parts:
-                    counter += 1
-                    con.execute(
-                        "INSERT INTO part VALUES (?, ?, ?, ?, ?, ?)",
-                        (f"prt_{counter:06d}", message, session.id, created, created, json.dumps(data)),
-                    )
         con.commit()
         con.close()
         return path
@@ -2435,6 +2501,7 @@ oder `data`, oder trägt `step-finish` dort kein `tokens` mit diesen Schlüsseln
 
     """Part C of observe: a role's requests out of opencode.db, and neutral measures (spec 6.3, 7.3)."""
 
+    import json
     import sqlite3
 
     import pytest
@@ -2521,6 +2588,48 @@ oder `data`, oder trägt `step-finish` dort kein `tokens` mit diesen Schlüsseln
         assert len(requests_of("builder", "z-ai/glm-4.6", db)) == 1
 
 
+    def test_a_models_variant_changes_nothing(db):
+        """opencode 2.0 may add `variant` to a session's model; slug and provider decide."""
+        con = sqlite3.connect(db)
+        con.execute("UPDATE session_v2 SET model = json_set(model, '$.variant', 'high')")
+        con.commit()
+        con.close()
+        assert len(requests_of("builder", SLUG, db)) == 4
+
+
+    def test_only_assistant_entries_are_requests(db):
+        """Not even a user entry that carries a finished step's fields is one."""
+        con = sqlite3.connect(db)
+        con.execute(
+            "INSERT INTO session_message SELECT id || '-copy', session_id, 'user', seq + 100, "
+            "time_created, time_updated, data FROM session_message WHERE type = 'assistant'"
+        )
+        con.commit()
+        con.close()
+        assert len(requests_of("builder", SLUG, db)) == 4
+
+
+    def test_a_step_still_running_is_no_request(tmp_path):
+        db = make_opencode_db(
+            tmp_path / "opencode.db",
+            [
+                Session(
+                    "ses_run",
+                    "builder",
+                    SLUG,
+                    updated_ms=1_000,
+                    steps=[
+                        Step(at_ms=500, input=10, output=20),
+                        Step(at_ms=900, input=30, output=40, tool_at_ms=950, finished=False),
+                    ],
+                )
+            ],
+        )
+        assert requests_of("builder", SLUG, db) == [
+            Request(at=0.5, input=10, cache_read=0, cache_write=0, output=20)
+        ]
+
+
     def test_a_missing_or_foreign_opencode_db_is_no_sessions(tmp_path):
         assert (
             observe.opencode_requests("builder", SLUG, sessions=20, db_path=tmp_path / "no.db") is None
@@ -2535,12 +2644,27 @@ oder `data`, oder trägt `step-finish` dort kein `tokens` mit diesen Schlüsseln
         assert observe.opencode_requests("builder", SLUG, sessions=20, db_path=tableless) is None
 
 
-    def test_a_step_finish_without_readable_tokens_is_skipped(db):
+    def test_only_a_finished_step_with_tokens_is_a_request(db):
+        """No end yet, no tokens, `tokens: {}` or garbage: no request.
+
+        A failed step may end without usable tokens (measured 2026-09-19).
+        """
+        started = {"time": {"created": 2950}}
+        finished = {"time": {"created": 2950, "completed": 2960}}
         con = sqlite3.connect(db)
-        con.execute(
-            "INSERT INTO part VALUES ('prt_bad', 'm', 'ses_new', 2950, 2950, "
-            '\'{"type": "step-finish", "tokens": "many"}\')'
-        )
+        for seq, data in enumerate(
+            (
+                {**started, "tokens": {"input": 5, "output": 5}},
+                finished,
+                {**finished, "tokens": {}},
+                {**finished, "tokens": "many"},
+            ),
+            start=7,
+        ):
+            con.execute(
+                "INSERT INTO session_message VALUES (?, 'ses_new', 'assistant', ?, 2950, 2960, ?)",
+                (f"ses_new-odd-{seq}", seq, json.dumps(data)),
+            )
         con.commit()
         con.close()
         assert len(requests_of("builder", SLUG, db, sessions=1)) == 2
@@ -2591,7 +2715,8 @@ Run: `uv run pytest -q tests/providers/test_observe.py` — Expected: FAIL (`Imp
 
     Part C reads opencode.db for a role's token mix (spec 6.3 step 4) and answers NEUTRAL measures --
     cost factor 1, no own tok/s (spec 1.1). Part D fills `measures` and `llm_requests` and adds the
-    collection (spec 7). opencode.db is read `mode=ro` and never written (spec 1.2 D13).
+    collection (spec 7). opencode.db is read `mode=ro`, without `immutable` so that the newest steps
+    in its WAL count, and never written (spec 1.2 D13).
     """
 
     from __future__ import annotations
@@ -2609,21 +2734,24 @@ Run: `uv run pytest -q tests/providers/test_observe.py` — Expected: FAIL (`Imp
     if TYPE_CHECKING:
         from lean_herdr.settings import ProvidersSettings
 
-    #: A role's recent requests: the step-finish parts of its newest sessions with this model
-    #: over OpenRouter, oldest first (spec 6.3 step 4).
+    #: A role's recent requests: the finished `assistant` entries -- one step, one request -- of its
+    #: newest sessions with this model over OpenRouter, oldest first (spec 2.6, 6.3 step 4). A step
+    #: still running has no `time.completed`, a failed one may have no `tokens.input`.
     _REQUESTS_SQL = """
-    SELECT p.time_created, p.data
-    FROM part AS p
+    SELECT m.time_created, m.data
+    FROM session_message AS m
     JOIN (
-        SELECT id FROM session
+        SELECT id FROM session_v2
         WHERE agent = ?
           AND json_extract(model, '$.id') = ?
           AND json_extract(model, '$.providerID') = 'openrouter'
         ORDER BY time_updated DESC
         LIMIT ?
-    ) AS s ON p.session_id = s.id
-    WHERE json_extract(p.data, '$.type') = 'step-finish'
-    ORDER BY p.time_created
+    ) AS s ON m.session_id = s.id
+    WHERE m.type = 'assistant'
+      AND json_extract(m.data, '$.time.completed') IS NOT NULL
+      AND json_extract(m.data, '$.tokens.input') IS NOT NULL
+    ORDER BY m.time_created
     """
 
 
@@ -2665,7 +2793,7 @@ Run: `uv run pytest -q tests/providers/test_observe.py` — Expected: FAIL (`Imp
     def opencode_requests(
         role: str, model: str, *, sessions: int, db_path: Path | None = None
     ) -> list[Request] | None:
-        """The step-finish requests of `role`'s last `sessions` sessions on `model`.
+        """The requests of `role`'s last `sessions` sessions on `model`: one per finished step.
 
         None is `no_sessions`: opencode.db is missing, locked, or lacks the tables and
         columns read here -- the caller prices a default request instead (spec 8).
@@ -4116,16 +4244,16 @@ Run: `uv run pytest -q tests/providers` — Expected: PASS.
 `lean_herdr/dispatch.py` (nur `wait_for_agent_id`), `tests/test_dispatch_uncovered_paths.py`.
 
 **Consumes:** Task 7 (`rank.refresh`, `rank.LLM_PREFIX`); Task 3 (`store`); aus Plan AB `opencode.prepare`
-(`lean_herdr/opencode.py:192`), `opencode.config_path`, `opencode.secret_path`, `opencode.ensure_files_dir`,
-`opencode.server_for` (`opencode.py:419`: Port aus `--server` im `argv` der Oberfläche, Passwort aus
-`<agent>.secret`), `opencode.Server.reload` (`opencode.py:336`, `POST /api/location/reload` → `bool`),
+(`lean_herdr/opencode.py:197`), `opencode.config_path`, `opencode.secret_path`, `opencode.ensure_files_dir`,
+`opencode.server_for` (`opencode.py:424`: Port aus `--server` im `argv` der Oberfläche, Passwort aus
+`<agent>.secret`), `opencode.Server.reload` (`opencode.py:341`, `POST /api/location/reload` → `bool`),
 `opencode.Launch` (`env`, `setup`, `port`, `secret`) und die Doubles `StubServer` (antwortet
 `POST /api/location/reload` mit 200 und hält jeden Request in `seen` fest: Methode, Pfad, Passwort, Body),
 `serve` (Kontextmanager), `tui_argv`, `process_info` (`tests/doubles.py`; `process_info` meldet
 `shell_pid` 42); `bus.read_registry`/`agents_in_registry` (`lean_herdr/bus.py:147,205`),
 `join.resolve_agent_id` (`lean_herdr/join.py:135`), `settings.settings_for`/`work_roles`/
 `llm_settings_layered`/`llm_settings`, `llm.DEFAULT_MODEL`; `dispatch.wait_for_agent_id`
-(`lean_herdr/dispatch.py:216-246`). Task 1, Schritt 4 (Mess-Task 16 aus Plan AB: ob lean-ctx beim Reload
+(`lean_herdr/dispatch.py:218-248`). Task 1, Schritt 4 (Mess-Task 16 aus Plan AB: ob lean-ctx beim Reload
 neu startet). Spec §6.2, §6.5, §8, D10, D16, D27, D31.
 
 **Interfaces — Produces** (Index „Übergabe C → D“, dazu):
@@ -4584,7 +4712,7 @@ Run: `uv run pytest -q tests/test_dispatch_uncovered_paths.py` — Expected: FAI
 
 ### Schritt 3 — `wait_for_agent_id(exclude=)`
 
-`lean_herdr/dispatch.py`, `wait_for_agent_id` (`dispatch.py:216-246`):
+`lean_herdr/dispatch.py`, `wait_for_agent_id` (`dispatch.py:218-248`):
 
 1. Nach `now: Callable[[], float] = time.monotonic,` den Parameter `exclude: str | None = None,` einfügen.
 2. Im Docstring nach dem Absatz `Blocks in the shell call, …` eine Leerzeile und diesen Absatz einfügen:

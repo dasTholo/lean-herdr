@@ -169,11 +169,14 @@ Werkzeug zum Anlegen von Dateien schreiben, Inhalt wörtlich:
 
 `{{ dir }}/tps.py`:
 
-    """tps.py -- Mess-Task 10: the builder's newest OpenRouter session, own tok/s against its top's p50.
+    """tps.py -- Mess-Task 10: own tok/s of the builder's model out of opencode.db against its top's p50.
 
     Only `builder` sessions: the newest over OpenRouter could be the orchestrator's or an interactive
-    one. Reads opencode.db read-only, step by step as `observe._tps` will: output plus reasoning over
-    the span from the first text or reasoning start to the last end (else the last tool part).
+    one; its model is the one measured, over every builder session on it. Reads opencode.db read-only
+    in the shape of opencode 2.0 and rates each finished `assistant` step as `observe._tps` will
+    (spec 7.2): output plus reasoning over the span from the first reasoning start (else
+    `time.streamed`) to the last reasoning end or tool start (without a tool, the step's end).
+    `of` counts the steps, `steps` those with a rate -- a step without reasoning has none.
     """
 
     import json
@@ -185,41 +188,42 @@ Werkzeug zum Anlegen von Dateien schreiben, Inhalt wörtlich:
 
     oc = sqlite3.connect(f"{OPENCODE_DB.as_uri()}?mode=ro", uri=True)
     head = oc.execute(
-        "SELECT id, agent, model FROM session WHERE json_extract(model, '$.providerID') = 'openrouter'"
-        " AND agent = 'builder' ORDER BY time_updated DESC LIMIT 1"
+        "SELECT json_extract(model, '$.id') FROM session_v2 WHERE agent = 'builder'"
+        " AND json_extract(model, '$.providerID') = 'openrouter' ORDER BY time_updated DESC LIMIT 1"
     ).fetchone()
     if head is None:
         raise SystemExit("no opencode session of builder over OpenRouter")
-    sid, agent, model = head
-    slug = json.loads(model)["id"]
-    steps: dict = {}
-    rates = []
-    query = "SELECT message_id, time_created, data FROM part WHERE session_id = ? ORDER BY time_created, id"
-    for mid, created, raw in oc.execute(query, (sid,)):
+    slug = head[0]
+    query = (
+        "SELECT m.data FROM session_message AS m JOIN session_v2 AS s ON s.id = m.session_id"
+        " WHERE s.agent = 'builder' AND json_extract(s.model, '$.id') = ?"
+        " AND json_extract(s.model, '$.providerID') = 'openrouter' AND m.type = 'assistant'"
+        " AND json_extract(m.data, '$.time.completed') IS NOT NULL"
+        " AND json_extract(m.data, '$.tokens.input') IS NOT NULL"
+    )
+    total, rates = 0, []
+    for (raw,) in oc.execute(query, (slug,)):
+        total += 1
         data = json.loads(raw)
-        if data.get("type") != "step-finish":
-            steps.setdefault(mid, []).append((created, data))
-            continue
-        parts = steps.pop(mid, [])
-        tokens = data.get("tokens") or {}
+        tokens, when = data["tokens"], data["time"]
         output = (tokens.get("output") or 0) + (tokens.get("reasoning") or 0)
-        spans = [d.get("time") or {} for _, d in parts if d.get("type") in ("text", "reasoning")]
-        starts = [t["start"] for t in spans if "start" in t]
-        ends = [t["end"] for t in spans if "end" in t]
-        tools = [c for c, d in parts if d.get("type") == "tool"]
-        begin = min(starts) if starts else (min(c for c, _ in parts) if parts else None)
-        end = max(ends) if ends else (max(tools) if tools else None)
+        spans = [(c.get("type"), c.get("time") or {}) for c in data.get("content") or []]
+        starts = [t["created"] for kind, t in spans if kind == "reasoning" and "created" in t]
+        ends = [t["completed"] for kind, t in spans if kind == "reasoning" and "completed" in t]
+        tools = [t["created"] for kind, t in spans if kind == "tool" and "created" in t]
+        begin = min(starts) if starts else when.get("streamed")
+        end = max(ends + tools) if tools else when.get("completed")
         if begin is not None and end is not None and output >= 20 and end - begin >= 200:
             rates.append(output / ((end - begin) / 1000))
     oc.close()
     con = store.connect()
-    row = store.consumer_row(con, agent, slug)
+    row = store.consumer_row(con, "builder", slug)
     top = row["top_tag"] if row else None
     p50 = next((e["throughput_p50"] for e in store.endpoints(con, slug) if e["tag"] == top), None)
     con.close()
     own = statistics.median(rates) if rates else None
     ratio = own / p50 if own and p50 else None
-    print(sid, agent, slug, top, "p50", p50, "own", own, "steps", len(rates), "ratio", ratio)
+    print("builder", slug, top, "p50", p50, "own", own, "steps", len(rates), "of", total, "ratio", ratio)
 
 `{{ dir }}/pricelog.py`:
 
@@ -375,8 +379,8 @@ Run: `/usr/bin/python3 -m py_compile {{ dir }}/usage.py {{ dir }}/endpoints.py {
 
 # lean-herdr Anbieterwahl — Plan D: Verlauf, Ist-Abgleich und Rückkopplung
 
-Spec: `docs/specs/2026-09-15-lean-herdr-anbieterwahl-design.md` v1.3 (§1.2 D19–D23, D27, D30; §2.6; §3
-Session-Dateien; §6.3 Schritt 6; §6.5; §7; §8; §9; §10 Mess-Tasks 1, 8, 10, 11; §11; §13; §14).
+Spec: `docs/specs/2026-09-15-lean-herdr-anbieterwahl-design.md` v1.4 (Änderung v1.4; §1.2 D19–D23, D27, D30;
+§2.6; §3 Session-Dateien; §6.3 Schritt 6; §6.5; §7; §8; §9; §10 Mess-Tasks 1, 8, 10, 11; §11; §13; §14).
 Index: `docs/lean-md/plans/2026-09-18-lean-herdr-anbieterwahl.lmd.md` — „Übergabe AB → C“ (`opencode.session_path`,
 `capture_session`) und „Übergabe C → D“ samt „Ergänzungen aus Plan C“ sind verbindlich: Namen, Signaturen,
 Test-Helfer und die Markierungen `# part D: …`, die dieser Plan durch Aufrufe ersetzt.
@@ -384,10 +388,14 @@ Render je Task: `lean-md render docs/lean-md/plans/2026-09-18-lean-herdr-anbiete
 
 **Hinweis an den Controller:** Task 1 und Task 10 brauchen eine laufende Herdr-Sitzung, einen OpenRouter-Key,
 opencode ≥ 2.0.6 und den Betreiber; `$OPENROUTER_MANAGEMENT_KEY` ist für je einen Schritt nötig und sonst
-optional. Beide Tasks führt der Controller selbst aus, nicht ein Implementer-Subagent; ihre Hilfsskripte stehen im
-Makro `d_kit`. Kein Schritt ruft `opencode debug config` oder `opencode api` (beide starten den geteilten
-Hintergrund-Service). Plan D ändert kein Template: `lean-herdr workspace init --update` läuft in keiner Task (aus
-einem verknüpften Worktree heraus schriebe es in den Haupt-Checkout).
+optional. Eigene tok/s (Task 1, Schritt 6; Task 10, Schritt 5) gibt es nur für Schritte mit einem
+`reasoning`-Teil oder `time.streamed` (Spec §2.6, §7.2): der `builder` beider Tasks braucht ein Modell, das
+`reasoning` schreibt (gemessen 2026-09-19 mit opencode 2.0.8: glm-5.3, deepseek-v4.1-flash, gemini-3.7-flash,
+gpt-5.6-sol bei vielen Schritten; `time.streamed` ist selten). Beide Tasks führt der Controller selbst aus,
+nicht ein Implementer-Subagent; ihre Hilfsskripte stehen im Makro `d_kit`. Kein Schritt ruft
+`opencode debug config` oder `opencode api` (beide starten den geteilten Hintergrund-Service). Plan D ändert kein
+Template: `lean-herdr workspace init --update` läuft in keiner Task (aus einem verknüpften Worktree heraus
+schriebe es in den Haupt-Checkout).
 
 ## Goal
 
@@ -395,12 +403,13 @@ lean-herdr hält fest, was die Rangliste vorhergesagt hat und was eintrat, und k
 die Spitze waren. `price_log` schreibt den Preisverlauf als Änderungsprotokoll; `dispatch --await` bindet an
 jedem Ende des Wartens die Session des Auftrags an seinen Agent — die aus `<agent>.session`, die der Start aus der
 API und nach einem getippten `/clear` `capture_session` aus `/api/session/active` geschrieben hat (Plan AB);
-`observe.collect` übernimmt deren Requests aus `opencode.db` (Tokens, tok/s-Näherung, geladene Spitze,
-vorhergesagte Kosten), taggt die Requests aus `llm.py`, holt mit Management-Key einmal je UTC-Tag `/activity` und
-räumt alte Zeilen, Passwort- und Session-Dateien auf. `observe.measures` rechnet daraus eigene tok/s, den
-gekappten Kostenfaktor über saubere Tage und `llm`-Zeilen, den Ausweich-Anteil und den Rabattbeginn; `rank` nutzt
-sie ab `min_samples` (die Verdrahtung steht seit Plan C). `providers list|check` zeigen Kennzahlen, `activity`
-und die Warnungen `cost_drift`, `tps_drift`, `fallback_share`, `discount_ended`.
+`observe.collect` übernimmt deren Requests aus `opencode.db` — die fertigen `assistant`-Schritte in
+`session_message` (opencode 2.0) — mit Tokens, tok/s-Näherung, geladener Spitze und vorhergesagten Kosten,
+taggt die Requests aus `llm.py`, holt mit Management-Key einmal je UTC-Tag `/activity` und räumt alte Zeilen,
+Passwort- und Session-Dateien auf. `observe.measures` rechnet daraus eigene tok/s, den gekappten Kostenfaktor
+über saubere Tage und `llm`-Zeilen, den Ausweich-Anteil und den Rabattbeginn; `rank` nutzt sie ab
+`min_samples` (die Verdrahtung steht seit Plan C). `providers list|check` zeigen Kennzahlen, `activity` und die
+Warnungen `cost_drift`, `tps_drift`, `fallback_share`, `discount_ended`.
 
 - **Task 1** — Messungen 1, 8, 10, 11 und die Ergebnisse von Mess-Task 9 und 15 aus Plan AB (Controller).
 - **Task 2** — `store`: `price_log`, Bindungen, Beobachtungen, `/activity`-Tage, Aufräumen, `record_llm_request`.
@@ -421,7 +430,8 @@ lean_herdr/providers/store.py     ~ replace_endpoints schreibt price_log fort; +
                                     set_ingested, add_observation, observations, pending_observations,
                                     complete_observation, replace_activity, last_activity_fetch, activity,
                                     cleanup, record_llm_request                                           (Task 2)
-lean_herdr/providers/observe.py   + _open_opencode, _data, _as_request, _tps, _ingest, _complete, collect (Task 3);
+lean_herdr/providers/observe.py   + _STEPS_SQL, _open_opencode, _data, _as_request, _moment, _times, _tps,
+                                    _ingest, _complete, collect (Task 3);
                                     MANAGEMENT_KEY_ENV, _day, _activity_rows, _activity, _forget_files (Task 4);
                                     measures/llm_requests echt, _clean_days, _fallback_share, discount_since,
                                     discount_ended (Task 5); warnings (Task 6)
@@ -434,7 +444,7 @@ lean_herdr/dispatch.py            ~ await_task: hooks.bind(name) im finally, nur
 lean_herdr/llm.py                 + _record; complete zeichnet die Antwort auf                            (Task 8)
 README.md, INSTALL.md                                                                                    (Task 9)
 tests: neu tests/providers/test_collect.py, tests/providers/test_measures.py,
-  tests/providers/fixtures/activity-2026-09-15.json; geändert tests/conftest.py, tests/providers/opencode_db.py,
+  tests/providers/fixtures/activity-2026-09-15.json; geändert tests/conftest.py,
   tests/providers/test_store.py, test_refresh.py, test_cli.py, test_hooks.py, test_observe.py (bedingt),
   test_rank.py, tests/test_dispatch_await.py, tests/test_llm.py
 ```
@@ -455,7 +465,8 @@ Wiederverwendet: `pricing.Request`/`prices_at`/`request_cost`, `observe._request
 `store._guard`/`_rows`/`transaction`/`LLM_BUSY_MS`/`SCHEMA_VERSION`, `opencode.files_dir`/`ensure_files_dir`/
 `session_path`, `openrouter.BASE_URL`/`request`. Test-Helfer aus Plan C: `tests/providers/conftest.py`
 (`data_dir`, `no_auth`, `no_opencode_db`), `tests/providers/helpers.py` (`endpoint_row`, `consumer_row`, `KEY_ENV`,
-`fixture`, `Endpoints`), `tests/providers/opencode_db.py` (`Step`, `Session`, `make_opencode_db`),
+`fixture`, `Endpoints`), `tests/providers/opencode_db.py` (`Step`, `Session`, `make_opencode_db`; Form von
+opencode 2.0, unverändert aus Plan C),
 `tests/providers/test_hooks.py` (`pane`, `given`, `reused`, `refreshes`); aus Plan AB `tests/doubles.py`
 (`FakeProc`, `which_stub`, `StubServer`, `serve` als Kontextmanager, `process_info`, `tui_argv`),
 `tests/conftest.py` (Fixture `opencode_server`), `tests/test_dispatch_await.py` (`served`, `open_order`, `WORKING`).
@@ -471,7 +482,19 @@ Wiederverwendet: `pricing.Request`/`prices_at`/`request_cost`, `observe._request
   `load_log`-Zeile desselben Modells). Die Session eines Auftrags wird am Ende von `await_task` an den Agent
   gebunden, allein aus `<agent>.session` (D20, D30) — nie über `agent list`, Herdrs `agent_session` oder
   `find_session`; `hooks.reuse` bindet nicht. Eine Session, die weder der Start noch `capture_session` kannte,
-  bleibt ungebunden (§7.2, §8). `opencode.db` wird nur gelesen (`mode=ro`), nie geschrieben (D13).
+  bleibt ungebunden (§7.2, §8). `opencode.db` wird nur gelesen (`mode=ro` ohne `immutable`, damit die jüngsten
+  Schritte im WAL mitzählen, wie `export.opencode_messages`), nie geschrieben (D13).
+- `opencode.db` hat die Form von opencode 2.0 (Spec §2.6, §7.2 Schritt 1, v1.4; `session`, `message` und `part`
+  von 1.x schreibt 2.0 nicht mehr). Sessions stehen in `session_v2` (`model` = JSON mit `id` und `providerID`,
+  `variant` spielt keine Rolle). Ein Request ist eine Zeile in `session_message` mit `type = 'assistant'`,
+  gesetztem `data.time.completed` und vorhandenem `data.tokens.input` — jede Abfrage von D trägt alle drei
+  Bedingungen; ein laufender Schritt zählt nicht, er ist der jüngste seiner Session und kommt beim nächsten
+  `collect` dazu. `ref` = `session_message.id`; `at` = `time_created / 1000`, der Beginn des Schritts (unter
+  1.x sein Ende); `ingested_until` = `time_created` (ms) des zuletzt übernommenen Requests. `tps` =
+  `output` / (Ende − Beginn): Beginn = frühestes `time.created` der `reasoning`-Teile, sonst `time.streamed`;
+  Ende = spätestes `time.completed` der `reasoning`-Teile und `time.created` der `tool`-Teile, ohne `tool`-Teile
+  `time.completed` des Schritts (das die Tool-Ausführung einschließt); ohne Beginn, unter 20 Tokens oder 0,2 s
+  leer. Zeilen mit leerem `tps` zählen nicht für `tps_own`.
 - Ist-Kosten kommen exakt aus der OpenRouter-Antwort in `llm.py` und tageweise aus `/activity`, dort nur an
   sauberen Tagen und nur mit `$OPENROUTER_MANAGEMENT_KEY` aus der Umgebung — nie aus Config, `auth.json` oder
   `argv` (D21, §6.1).
@@ -499,7 +522,8 @@ Wiederverwendet: `pricing.Request`/`prices_at`/`request_cost`, `observe._request
   echten `$OPENROUTER_MANAGEMENT_KEY` (autouse-Fixture ab Task 4). Messwerte und Preise in Fixtures tragen ihr
   Datum. Bezeichner sind englisch: `tests/test_language.py` lehnt deutsche Wörter wie `soll` oder `ist` auch in
   Code ab (Soll-Zeile: `target`, geladene Zeile: `loaded`).
-- Nicht-Ziele (§12): keine Latenzmessung aus `opencode.db`, kein `GET /generation`, keine Kostenprognose je
+- Nicht-Ziele (§12): keine Latenzmessung aus `opencode.db` (auch nicht aus dem Abstand zwischen `time.created`
+  eines Schritts und seinem ersten Inhaltsteil), kein `GET /generation`, keine Kostenprognose je
   Auftrag, kein Proxy, keine Bindung von Orchestrator- oder interaktiven Sessions, keine Session-Suche über
   `GET /api/session`, kein `input_cache_write_1h`, kein Umzug bestehender Module.
 
@@ -574,12 +598,19 @@ Regeln:
 
 Run: `uv run python /tmp/lh-d-probe/tps.py`
 
-Expected: eine Zeile mit `steps` ≥ 3, `p50` und `own` gesetzt, `ratio` zwischen 0.5 und 2.0.
+Expected: eine Zeile `builder <slug> <top> p50 … own … steps <n> of <m> ratio …` mit `steps` ≥ 3, `p50` und `own`
+gesetzt, `ratio` zwischen 0.5 und 2.0 (`of` zählt die fertigen Schritte, `steps` die mit einer Näherung).
 
 Regeln:
 - `ratio` < 0.5 oder > 2.0: die Näherung weicht systematisch ab — **Regel M10 = nur Drift**: `tps_own` zählt nur
   für `tps_drift`, nicht in §6.3/§6.4; Task 5 führt ihren bedingten Schritt aus.
-- Kein Ergebnis (`no opencode session …`, `steps` < 3, `p50` oder `top` leer): einen Auftrag nachholen, der
+- `of` ≥ 3, aber `steps` < 3: die Schritte des Modells tragen weder einen `reasoning`-Teil noch `time.streamed`
+  (Spec §2.6) — ohne Beginn keine Näherung, auch nach einem weiteren Auftrag nicht. Mit BLOCKED enden und den
+  Betreiber bitten, `[roles.builder].model` im Wegwerf-Repository aus Plan C, Task 14, auf ein Modell zu stellen,
+  das `reasoning` schreibt (Hinweis an den Controller oben). Danach die Unterschritte 1.–4. unter „Kein
+  Ergebnis“ ausführen (ein Auftrag mit dem neuen Modell) — erst dann ist die jüngste `builder`-Session eine
+  des neuen Modells; die Ausgabe von `tps.py` in 3. muss den neuen Slug nennen.
+- Kein Ergebnis (`no opencode session …`, `of` < 3, `p50` oder `top` leer): einen Auftrag nachholen, der
   mindestens drei Schritte über 20 Ausgabetokens und 0,2 s braucht (Datei schreiben, committen, melden) — im
   Wegwerf-Repository aus Plan C, Task 14 („Darin“: `cd ~/Scripts/lh-providers-probe && …`):
   1. Darin: `lean-herdr dispatch builder --worktree probe-c` — Expected: `"ok": true`, `agent` `builder-probe-c`.
@@ -587,7 +618,8 @@ Regeln:
      prime numbers, commit it, then report done."` → Task-ID O, danach
      `lean-herdr dispatch builder --worktree probe-c --await --task-id O --timeout-ms 180000` — Expected:
      `state: "completed"`.
-  3. Diesen Schritt (`tps.py`) wiederholen. Bleibt es leer: nach 4. mit BLOCKED enden.
+  3. Diesen Schritt (`tps.py`) wiederholen. Bleibt es leer oder gilt dann die Regel für `of` ≥ 3 und `steps` < 3:
+     nach 4. mit BLOCKED enden.
   4. Aufräumen, was 1. angelegt hat: `<id>` ist `open_workspace_id` des Eintrags mit `branch` `probe-c` in
      `herdr worktree list --cwd ~/Scripts/lh-providers-probe`; `herdr workspace close <id>`, danach darin
      `wt remove probe-c --yes`. Run: `/usr/bin/python3 /tmp/lh-d-probe/serves.py` — Expected: kein `serve` mehr aus
@@ -721,8 +753,8 @@ Schema seit Plan C. Spec §7.1, §7.2 (Tabelle der Anlässe, Schritt 5), §8, §
     def test_an_observation_is_kept_once_per_source_and_ref(data_dir):
         con = store.connect()
         with store.transaction(con):
-            observed(con, ref="prt_1", output=7)
-            observed(con, ref="prt_1", output=99)
+            observed(con, ref="msg_1", output=7)
+            observed(con, ref="msg_1", output=99)
         assert [r["output"] for r in store.observations(con, "a/m", since=0.0)] == [7]
         assert store.observations(con, "a/m", since=11.0) == []
         con.close()
@@ -732,13 +764,13 @@ Schema seit Plan C. Spec §7.1, §7.2 (Tabelle der Anlässe, Schritt 5), §8, §
         con = store.connect()
         with store.transaction(con):
             observed(con, source="llm", ref="gen-1", loader="llm:a/m")
-            observed(con, ref="prt_1")
-            observed(con, ref="prt_2", tag="x/fp8")
-            observed(con, ref="prt_3", tag="x/fp8", predicted_cost=0.1)
-        assert [r["ref"] for r in store.pending_observations(con)] == ["gen-1", "prt_2"]
+            observed(con, ref="msg_1")
+            observed(con, ref="msg_2", tag="x/fp8")
+            observed(con, ref="msg_3", tag="x/fp8", predicted_cost=0.1)
+        assert [r["ref"] for r in store.pending_observations(con)] == ["gen-1", "msg_2"]
         with store.transaction(con):
             store.complete_observation(con, "llm", "gen-1", tag="x/fp8", predicted_cost=0.2)
-        assert [r["ref"] for r in store.pending_observations(con)] == ["prt_2"]
+        assert [r["ref"] for r in store.pending_observations(con)] == ["msg_2"]
         [done] = [r for r in store.observations(con, "a/m", since=0.0) if r["ref"] == "gen-1"]
         assert (done["tag"], done["predicted_cost"]) == ("x/fp8", 0.2)
         con.close()
@@ -869,8 +901,8 @@ Schema seit Plan C. Spec §7.1, §7.2 (Tabelle der Anlässe, Schritt 5), §8, §
                 con, "a/m", [endpoint_row("x/fp8", discount=0.28)], fetched_at=old - 10
             )
             store.replace_endpoints(con, "a/m", [endpoint_row("x/fp8", discount=0.0)], fetched_at=old)
-            observed(con, ref="prt_old", at=old, loader="b-idle")
-            observed(con, ref="prt_new", at=new, loader="b-busy")
+            observed(con, ref="msg_old", at=old, loader="b-idle")
+            observed(con, ref="msg_new", at=new, loader="b-busy")
             store.replace_activity(
                 con,
                 [
@@ -905,7 +937,7 @@ Schema seit Plan C. Spec §7.1, §7.2 (Tabelle der Anlässe, Schritt 5), §8, §
         assert [r["first_seen"] for r in store.price_log(con, "a/m", "x/fp8")] == [old], (
             "the newest stays"
         )
-        assert [r["ref"] for r in store.observations(con, "a/m", since=0.0)] == ["prt_new"]
+        assert [r["ref"] for r in store.observations(con, "a/m", since=0.0)] == ["msg_new"]
         assert [r["date"] for r in store.activity(con, "a/m")] == ["2026-09-10"]
         assert [r["session_id"] for r in store.bound_sessions(con)] == ["ses_new"]
         loaders = {row[0] for row in con.execute("SELECT loader FROM load_log")}
@@ -1044,7 +1076,7 @@ Run: `uv run pytest -q tests/providers/test_store.py` — Expected: FAIL (`Attri
 
 
        def set_ingested(con: sqlite3.Connection, session_id: str, until_ms: int) -> None:
-           """The session's watermark: `part.time_created` (ms) of the last request taken over."""
+           """The watermark: `session_message.time_created` (ms) of the last request taken over."""
            with _guard():
                con.execute(
                    "UPDATE session_bind SET ingested_until = ? WHERE session_id = ?",
@@ -1227,38 +1259,31 @@ Run: `uv run pytest -q tests/providers/test_store.py tests/providers/test_import
 @phase "task-3"
 ## Task 3: `observe.collect` — gebundene Sessions, Tags, Vorhersagen
 
-**Files:** Modify `lean_herdr/providers/observe.py`, `tests/providers/opencode_db.py`. Create
-`tests/providers/test_collect.py`.
+**Files:** Modify `lean_herdr/providers/observe.py`. Create `tests/providers/test_collect.py`.
 
 **Consumes:** Task 2 (`bound_sessions`, `set_ingested`, `load_at`, `add_observation`, `pending_observations`,
 `complete_observation`, `price_at`); aus Plan C `lean_herdr/providers/observe.py` (`@symbol _request`,
 `@symbol _count`, `@symbol opencode_requests`, `_REQUESTS_SQL`), `pricing.prices_at`/`request_cost`,
-`tests/providers/opencode_db.py` (`@symbol make_opencode_db`, `@symbol Step`). Spec §7.2 Schritte 1–3, §8
-(`no_sessions`), §9 (`observe`).
+`tests/providers/opencode_db.py` (`@symbol make_opencode_db`, `@symbol Step`, `Session`: die Form von opencode
+2.0, je Session ein `user`-Eintrag mit `seq` 0, dann je `Step` ein `assistant`-Eintrag mit der ID
+`<session>-msg-<seq>`; `Step` trägt `reasoning_ms`, `tool_at_ms`, `streamed_ms`, `completed_ms` und `finished` —
+unverändert aus Plan C). Spec §2.6, §7.2 Schritte 1–3, §8 (`no_sessions`), §9 (`observe`). opencode 2.0: ein
+Request ist ein `assistant`-Eintrag in `session_message` mit `data.time.completed` und `data.tokens.input`,
+`ref` = seine `id`, `at` = `time_created / 1000` (Beginn des Schritts); die Session steht in `session_v2`.
 
 **Interfaces — Produces:**
 - `collect(con, cfg, *, with_activity: bool, request=openrouter.request, env: Mapping[str, str] | None = None,
   now: Callable[[], float] = time.time, db_path: Path | None = None) -> str | None` — in dieser Task die
   Schritte 1–3; Task 4 ergänzt `/activity` und das Aufräumen. Wirft nur `StoreError`.
 - `MIN_TPS_TOKENS = 20`, `MIN_TPS_SECONDS = 0.2`, `DAY_S = 86_400.0`
+- `_STEPS_SQL` — die fertigen Schritte einer Session nach ihrem Wasserstand (`type = 'assistant'`,
+  `data.time.completed` und `data.tokens.input` gesetzt, `time_created > ?`)
 - `_open_opencode(db_path) -> sqlite3.Connection | None` (auch von `opencode_requests` benutzt),
-  `_data(raw) -> dict`, `_as_request(row) -> Request`, `_tps(parts, output) -> float | None`
-- `tests/providers/opencode_db.py`: `Step.start_ms: int | None = None` — ein `step-start`-Teil davor
+  `_data(raw) -> dict`, `_as_request(row) -> Request`, `_moment(value) -> int | None`,
+  `_times(content, kind, key) -> list[int]`, `_tps(data, output) -> float | None` (`data` = `data` eines
+  `assistant`-Eintrags)
 
-### Schritt 1 — der Baukasten kennt `step-start`
-
-`tests/providers/opencode_db.py`:
-
-1. In `class Step` nach dem Feld `tool_at_ms: int | None = None` anfügen:
-
-           start_ms: int | None = None
-
-2. In `make_opencode_db` direkt vor `if step.reasoning_ms is not None:` einfügen (gleiche Einrückung):
-
-           if step.start_ms is not None:
-               parts.append((step.start_ms, {"type": "step-start"}))
-
-### Schritt 2 — Tests zuerst
+### Schritt 1 — Tests zuerst
 
 `tests/providers/test_collect.py` anlegen:
 
@@ -1356,7 +1381,17 @@ Run: `uv run pytest -q tests/providers/test_store.py tests/providers/test_import
                     "builder",
                     SLUG,
                     updated_ms=NOON_MS,
-                    steps=[Step(at_ms=NOON_MS, input=100, output=50, reasoning=10, cache_read=900)],
+                    steps=[
+                        Step(
+                            at_ms=NOON_MS,
+                            input=100,
+                            output=50,
+                            reasoning=10,
+                            cache_read=900,
+                            tool_at_ms=NOON_MS + 5_000,
+                            completed_ms=NOON_MS + 65_000,
+                        )
+                    ],
                 ),
                 Session("ses_loose", "builder", SLUG, updated_ms=NOON_MS, steps=[Step(NOON_MS, 1, 1)]),
                 Session(
@@ -1370,17 +1405,19 @@ Run: `uv run pytest -q tests/providers/test_store.py tests/providers/test_import
             ],
         )
         loaded(con, AGENT, "gmicloud/fp8", at=NOON - 60)
+        loaded(con, AGENT, "novita/fp8", at=NOON + 30)
         bound(con, "ses_bound")
         bound(con, "ses_direct")
         collect(con, db)
         [row] = rows(con)
-        assert (row["source"], row["loader"], row["model"], row["tag"]) == (
+        assert (row["source"], row["ref"], row["loader"], row["model"]) == (
             "opencode",
+            "ses_bound-msg-1",
             AGENT,
             SLUG,
-            "gmicloud/fp8",
         )
-        assert row["at"] == NOON, "part.time_created is milliseconds, request_obs.at seconds"
+        assert row["at"] == NOON, "the step's begin: milliseconds in session_message, seconds here"
+        assert row["tag"] == "gmicloud/fp8", "the top loaded when the step began, not when it ended"
         assert (row["input"], row["cache_read"], row["cache_write"], row["output"]) == (100, 900, 0, 60)
 
 
@@ -1393,48 +1430,126 @@ Run: `uv run pytest -q tests/providers/test_store.py tests/providers/test_import
         collect(con, db)
         assert rows(con) == [], "the watermark, not the primary key, keeps the step out"
         late = {
-            "type": "step-finish",
+            "time": {"created": NOON_MS + 1_000, "completed": NOON_MS + 2_000},
             "tokens": {"input": 7, "output": 3, "reasoning": 0, "cache": {"read": 0, "write": 0}},
         }
         raw = sqlite3.connect(db)
         raw.execute(
-            "INSERT INTO part VALUES ('prt_late', 'ses_1-msg-9', 'ses_1', ?, ?, ?)",
-            (NOON_MS + 1_000, NOON_MS + 1_000, json.dumps(late)),
+            "INSERT INTO session_message VALUES ('ses_1-late', 'ses_1', 'assistant', 9, ?, ?, ?)",
+            (NOON_MS + 1_000, NOON_MS + 2_000, json.dumps(late)),
         )
         raw.commit()
         raw.close()
         collect(con, db)
-        assert [row["ref"] for row in rows(con)] == ["prt_late"]
+        assert [row["ref"] for row in rows(con)] == ["ses_1-late"]
         assert store.bound_sessions(con)[0]["ingested_until"] == NOON_MS + 1_000
+
+
+    def test_a_step_still_running_is_taken_over_by_a_later_collection(con, tmp_path):
+        """A running step is its session's newest (spec 7.2): the watermark stays before it."""
+        done = Step(at_ms=NOON_MS, input=5, output=5)
+        db = one_session(
+            tmp_path, done, Step(NOON_MS + 1_000, 7, 30, tool_at_ms=NOON_MS + 2_000, finished=False)
+        )
+        bound(con, "ses_1")
+        collect(con, db)
+        assert [row["ref"] for row in rows(con)] == ["ses_1-msg-1"]
+        assert store.bound_sessions(con)[0]["ingested_until"] == NOON_MS
+        # opencode finishes the step: the same entry, now with its end and its tokens.
+        db.unlink()
+        one_session(tmp_path, done, Step(NOON_MS + 1_000, 7, 30, tool_at_ms=NOON_MS + 2_000))
+        collect(con, db)
+        assert [row["ref"] for row in rows(con)] == ["ses_1-msg-1", "ses_1-msg-2"]
+        assert store.bound_sessions(con)[0]["ingested_until"] == NOON_MS + 1_000
+
+
+    #: When the odd entries below begin: after the session's one finished step.
+    ODD_MS = NOON_MS + 1_000
+
+
+    @pytest.mark.parametrize(
+        ("kind", "data"),
+        [
+            ("assistant", {"time": {"created": ODD_MS, "completed": ODD_MS + 500}, "finish": "error"}),
+            ("assistant", {"time": {"created": ODD_MS, "completed": ODD_MS + 500}, "tokens": {}}),
+            ("assistant", {"time": {"created": ODD_MS}, "tokens": {"input": 5, "output": 5}}),
+            (
+                "user",
+                {
+                    "time": {"created": ODD_MS, "completed": ODD_MS + 500},
+                    "tokens": {"input": 5, "output": 5},
+                },
+            ),
+        ],
+        ids=["failed-without-tokens", "empty-tokens", "no-end-yet", "a-user-entry"],
+    )
+    def test_only_a_finished_assistant_step_with_tokens_is_a_request(con, tmp_path, kind, data):
+        """Anything else is no request, and the watermark does not move past it (spec 7.2)."""
+        db = one_session(tmp_path, Step(at_ms=NOON_MS, input=5, output=5))
+        raw = sqlite3.connect(db)
+        raw.execute(
+            "INSERT INTO session_message VALUES ('ses_1-odd', 'ses_1', ?, 9, ?, ?, ?)",
+            (kind, ODD_MS, ODD_MS + 500, json.dumps(data)),
+        )
+        raw.commit()
+        raw.close()
+        bound(con, "ses_1")
+        collect(con, db)
+        assert [row["ref"] for row in rows(con)] == ["ses_1-msg-1"]
+        assert store.bound_sessions(con)[0]["ingested_until"] == NOON_MS
 
 
     @pytest.mark.parametrize(
         ("step", "expected"),
         [
-            (Step(NOON_MS + 3_000, 5, 200, text_ms=(NOON_MS + 1_000, NOON_MS + 2_000)), 200.0),
             (
                 Step(
-                    NOON_MS + 3_000,
+                    NOON_MS,
                     5,
                     150,
                     reasoning=50,
-                    reasoning_ms=(NOON_MS, NOON_MS + 1_000),
-                    text_ms=(NOON_MS + 1_000, NOON_MS + 2_000),
+                    reasoning_ms=(NOON_MS + 1_000, NOON_MS + 1_500),
+                    completed_ms=NOON_MS + 3_000,
                 ),
                 100.0,
             ),
-            (Step(NOON_MS + 3_000, 5, 100, start_ms=NOON_MS, tool_at_ms=NOON_MS + 2_000), 50.0),
-            (Step(NOON_MS + 3_000, 5, 19, text_ms=(NOON_MS, NOON_MS + 1_000)), None),
-            (Step(NOON_MS + 3_000, 5, 100, text_ms=(NOON_MS, NOON_MS + 199)), None),
-            (Step(NOON_MS + 3_000, 5, 100), None),
+            (Step(NOON_MS, 5, 200, streamed_ms=NOON_MS + 1_000, completed_ms=NOON_MS + 2_000), 200.0),
+            (
+                Step(
+                    NOON_MS,
+                    5,
+                    200,
+                    reasoning_ms=(NOON_MS + 1_000, NOON_MS + 1_500),
+                    streamed_ms=NOON_MS + 2_000,
+                    completed_ms=NOON_MS + 3_000,
+                ),
+                100.0,
+            ),
+            (
+                Step(
+                    NOON_MS,
+                    5,
+                    100,
+                    reasoning_ms=(NOON_MS + 1_000, NOON_MS + 1_500),
+                    tool_at_ms=NOON_MS + 2_000,
+                    completed_ms=NOON_MS + 602_000,
+                ),
+                100.0,
+            ),
+            (Step(NOON_MS, 5, 100, tool_at_ms=NOON_MS + 2_000), None),
+            (Step(NOON_MS, 5, 100, completed_ms=NOON_MS + 2_000), None),
+            (Step(NOON_MS, 5, 19, reasoning_ms=(NOON_MS, NOON_MS + 1_000)), None),
+            (Step(NOON_MS, 5, 100, reasoning_ms=(NOON_MS, NOON_MS + 199)), None),
         ],
         ids=[
-            "text",
-            "reasoning-and-text",
-            "first-part-to-last-tool",
+            "reasoning-to-the-steps-end",
+            "streamed-without-reasoning",
+            "reasoning-before-streamed",
+            "a-tools-run-is-left-out",
+            "tool-without-a-begin",
+            "text-without-a-begin",
             "under-20-tokens",
             "under-0.2-s",
-            "no-span",
         ],
     )
     def test_a_steps_tok_per_second(con, tmp_path, step, expected):
@@ -1443,6 +1558,24 @@ Run: `uv run pytest -q tests/providers/test_store.py tests/providers/test_import
         collect(con, db)
         [row] = rows(con)
         assert row["tps"] == (None if expected is None else pytest.approx(expected))
+
+
+    def test_the_span_runs_from_the_earliest_begin_to_the_latest_end():
+        """Several reasoning and tool items: the earliest reasoning start to the latest end (spec 7.2).
+
+        The end is the last reasoning end or tool start, whichever is later -- never the tools' run.
+        """
+        data = {
+            "time": {"created": 0, "completed": 900_000},
+            "content": [
+                {"type": "reasoning", "time": {"created": 2_000, "completed": 3_000}},
+                {"type": "tool", "time": {"created": 3_000, "completed": 400_000}},
+                {"type": "reasoning", "time": {"created": 1_000, "completed": 5_000}},
+                {"type": "text", "text": "..."},
+                {"type": "tool", "time": {"created": 4_000, "completed": 800_000}},
+            ],
+        }
+        assert observe._tps(data, 400) == pytest.approx(100.0)
 
 
     def test_a_load_row_of_another_model_tags_nothing(con, tmp_path):
@@ -1477,6 +1610,7 @@ Run: `uv run pytest -q tests/providers/test_store.py tests/providers/test_import
 
 
     def test_an_opencode_db_without_the_expected_tables_takes_nothing_over(con, tmp_path):
+        """1.x's `session` table, no `session_v2`: nothing is taken over (spec 8)."""
         db = tmp_path / "opencode.db"
         raw = sqlite3.connect(db)
         raw.execute("CREATE TABLE session (id TEXT)")
@@ -1488,7 +1622,7 @@ Run: `uv run pytest -q tests/providers/test_store.py tests/providers/test_import
 Run: `uv run pytest -q tests/providers/test_collect.py` — Expected: FAIL (`AttributeError: module
 'lean_herdr.providers.observe' has no attribute 'collect'`).
 
-### Schritt 3 — `lean_herdr/providers/observe.py`
+### Schritt 2 — `lean_herdr/providers/observe.py`
 
 1. Den Modul-Docstring ersetzen durch:
 
@@ -1497,7 +1631,8 @@ Run: `uv run pytest -q tests/providers/test_collect.py` — Expected: FAIL (`Att
        Part C reads opencode.db for a role's token mix (spec 6.3 step 4). Part D collects: a bound
        session's requests with their tok/s, the tag each request ran under and the cost predicted for
        it, and OpenRouter's `/activity` bill -- and draws the measures and warnings from them (spec 7).
-       opencode.db is read `mode=ro` and never written (spec 1.2 D13).
+       opencode.db is read `mode=ro`, without `immutable` so that the newest steps in its WAL count,
+       and never written (spec 1.2 D13).
        """
 
 2. Importe: `from collections.abc import Mapping` → `from collections.abc import Callable, Mapping`;
@@ -1506,11 +1641,18 @@ Run: `uv run pytest -q tests/providers/test_collect.py` — Expected: FAIL (`Att
    `from lean_herdr.providers import pricing, store` einfügen.
 3. Nach `_REQUESTS_SQL` einfügen:
 
-       #: A bound session's parts past its watermark, in the order opencode wrote them (spec 7.2).
-       _PARTS_SQL = (
-           "SELECT id, message_id, time_created, data FROM part "
-           "WHERE session_id = ? AND time_created > ? ORDER BY time_created, id"
-       )
+       #: A bound session's finished steps past its watermark, oldest first (spec 7.2 step 1): one
+       #: `assistant` entry each. A step still running has no `time.completed` yet and waits.
+       _STEPS_SQL = """
+       SELECT id, time_created, data
+       FROM session_message
+       WHERE session_id = ?
+         AND type = 'assistant'
+         AND time_created > ?
+         AND json_extract(data, '$.time.completed') IS NOT NULL
+         AND json_extract(data, '$.tokens.input') IS NOT NULL
+       ORDER BY time_created, seq
+       """
 
        #: Below this many output tokens or this many seconds a step's tok/s says nothing (spec 7.2).
        MIN_TPS_TOKENS = 20
@@ -1521,7 +1663,10 @@ Run: `uv run pytest -q tests/providers/test_collect.py` — Expected: FAIL (`Att
 4. Vor `def opencode_requests(` einfügen:
 
        def _open_opencode(db_path: Path | None) -> sqlite3.Connection | None:
-           """opencode.db read-only -- None when it is missing or will not open (spec 8, `no_sessions`)."""
+           """opencode.db read-only -- None when it is missing or will not open (spec 8, `no_sessions`).
+
+           `mode=ro` without `immutable`: opencode keeps its newest steps in the WAL.
+           """
            path = Path(db_path) if db_path is not None else export.OPENCODE_DB
            if not path.is_file():
                return None
@@ -1560,22 +1705,37 @@ Run: `uv run pytest -q tests/providers/test_collect.py` — Expected: FAIL (`Att
            )
 
 
-       def _tps(parts: list[tuple[int, dict[str, Any]]], output: int) -> float | None:
-           """A step's output tokens over its span (spec 7.2 step 1) -- no latency, only the pace.
+       def _moment(value: Any) -> int | None:
+           """A moment in opencode's milliseconds -- None for anything else."""
+           return value if isinstance(value, int) and not isinstance(value, bool) else None
 
-           Begin: the earliest `time.start` of its text and reasoning parts, else its first part's
-           `time_created`. End: the latest `time.end`, else its last tool part's `time_created`.
-           """
+
+       def _times(content: Any, kind: str, key: str) -> list[int]:
+           """`time.<key>` of each item of `kind` in a step's `content`."""
+           items = content if isinstance(content, list) else []
            spans = [
-               data["time"]
-               for _, data in parts
-               if data.get("type") in ("text", "reasoning") and isinstance(data.get("time"), dict)
+               item.get("time") for item in items if isinstance(item, dict) and item.get("type") == kind
            ]
-           starts = [span["start"] for span in spans if isinstance(span.get("start"), (int, float))]
-           ends = [span["end"] for span in spans if isinstance(span.get("end"), (int, float))]
-           tools = [created for created, data in parts if data.get("type") == "tool"]
-           begin = min(starts) if starts else (min(created for created, _ in parts) if parts else None)
-           end = max(ends) if ends else (max(tools) if tools else None)
+           found = [_moment(span.get(key)) for span in spans if isinstance(span, dict)]
+           return [moment for moment in found if moment is not None]
+
+
+       def _tps(data: Mapping[str, Any], output: int) -> float | None:
+           """Output tokens over the span a step produced them (spec 7.2 step 1) -- pace, no latency.
+
+           Begin: the earliest `time.created` of its reasoning items, else the step's `time.streamed`;
+           without either the step has no tok/s. End: the latest `time.completed` of its reasoning
+           items and `time.created` of its tool items -- without a tool item the step's
+           `time.completed`, which with one includes the tools' run (spec 2.6).
+           """
+           content, when = data.get("content"), data.get("time")
+           step = when if isinstance(when, dict) else {}
+           starts, tools = _times(content, "reasoning", "created"), _times(content, "tool", "created")
+           begin = min(starts) if starts else _moment(step.get("streamed"))
+           if tools:
+               end = max(_times(content, "reasoning", "completed") + tools)
+           else:
+               end = _moment(step.get("completed"))
            if begin is None or end is None:
                return None
            seconds = (end - begin) / 1000
@@ -1585,25 +1745,20 @@ Run: `uv run pytest -q tests/providers/test_collect.py` — Expected: FAIL (`Att
 
 
        def _ingest(con: sqlite3.Connection, oc: sqlite3.Connection, bound: Mapping[str, Any]) -> None:
-           """One bound session's new `step-finish` parts into `request_obs` (spec 7.2 step 1).
+           """One bound session's new finished steps into `request_obs` (spec 7.2 step 1).
 
-           A step is the parts of one message up to its `step-finish`. The tag is the top the agent's
-           pane had loaded for this model when the step finished (D20). The watermark moves past every
-           `step-finish` read, so no step is taken twice; a step still running is read again next time.
+           A step is one `assistant` entry of `session_message`, and one request, dated by its begin.
+           The tag is the top the agent's pane had loaded for this model then (D20). The watermark
+           moves to the newest step taken over, so none is taken twice; a step still running is its
+           session's newest and stays past the watermark until a later call finds it finished.
            """
            session, agent, until = bound["session_id"], bound["agent"], bound["ingested_until"]
-           head = oc.execute("SELECT model FROM session WHERE id = ?", (session,)).fetchone()
+           head = oc.execute("SELECT model FROM session_v2 WHERE id = ?", (session,)).fetchone()
            model = _data(head[0]) if head is not None else {}
            slug = model.get("id")
            if model.get("providerID") != "openrouter" or not isinstance(slug, str):
                return
-           steps: dict[str, list[tuple[int, dict[str, Any]]]] = {}
-           for part, message, created, raw in oc.execute(_PARTS_SQL, (session, until)).fetchall():
-               data = _data(raw)
-               if data.get("type") != "step-finish":
-                   steps.setdefault(message, []).append((created, data))
-                   continue
-               parts = steps.pop(message, [])
+           for message, created, raw in oc.execute(_STEPS_SQL, (session, until)).fetchall():
                until = max(until, created)
                request = _request(created, raw)
                if request is None:
@@ -1613,7 +1768,7 @@ Run: `uv run pytest -q tests/providers/test_collect.py` — Expected: FAIL (`Att
                    con,
                    {
                        "source": "opencode",
-                       "ref": part,
+                       "ref": message,
                        "loader": agent,
                        "model": slug,
                        "tag": None if load is None else load["top_tag"],
@@ -1622,7 +1777,7 @@ Run: `uv run pytest -q tests/providers/test_collect.py` — Expected: FAIL (`Att
                        "cache_read": request.cache_read,
                        "cache_write": request.cache_write,
                        "output": request.output,
-                       "tps": _tps(parts, request.output),
+                       "tps": _tps(_data(raw), request.output),
                    },
                )
            store.set_ingested(con, session, until)
@@ -1688,12 +1843,12 @@ Run: `uv run pytest -q tests/providers/test_collect.py` — Expected: FAIL (`Att
 Run: `uv run pytest -q tests/providers/test_collect.py tests/providers/test_observe.py tests/providers/test_imports.py`
 — Expected: PASS.
 
-### Schritt 4 — Messen, prüfen, committen
+### Schritt 3 — Messen, prüfen, committen
 
 @call loc("providers/observe")
-@call verify(lean_herdr/providers/observe.py tests/providers/opencode_db.py tests/providers/test_collect.py)
-@call py_gate(lean_herdr/providers/observe.py tests/providers/opencode_db.py tests/providers/test_collect.py)
-@call commit("lean_herdr/providers/observe.py tests/providers/opencode_db.py tests/providers/test_collect.py", "feat(providers): take bound sessions' requests out of opencode.db and predict each one's cost")
+@call verify(lean_herdr/providers/observe.py tests/providers/test_collect.py)
+@call py_gate(lean_herdr/providers/observe.py tests/providers/test_collect.py)
+@call commit("lean_herdr/providers/observe.py tests/providers/test_collect.py", "feat(providers): take bound sessions' requests out of opencode.db and predict each one's cost")
 @phase-end
 
 @phase "task-4"
@@ -2177,7 +2332,7 @@ Stubs, die hier ersetzt werden), `@symbol effective_throughput`, `@symbol cost_f
 
     def test_a_clean_day_sets_the_bill_against_the_prediction(con, db):
         for n in range(4):
-            obs(con, f"prt_{n}", at=DAY1_NOON + n)
+            obs(con, f"msg_{n}", at=DAY1_NOON + n)
         billed(con, (DAY1, "GMICloud", 4, 0.0052))
         m = measured(con, db)
         assert (m.cost_factor, m.n_cost) == (pytest.approx(1.3), 4)
@@ -2186,7 +2341,7 @@ Stubs, die hier ersetzt werden), `@symbol effective_throughput`, `@symbol cost_f
 
     def test_the_first_day_of_the_window_is_partial_and_never_clean(con, db):
         """`since` is 2026-08-16 12:00: that day's bill is whole, its requests before noon are gone."""
-        obs(con, "prt_edge", at=NOW - 30 * 86_400 + 6 * 3_600)
+        obs(con, "msg_edge", at=NOW - 30 * 86_400 + 6 * 3_600)
         billed(con, ("2026-08-16", "GMICloud", 4, 0.004))
         m = measured(con, db)
         assert (m.n_cost, m.cost_factor) == (0, None), "a partial day would read 4.0"
@@ -2194,7 +2349,7 @@ Stubs, die hier ersetzt werden), `@symbol effective_throughput`, `@symbol cost_f
 
     def test_a_tag_nothing_ran_under_never_opens_opencode_db(con, db, monkeypatch):
         """`rank` asks for every endpoint on every dispatch; most were never a top."""
-        obs(con, "prt_1", at=DAY1_NOON, tag="novita/fp8")
+        obs(con, "msg_1", at=DAY1_NOON, tag="novita/fp8")
         billed(con, (DAY1, "GMICloud", 1, 0.001))
 
         def refuse(_db_path):
@@ -2215,13 +2370,13 @@ Stubs, die hier ersetzt werden), `@symbol effective_throughput`, `@symbol cost_f
             sessions.append(("ses_x", DAY1_NOON + 5))
         db = tmp_path / "absent.db" if spoiler == "no-opencode-db" else opencode_db(tmp_path, *sessions)
         bind(con)
-        obs(con, "prt_1", at=DAY1_NOON)
+        obs(con, "msg_1", at=DAY1_NOON)
         if spoiler == "untagged-row":
-            obs(con, "prt_2", at=DAY1_NOON + 1, tag=None, predicted=None)
+            obs(con, "msg_2", at=DAY1_NOON + 1, tag=None, predicted=None)
         elif spoiler == "two-tags":
-            obs(con, "prt_2", at=DAY1_NOON + 1, tag="novita/fp8")
+            obs(con, "msg_2", at=DAY1_NOON + 1, tag="novita/fp8")
         else:
-            obs(con, "prt_2", at=DAY1_NOON + 1)
+            obs(con, "msg_2", at=DAY1_NOON + 1)
         obs(con, "gen-1", at=DAY1_NOON + 2, source="llm", actual=0.0012)
         if spoiler != "no-bill":
             billed(con, (DAY1, "GMICloud", 3, 0.0045))
@@ -2253,16 +2408,16 @@ Stubs, die hier ersetzt werden), `@symbol effective_throughput`, `@symbol cost_f
 
     def test_own_tok_per_second_is_the_median_of_this_tops_steps(con, no_opencode_db):
         for n, tps in enumerate([10.0, 30.0, 20.0, None]):
-            obs(con, f"prt_{n}", at=DAY2_NOON + n, tps=tps)
-        obs(con, "prt_other", at=DAY2_NOON + 9, tag="novita/fp8", tps=99.0)
-        obs(con, "prt_old", at=NOW - 31 * 86_400, tps=500.0)
+            obs(con, f"msg_{n}", at=DAY2_NOON + n, tps=tps)
+        obs(con, "msg_other", at=DAY2_NOON + 9, tag="novita/fp8", tps=99.0)
+        obs(con, "msg_old", at=NOW - 31 * 86_400, tps=500.0)
         m = measured(con, no_opencode_db)
         assert (m.tps_own, m.n_tps) == (20.0, 3)
 
 
     def test_fallback_share_weighs_billed_requests_and_llm_rows(con, db):
         home(con)
-        obs(con, "prt_1", at=DAY1_NOON)
+        obs(con, "msg_1", at=DAY1_NOON)
         billed(con, (DAY1, "GMICloud", 8, 0.008), (DAY1, "DeepInfra", 2, 0.002))
         for n, served in enumerate(["GMICloud", "gmicloud", "DeepInfra", None]):
             obs(con, f"gen-{n}", at=DAY2_NOON + n, source="llm", actual=0.001, provider=served)
@@ -2292,7 +2447,7 @@ Stubs, die hier ersetzt werden), `@symbol effective_throughput`, `@symbol cost_f
 
     def test_an_llm_consumers_requests_are_its_recorded_rows(con):
         obs(con, "gen-1", at=DAY2_NOON, source="llm")
-        obs(con, "prt_1", at=DAY2_NOON)
+        obs(con, "msg_1", at=DAY2_NOON)
         obs(con, "gen-old", at=NOW - 31 * 86_400, source="llm")
         assert observe.llm_requests(con, LLM, SLUG, CFG, now=lambda: NOW) == [
             Request(at=DAY2_NOON, input=1000, cache_read=0, cache_write=0, output=10)
@@ -2380,15 +2535,18 @@ keyword argument 'now'`).
 
 3. Ans Ende der Datei anhängen:
 
-       #: The opencode sessions of a model over OpenRouter with a step since a moment (spec 7.4).
+       #: The opencode sessions of a model over OpenRouter with a request since a moment (spec 7.4):
+       #: a finished `assistant` step, as `_STEPS_SQL` reads it.
        _DAY_SESSIONS_SQL = """
-       SELECT p.session_id, p.time_created
-       FROM part AS p
-       JOIN session AS s ON s.id = p.session_id
+       SELECT m.session_id, m.time_created
+       FROM session_message AS m
+       JOIN session_v2 AS s ON s.id = m.session_id
        WHERE json_extract(s.model, '$.id') = ?
          AND json_extract(s.model, '$.providerID') = 'openrouter'
-         AND json_extract(p.data, '$.type') = 'step-finish'
-         AND p.time_created >= ?
+         AND m.type = 'assistant'
+         AND json_extract(m.data, '$.time.completed') IS NOT NULL
+         AND json_extract(m.data, '$.tokens.input') IS NOT NULL
+         AND m.time_created >= ?
        """
 
 
@@ -2677,7 +2835,7 @@ Run: `uv run pytest -q tests/providers` — Expected: PASS.
                store.open_load(con, AGENT, "builder", SLUG, TOP, at=DAY1_NOON)
                store.open_load(con, "reviewer-x", "reviewer", SLUG, "venice/fp8", at=DAY1_NOON)
            for n, tps in enumerate([50.0, 60.0]):
-               obs(con, f"prt_{n}", at=DAY2_NOON + n, tps=tps)
+               obs(con, f"msg_{n}", at=DAY2_NOON + n, tps=tps)
            for n in range(2):
                obs(
                    con,
@@ -3440,9 +3598,13 @@ M10). Spec §3, §7.2, §11.
       timeout passed, the worker blocked -- it binds the session named in `<agent>.session` to the agent:
       the first session the start created, or the one the pane's server reported running
       (`/api/session/active`) after a typed `/clear`. The requests are read out of opencode.db -- never
-      written -- with their tokens, a tok/s estimate from first to last output, the top the pane had
-      loaded, and the cost predicted at the price of that moment. Sessions no order bound -- interactive
-      opencode, the orchestrator, an order that ended before its session was seen -- are not collected;
+      written -- with their tokens, the top the pane had loaded when the request began, and the cost
+      predicted at the price of that moment. A request's tok/s estimate is its output over the span from
+      its first reasoning (or its first streamed token) to the later of its last reasoning's end and its
+      last tool call's start, or without a tool call to the request's end -- a tool's run never counts,
+      and a request with neither start has none. Sessions
+      no order bound -- interactive opencode, the orchestrator, an order that ended before its session was
+      seen -- are not collected;
     - every `llm generate` and pre-review request, with who served it and what it cost, as OpenRouter
       answered;
     - with `$OPENROUTER_MANAGEMENT_KEY` set, OpenRouter's `/activity` bill per day, model and provider,
@@ -3531,7 +3693,10 @@ Run: `uv run pytest -q` — Expected: PASS.
 `git rev-parse --show-toplevel`, beide im Worktree dieses Plans); eine laufende Herdr-Sitzung; opencode ≥ 2.0.6;
 `$OPENROUTER_API_KEY`; `$OPENROUTER_MANAGEMENT_KEY` (Schritt 7; ohne ihn nur 7.2, im Bericht nennen); für jede
 Rolle `kind` und `model` nach Vorgabe des Betreibers, der `builder` mit `kind = "opencode"` und einem Modell
-`openrouter/<slug>`.
+`openrouter/<slug>`, das `reasoning` schreibt: `tps` bekommt nur ein Schritt mit einem `reasoning`-Teil oder
+`time.streamed`, und `time.streamed` ist selten (Spec §2.6, §7.2, §14; gemessen 2026-09-19 mit opencode 2.0.8:
+glm-5.3, deepseek-v4.1-flash, gemini-3.7-flash und gpt-5.6-sol schreiben `reasoning` bei vielen Schritten). Ohne
+solches Modell bleibt `n_tps` in 5.8 bei 0.
 
 Fehlt eine Voraussetzung: mit BLOCKED enden und sie nennen. Die Abnahme wird nicht simuliert. Existiert R oder
 `/tmp/lh-d-accept` schon: BLOCKED — nichts löschen. Abgedeckt sind die Punkte „D“ der Abnahmetabelle des Index
@@ -3605,7 +3770,14 @@ Run: `mkdir -m 700 /tmp/lh-d-accept`
    Sammeln in 5.6 oder davor mindestens einen Schritt übernommen, also mindestens eine Zeile je Auftrag). Run:
    `uv run python /tmp/lh-d-accept/observed.py builder-probe-d`
 
-   Expected: jede Zeile trägt ein `tag` und `1` in der dritten Spalte; mindestens eine hat ein `tps`.
+   Expected: jede Zeile trägt ein `tag` und `1` in der dritten Spalte; mindestens eine hat ein `tps`. Hat keine
+   ein `tps`: Run `uv run python /tmp/lh-d-accept/tps.py` — `steps 0` bei `of` > 0 heißt, die Schritte des Modells
+   tragen weder einen `reasoning`-Teil noch `time.streamed` (Voraussetzung verfehlt): im Bericht nennen und mit
+   BLOCKED enden, der Betreiber wählt ein Modell, das `reasoning` schreibt. `steps` > 0, aber keine Zeile mit
+   `tps`: BLOCKED. `tps.py` zählt alle `builder`-Sessions des Modells, auch die aus Task 1 und aus der Abnahme
+   von Plan C; `steps` > 0 belegt also nicht, dass S1 oder S2 einen Schritt mit `reasoning`-Teil haben. Im
+   Bericht offen lassen, ob die Näherung aus Task 3 nicht greift oder die beiden Aufträge kein `reasoning`
+   geschrieben haben; der Controller klärt es vor dem Fortsetzen.
 8. In der Ausgabe von 5.6: beim Verbraucher `builder` hat der Endpoint, dessen `tag` gleich `target` ist,
    `n_tps` > 0 — `target` ist die Spitze, die der Pane geladen hat und die die Requests tragen; `top` ist der
    erste Platz der frischen Rangliste und kann davon abweichen. Tragen die Zeilen aus 5.7 mit `tps` einen anderen

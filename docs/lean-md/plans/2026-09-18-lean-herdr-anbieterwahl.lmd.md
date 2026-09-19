@@ -4,7 +4,7 @@ crp: compact
 
 # lean-herdr Anbieterwahl — Index der Pläne
 
-Spec: `docs/specs/2026-09-15-lean-herdr-anbieterwahl-design.md` v1.3 (§1–§15).
+Spec: `docs/specs/2026-09-15-lean-herdr-anbieterwahl-design.md` v1.4 (§1–§15).
 
 Die Anbieterwahl ist in drei Pläne geteilt, die nacheinander laufen. Jeder rendert eine Task je Aufruf:
 `lean-md render <plan> --phase task-N`.
@@ -26,16 +26,21 @@ ruff, ty und die ganze Suite grün (zuletzt 1833 Tests), und `dispatch.py` stand
 und 693 (D) Produktions-LOC. Der Code-Stand liegt auf den Branches `dryrun/ab-v13b`, `dryrun/abc-v13b`
 und `dryrun/abcd-v13b` (nur zum Nachsehen, nie mergen).
 
-Task 1 von Plan AB ist gemessen (2026-09-18, BASE `1ce5310`): opencode 2.0 schreibt Sessions in
-`session_v2` und `session_message` von `opencode.db`, nicht mehr in `session`, `message` und `part`
-(Spec §2.6). Spec und Plan AB (Task 3: `find_session`, `export.opencode_messages`) sind angepasst.
-Plan C und D lesen `opencode.db` noch in der Form von 1.x (`observe`, Fixture `make_opencode_db`,
-tok/s aus `text`/`reasoning`) und werden vor ihrem Lauf angepasst. Die Messungen von Task 1 in C und D
-stehen aus.
+Stand 2026-09-19 (Spec v1.4, opencode 2.0.8): Plan AB ist gelaufen und gemergt (`main` `741ae0a`,
+Abnahme bestanden; nach dem Final-Review liest `last_error` über `export.find_entry_error`). opencode
+2.0 schreibt Sessions in `session_v2` und `session_message` von `opencode.db`, nicht mehr in `session`,
+`message` und `part` (Spec §2.6). C und D lesen `opencode.db` jetzt in dieser Form: ein Request ist ein
+fertiger `assistant`-Eintrag, tok/s zählt ab dem ersten `reasoning`-Teil (Spec §7.2, Änderung v1.4).
+Beide sind danach erneut unabhängig reviewt, ihre Anker auf bestehenden Code gegen `741ae0a` geprüft,
+und ihre geänderten Code- und Testblöcke liefen auf Kopien grün; einen neuen Trockenlauf Task für Task
+gibt es nicht. Die Branches `dryrun/*-v13b` zeigen C und D deshalb noch in der Form von 1.x. Plan D
+erweitert die Fixture `tests/providers/opencode_db.py` nicht mehr, und `dispatch.py` steht nach D bei
+693 Produktions-LOC. Die Messungen von Task 1 in C und D stehen aus.
 
 ## Voraussetzungen
 
-- `main` trägt TP2 und die Abnahme-Härtung (`90945ab` oder später) und diese Spec in v1.3.
+- `main` trägt TP2 und die Abnahme-Härtung (`90945ab` oder später) und diese Spec in v1.4; für C und D
+  ist Plan AB gemergt (`741ae0a`).
 - opencode ≥ 2.0.6, herdr 0.9.1 oder später (Spec §2.6).
 - Jeder Plan beginnt auf einem `main`, auf dem sein Vorgänger gemergt ist. Die Anker eines Plans auf
   bestehenden Code lösen erst dann richtig auf.
@@ -180,7 +185,9 @@ def last_error(herdr: Herdr, kind: str, name: str, listing: list[dict[str, Any]]
                role: str, rang_at: float) -> str | None
     # claude: export.session_error mit der Session aus dem Listing (wie heute).
     # opencode: S = Inhalt von session_path(name) oder find_session(role, root, rang_at);
-    #   server_for -> find_error(messages() fuer S); bei None-Server oder messages() None:
+    #   server_for -> export.find_entry_error(messages() fuer S) -- nur Fehler auf oberster Ebene eines
+    #   Eintrags, ein gescheiterter Tool-Aufruf (content[].state.error) zaehlt nicht; bei None-Server oder
+    #   messages() None:
     #   export.session_error("opencode", S, root)
 ```
 
@@ -282,6 +289,7 @@ class Measures:                   # in C immer Measures() -- neutral
     fallback_share: float | None = None
     discount_since: float | None = None
 def opencode_requests(role: str, model: str, *, sessions: int, db_path: Path | None = None) -> list[Request] | None
+    # liest session_v2/session_message (2.0): je fertigem assistant-Eintrag ein Request (Spec §6.3 Schritt 4)
     # None = no_sessions (opencode.db fehlt, gesperrt, ohne erwartete Tabellen/Spalten)
 def llm_requests(con, consumer: str, model: str, cfg: ProvidersSettings) -> list[Request]   # C: []; D: request_obs
 def measures(con, model: str, tag: str, cfg: ProvidersSettings) -> Measures                # C: Measures(); D: §7.3
@@ -378,8 +386,10 @@ Ergänzungen aus Plan C, zusätzlich zum Vertrag oben:
   bleibt.
 - Test-Helfer aus C für D: `tests/providers/conftest.py` (`data_dir`, `no_auth`, `no_opencode_db`; baut
   auf dem suite-weiten `LEAN_CTX_DATA_DIR` aus AB auf), `tests/providers/helpers.py` (`endpoint_row`,
-  `consumer_row`, `KEY_ENV`, `fixture`, `Endpoints`), `tests/providers/opencode_db.py` (`Step` mit
-  `text_ms`, `reasoning_ms`, `tool_at_ms`; `Session`; `make_opencode_db`); Fixtures unter
+  `consumer_row`, `KEY_ENV`, `fixture`, `Endpoints`), `tests/providers/opencode_db.py` (`SCHEMA` mit
+  `session_v2` und `session_message`; `Step` mit `reasoning_ms`, `tool_at_ms`, `streamed_ms`,
+  `completed_ms`, `finished`; `Session`; `make_opencode_db`; Ids `<session>-msg-<seq>`, seq 0 ist der
+  `user`-Eintrag, der erste Schritt also `…-msg-1`; D erweitert die Fixture nicht); Fixtures unter
   `tests/providers/fixtures/` (`deepseek-v3.2-key-2026-09-15.json`, `deepseek-v3.2-nokey-2026-09-15.json`,
   `glm-4.6-2026-09-15.json`, `gemini-3.8-flash-2026-09-15.json`, `kimi-k2-workload-2026-09-15.json`,
   `qwen3-coder-2026-09-15.json`).
@@ -400,7 +410,7 @@ Ergänzungen aus Plan C, zusätzlich zum Vertrag oben:
 | Direkter Request mit dem `provider`-Objekt aus `consumer_provider` beim ersten Anbieter | C |
 | `llm generate` sendet das `provider`-Objekt seines Modells | C |
 | Plan-Lauf (TP2) mit opencode-Worker bis `done`; nach `apply` lädt der Worker bei der nächsten Task nach, `opencode/<role>.json` trägt den Block | C |
-| Nach zwei Dispatches an denselben Worker stehen seine Requests mit `tag` und `predicted_cost` in `request_obs`; `providers list` zeigt `n_tps > 0` | D |
+| Nach zwei Dispatches an denselben Worker stehen seine Requests mit `tag` und `predicted_cost` in `request_obs`; `providers list` zeigt `n_tps > 0` (das Worker-Modell schreibt `reasoning`, Spec §14) | D |
 | Nach `llm generate` eine `request_obs`-Zeile mit `provider_name` und `actual_cost`; `n_cost ≥ 1` für die `llm:`-Spitze | D |
 | Zwei Abrufe ohne Preisänderung ergeben eine `price_log`-Zeile mit fortgeschriebenem `last_seen` | D |
 | Mit `$OPENROUTER_MANAGEMENT_KEY` füllt `providers check` `activity_day`; ohne meldet es `no_management_key` | D |
