@@ -1,6 +1,6 @@
-# lean-herdr: Anbieterwahl und opencode-Server — Teilprojekt „Anbieterwahl“ — Design v1.6
+# lean-herdr: Anbieterwahl und opencode-Server — Teilprojekt „Anbieterwahl“ — Design v1.7
 
-**Stand:** 2026-09-15, v1.2 2026-09-18, v1.3 2026-09-18, v1.4 2026-09-19, v1.5 2026-09-19, v1.6 2026-09-19 · **Status:** beschlossen; Teile A und B implementiert (Plan AB, `main` `741ae0a`), C implementiert (Plan C, `main` `570209f`), D nicht implementiert
+**Stand:** 2026-09-15, v1.2 2026-09-18, v1.3 2026-09-18, v1.4 2026-09-19, v1.5 2026-09-19, v1.6 2026-09-19, v1.7 2026-09-19 · **Status:** beschlossen; Teile A und B implementiert (Plan AB, `main` `741ae0a`), C implementiert (Plan C, `main` `570209f`), D nicht implementiert
 **Anlass:** Welcher OpenRouter-Anbieter ein Modell bedient, entscheidet heute OpenRouter allein.
 Das Teilprojekt fragt die Endpoints je Modell ab, bildet eine Rangliste aus Preis nach Rabatt,
 Durchsatz, Latenz und Uptime und richtet sie mit Fallback für opencode-Agents und `llm.py` ein.
@@ -70,6 +70,12 @@ getrennt in `model_permaslug`. Die Chat-Antwort nennt in `provider` den Anbieter
 Für `fallback_share` zählt eine `/activity`-Zeile deshalb als die Spitze, wenn ihr `provider_name`
 gleich dem Tag ist oder normalisiert gleich `endpoint.provider_name` des Tags; `llm`-Zeilen
 vergleichen weiter nur normalisiert (§2.4, §7.3, §10).
+**Änderung v1.7** (Final-Review Plan D, 2026-09-19): `hooks.bind` wartet auf den Store
+`WRITER_BUSY_MS` statt `LLM_BUSY_MS`. `collect` hält die Schreibsperre, während es `opencode.db`
+liest; eine Bindung, die nach 200 ms aufgibt, ginge in einem parallelen Plan-Lauf still verloren.
+`await_task` liegt nicht im Commit-Pfad, und `bind` legt die Datenbank weiter nie an und wirft nie
+(§7.2). Ob `/activity` kurz nach Mitternacht den Vortag schon vollständig liefert, ist nicht
+gemessen (§15).
 **Bezug:** `2026-09-14-lean-herdr-plan-design.md` (§1.1, §13, §16: Teilprojekt Anbieterwahl; §5.5
 `PATH`; §7 Plan-Modus); `2026-09-15-lean-herdr-abnahme-haerten-design.md` (`agent_blocked`, Dialoge);
 `2026-09-04-lean-herdr-rollenmodelle-und-katalog-design.md` (`openrouter.py`, Katalog, Overlay);
@@ -836,7 +842,7 @@ CREATE TABLE activity_day (         -- nur mit $OPENROUTER_MANAGEMENT_KEY
 |---|---|---|
 | Endpoint-Abruf (§6.3 Schritt 1) | `rank` → `store` | je Tag: Preise, `discount` und `overrides_json` gleich der jüngsten `price_log`-Zeile → deren `last_seen` fortschreiben; sonst neue Zeile |
 | Start (`hooks.launch`, §6.5), `reloaded` (§6.5), Wechsel eines `llm:`-Verbrauchers in `refresh` | `hooks` bzw. `rank` → `store` | offene `load_log`-Zeile des Laders schließen (`ended_at`), neue öffnen |
-| `await_task` endet (jeder Ausgang, `hooks.bind` in einem `finally`), nur `kind = "opencode"` | `dispatch` → `hooks.bind` → `store.bind_session` | die Session aus `<agent>.session` (beim Start aus der API, sonst von `capture_session` in einer Runde dieses Wartens, §4.4); Upsert; ohne Datei nichts. Die Datenbank öffnet `bind` wie `llm.py` mit `mode=rw` ohne `c` und `LLM_BUSY_MS`: gibt es sie nicht (kein `[providers]`, kein `openrouter/`-Modell), bindet es nichts und legt sie nicht an. Kein `agent list`, keine Herdr-`agent_session` (§2.6), nie `find_session` |
+| `await_task` endet (jeder Ausgang, `hooks.bind` in einem `finally`), nur `kind = "opencode"` | `dispatch` → `hooks.bind` → `store.bind_session` | die Session aus `<agent>.session` (beim Start aus der API, sonst von `capture_session` in einer Runde dieses Wartens, §4.4); Upsert; ohne Datei nichts. Die Datenbank öffnet `bind` wie `llm.py` mit `mode=rw` ohne `c`, wartet aber `WRITER_BUSY_MS` (Änderung v1.7): gibt es sie nicht (kein `[providers]`, kein `openrouter/`-Modell), bindet es nichts und legt sie nicht an. Kein `agent list`, keine Herdr-`agent_session` (§2.6), nie `find_session` |
 | Antwort in `llm.complete` | `llm` → `store.record_llm_request` | `request_obs` mit `source = 'llm'`, `ref` = Antwort-`id`, `loader = 'llm:<model>'`, `model` = Slug, `at` = Zeitpunkt der Antwort, `provider_name` = `provider`, `cache_read` = `usage.prompt_tokens_details.cached_tokens` (fehlt es: 0), `input` = `usage.prompt_tokens` − `cache_read`, `cache_write` = 0, `output` = `usage.completion_tokens`, `actual_cost` = `usage.cost`; `tps`, `tag` und `predicted_cost` bleiben leer. `tps` bleibt leer, weil die messbare Dauer die Wartezeit bis zum ersten Token enthält. Rückgabe von `complete` unverändert |
 | `refresh`, `workspace up`, `providers list`, `check`, `apply` | `observe.collect` | siehe unten |
 
@@ -1223,3 +1229,7 @@ Tests für `providers/` liegen in `tests/providers/test_<modul>.py` (mit `__init
 - Drift-Check der gelesenen OpenRouter-Felder gegen die OpenAPI-Baseline von openrouter-rs (Idee aus
   `scripts/openapi_drift.py`).
 - `input_cache_write_1h`, sobald opencode es unterscheidet.
+- Ob `/activity` kurz nach Mitternacht UTC den Vortag schon vollständig liefert. Holt der eine Abruf
+  des Tages ihn unvollständig, zählt der Vortag bis zum nächsten Abruf mit zu niedrigen Ist-Kosten als
+  sauber (Kostenfaktor gekappt, erst ab `min_samples`); sonst ein Tag Karenz, bevor ein Datum sauber
+  sein kann.
