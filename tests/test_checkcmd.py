@@ -958,3 +958,13 @@ def test_a_newer_store_is_named_as_store_version(monkeypatch, repo, snapshot):
     raw.close()
     warnings = workspace_check(root=repo)["warnings"]
     assert any(w.startswith("store_version: ") for w in warnings), warnings
+
+
+def test_a_broken_overlay_does_not_hide_a_broken_providers_table(monkeypatch, repo, snapshot):
+    """config.toml is read whole before the overlay: its own error is the one named."""
+    initialised(monkeypatch, repo)
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    (repo / SETTINGS_PATH).write_text("[providers]\nswitch_tolerance = 1\n", encoding="utf-8")
+    (repo / OVERLAY_PATH).write_text("[llm]\nmodel = 5\n", encoding="utf-8")
+    errors = workspace_check(root=repo)["errors"]
+    assert any(e.startswith("config_error:") and "switch_tolerance" in e for e in errors), errors

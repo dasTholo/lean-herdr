@@ -162,11 +162,18 @@ def _check_view(
 
 
 def _running(herdr: Herdr | None) -> set[str] | None:
-    """The agent names Herdr lists now -- None when no Herdr answers: then every open row counts."""
+    """The agent names Herdr lists now -- None when no Herdr answers: then every open row counts.
+
+    A RAW `agent list`, not `agent_list()`: that method flattens "no answer" and "no agents"
+    onto the same `[]`, and only the raw reply tells them apart -- no `result.agents` list
+    when nothing answered, the binary on PATH or not.
+    """
     client = herdr if herdr is not None else Herdr()
-    if not client.is_available():
+    listing = client.run("agent", "list").get("result")
+    agents = listing.get("agents") if isinstance(listing, dict) else None
+    if not isinstance(agents, list):
         return None
-    return {str(agent.get("name")) for agent in client.agent_list()}
+    return {str(agent.get("name")) for agent in agents if isinstance(agent, dict)}
 
 
 def run(

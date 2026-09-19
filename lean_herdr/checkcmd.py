@@ -528,8 +528,10 @@ def _config_errors(root: Path) -> tuple[list[str], dict[str, Any], bool]:
                 settings_for(role, data)
             workspace_settings(data)
             auto = models_settings(data).auto
-            llm_settings_layered(root, data)
             providers_settings(data)
+            # Last: every table of config.toml is read by now, so an OverlayError
+            # never hides one of them.
+            llm_settings_layered(root, data)
         except OverlayError as exc:
             # config.toml itself is fine; `dispatch --await` refuses the overlay.
             errors.append(f"config_error: {exc}")

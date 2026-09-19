@@ -9,7 +9,7 @@ from lean_herdr.herdr import Herdr
 from lean_herdr.providers import cli as providers_cli
 from lean_herdr.providers import store
 from lean_herdr.settings import SETTINGS_PATH, ProvidersSettings
-from tests.doubles import FakeProc, which_stub
+from tests.doubles import Completed, FakeProc, which_stub
 from tests.providers.helpers import KEY_ENV, Endpoints, fixture
 
 DEEPSEEK = "deepseek/deepseek-v3.2"
@@ -178,3 +178,21 @@ def test_main_refuses_an_unknown_command_with_one_line(capsys):
 def test_the_router_knows_the_verb():
     assert cli.VERBS["providers"] == "lean_herdr.providers.cli"
     assert "providers" in cli.USAGE
+
+
+@pytest.mark.parametrize("on_path", [False, True], ids=["no-binary", "no-answer"])
+def test_without_a_herdr_that_answers_every_open_row_counts(
+    data_dir, tmp_path, no_auth, no_opencode_db, monkeypatch, on_path
+):
+    """Nobody can say which agents run: `reload_pending` names every open row (spec 6.6)."""
+    run("apply", tmp_path, no_auth, no_opencode_db)
+    con = store.connect()
+    with store.transaction(con):
+        store.open_load(con, "builder-feat", "builder", DEEPSEEK, "novita/fp8", at=5.0)
+        store.open_load(con, "builder-gone", "builder", DEEPSEEK, "novita/fp8", at=5.0)
+    con.close()
+    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(on_path))
+    silent = FakeProc(default=Completed(returncode=1, stderr="no herdr server"))
+    answer = run("check", tmp_path, no_auth, no_opencode_db, herdr=Herdr(runner=silent))
+    pending = answer["consumers"][0]["reload_pending"]
+    assert [p["agent"] for p in pending] == ["builder-feat", "builder-gone"]

@@ -117,6 +117,13 @@ def test_a_malformed_store_is_none_not_a_crash(tmp_path):
     assert openrouter.api_key({}, store) is None
 
 
+def test_a_store_that_is_not_utf8_is_none_not_a_crash(tmp_path):
+    """A UnicodeDecodeError would leave through `workspace check` (spec 1.2 D16)."""
+    store = tmp_path / "auth.json"
+    store.write_bytes(b'{"openrouter": {"key": "caf\xe9"}}')
+    assert openrouter.api_key({}, store) is None
+
+
 def test_openrouter_imports_nothing_from_lean_herdr():
     """The root of its subtree: `llm.py` and `catalog.py` import it, it imports neither.
 

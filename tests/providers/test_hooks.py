@@ -352,3 +352,13 @@ def test_check_names_a_newer_store(data_dir, monkeypatch, tmp_path):
     raw.close()
     lines = hooks.check(tmp_path, {"providers": {"auto": True}})
     assert len(lines) == 1 and lines[0].startswith("store_version: ")
+
+
+def test_check_takes_an_auth_json_that_is_not_utf8_for_no_key(data_dir, monkeypatch, tmp_path):
+    """opencode's credential store unreadable as text: no key, never a raise (spec 1.2 D16)."""
+    monkeypatch.delenv(openrouter.KEY_ENV, raising=False)
+    auth = tmp_path / "auth.json"
+    auth.write_bytes(b'{"openrouter": {"key": "caf\xe9"}}')
+    monkeypatch.setattr(openrouter, "AUTH_PATH", auth)
+    lines = hooks.check(tmp_path, {"providers": {"auto": True}})
+    assert len(lines) == 1 and "no OpenRouter key" in lines[0]
