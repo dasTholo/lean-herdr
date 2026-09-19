@@ -8,6 +8,7 @@ import pytest
 
 from lean_herdr import handlers, workspace
 from lean_herdr.config import Config
+from lean_herdr.settings import SETTINGS_PATH, ProvidersSettings
 from tests.doubles import (
     FakeProc,
     agent_started,
@@ -550,3 +551,43 @@ def test_main_catches_every_exception_and_ends_with_0(monkeypatch, capsys):
     )
     assert main(["pane-detected"]) == 0
     assert "broken" in capsys.readouterr().err
+
+
+def test_the_keystroke_hands_the_providers_block_and_ranks_nothing(world, monkeypatch):
+    _, _, tmp_path = world
+    seen: list[dict] = []
+    monkeypatch.setattr(
+        "lean_herdr.workspace.start_orchestrator",
+        lambda **kwargs: (seen.append(kwargs), {"ok": True})[1],
+    )
+    handlers.handle_bootstrap(
+        cfg(
+            tmp_path,
+            HERDR_PLUGIN_EVENT_JSON=json.dumps(
+                {"workspace_id": "w2", "workspace": {"cwd": "/repo"}}
+            ),
+        )
+    )
+    assert seen[0]["refresh_providers"] is False
+    assert seen[0]["providers_cfg"] == ProvidersSettings()
+
+
+def test_a_broken_providers_block_is_a_notification_at_the_keystroke(world, monkeypatch):
+    h_proc, _, tmp_path = world
+    config = project(tmp_path) / SETTINGS_PATH
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("[providers]\nauto = 1\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "lean_herdr.workspace.start_orchestrator",
+        lambda **kw: pytest.fail("no start past a broken [providers]"),
+    )
+    handlers.handle_bootstrap(
+        cfg(
+            tmp_path,
+            HERDR_PLUGIN_EVENT_JSON=json.dumps(
+                {"workspace_id": "w2", "workspace": {"cwd": "/repo"}}
+            ),
+        )
+    )
+    note = next(c for c in h_proc.calls if c[1:3] == ["notification", "show"])
+    assert "providers.auto" in " ".join(note), note

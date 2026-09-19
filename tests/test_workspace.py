@@ -22,7 +22,13 @@ from lean_herdr.opencode import (
     secret_path,
     serve_line,
 )
-from lean_herdr.settings import OVERLAY_PATH, SETTINGS_PATH, SettingsError, WorkspaceSettings
+from lean_herdr.settings import (
+    OVERLAY_PATH,
+    SETTINGS_PATH,
+    ProvidersSettings,
+    SettingsError,
+    WorkspaceSettings,
+)
 from tests.doubles import (
     STUB_SESSION,
     Completed,
@@ -998,3 +1004,125 @@ def test_main_names_a_git_that_cannot_answer(monkeypatch, capsys):
     answer = json.loads(capsys.readouterr().out)
     assert answer["ok"] is False
     assert answer["error"].startswith("git_unusable: "), answer["error"]
+
+
+# -- the provider choice (plan C) ------------------------------------------
+
+HOOK_CONFIG = Path("/data/opencode/orchestrator.json")
+FEEDBACK = {"refresh": "auto_off", "reload": None, "top": "z-ai/fp8"}
+
+
+def hooked(monkeypatch) -> list[tuple]:
+    """`hooks.launch` handing out a real launch -- its port leads to the autouse StubServer."""
+    seen: list[tuple] = []
+
+    def launch(root, agent, role, model, providers_cfg, **kwargs):
+        seen.append((root, agent, role, model, providers_cfg, kwargs))
+        return opencode.prepare(agent, HOOK_CONFIG), dict(FEEDBACK)
+
+    monkeypatch.setattr("lean_herdr.providers.hooks.launch", launch)
+    return seen
+
+
+def test_an_opencode_orchestrator_starts_through_the_provider_hook(monkeypatch):
+    herdr, proc = herdr_with(monkeypatch, FOUND)
+    seen = hooked(monkeypatch)
+    cfg = ProvidersSettings(auto=True)
+    answer = core(herdr, model="openrouter/z-ai/glm-4.6", providers_cfg=cfg)
+    assert answer["ok"] is True, answer
+    assert answer["providers"] == FEEDBACK
+    assert seen == [
+        (ROOT, "orch", "orchestrator", "openrouter/z-ai/glm-4.6", cfg, {"refresh": True})
+    ]
+    assert proc.called_with("--env", f"{CONFIG_ENV}={HOOK_CONFIG}"), proc.flat()
+
+
+def test_the_keystroke_asks_the_hook_to_rank_nothing(monkeypatch):
+    herdr, _ = herdr_with(monkeypatch, FOUND)
+    seen = hooked(monkeypatch)
+    core(herdr, retry_on_hang=False, refresh_providers=False)
+    assert seen[0][5] == {"refresh": False}
+
+
+def test_a_claude_orchestrator_never_asks_the_provider_hook(monkeypatch):
+    herdr, _ = herdr_with(monkeypatch, FOUND)
+    monkeypatch.setattr(
+        "lean_herdr.providers.hooks.launch",
+        lambda *a, **k: pytest.fail("claude has no provider order"),
+    )
+    answer = core(herdr, kind="claude", model="opus")
+    assert answer["ok"] is True and "providers" not in answer
+
+
+PROVIDERS_ON = CONFIG + "\n[providers]\nauto = true\n"
+
+
+def test_up_with_providers_auto_ranks_the_llm_models_even_without_models_auto(
+    monkeypatch, tmp_path
+):
+    _write_config(tmp_path, PROVIDERS_ON)
+    herdr, _ = herdr_with(monkeypatch, {})
+    seen: dict = {}
+    asked: list = []
+    monkeypatch.setattr(
+        workspace, "start_orchestrator", lambda **kw: (seen.update(kw), {"ok": True})[1]
+    )
+
+    def boom(**_kwargs):
+        raise AssertionError("[models].auto is off; the catalogue must not be asked")
+
+    monkeypatch.setattr("lean_herdr.catalog.check", boom)
+    monkeypatch.setattr(
+        "lean_herdr.providers.hooks.refresh_llm",
+        lambda root, cfg: (asked.append((root, cfg)), {"llm:a/m": "written"})[1],
+    )
+    answer = workspace.workspace_up(root=tmp_path, herdr=herdr)
+    assert answer == {"ok": True, "providers_llm": {"llm:a/m": "written"}}
+    assert seen["providers_cfg"] == ProvidersSettings(auto=True)
+    assert asked == [(tmp_path, ProvidersSettings(auto=True))]
+
+
+def test_up_without_providers_auto_ranks_nothing(monkeypatch, tmp_path):
+    _write_config(tmp_path, CONFIG)
+    herdr, _ = herdr_with(monkeypatch, {})
+    monkeypatch.setattr(workspace, "start_orchestrator", lambda **kw: {"ok": True})
+    monkeypatch.setattr(
+        "lean_herdr.providers.hooks.refresh_llm",
+        lambda *a, **k: pytest.fail("[providers].auto is off"),
+    )
+    assert workspace.workspace_up(root=tmp_path, herdr=herdr) == {"ok": True}
+
+
+def test_up_with_both_autos_asks_the_catalogue_before_the_providers(monkeypatch, tmp_path):
+    _write_config(tmp_path, PROVIDERS_ON + "\n[models]\nauto = true\n")
+    herdr, _ = herdr_with(monkeypatch, {})
+    order: list[str] = []
+    monkeypatch.setattr(
+        workspace, "start_orchestrator", lambda **kw: (order.append("start"), {"ok": True})[1]
+    )
+    monkeypatch.setattr(
+        "lean_herdr.catalog.check",
+        lambda **kw: (
+            order.append("catalogue"),
+            {"written": False, "model": None, "reason": "fresh"},
+        )[1],
+    )
+    monkeypatch.setattr(
+        "lean_herdr.providers.hooks.refresh_llm",
+        lambda *a, **k: (order.append("providers"), {})[1],
+    )
+    answer = workspace.workspace_up(root=tmp_path, herdr=herdr)
+    assert order == ["start", "catalogue", "providers"]
+    assert answer["models"]["reason"] == "fresh" and answer["providers_llm"] == {}
+
+
+def test_a_broken_providers_block_stops_up_before_anything_starts(monkeypatch, tmp_path):
+    _write_config(tmp_path, CONFIG + "\n[providers]\nmin_uptime = 101\n")
+    herdr, _ = herdr_with(monkeypatch, {})
+
+    def boom(**kwargs):
+        raise AssertionError("a broken [providers] must stop `up` before the start")
+
+    monkeypatch.setattr(workspace, "start_orchestrator", boom)
+    with pytest.raises(SettingsError, match="providers.min_uptime"):
+        workspace.workspace_up(root=tmp_path, herdr=herdr)

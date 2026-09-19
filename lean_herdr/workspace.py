@@ -33,11 +33,13 @@ from lean_herdr.herdr import (
 from lean_herdr.settings import (
     ORCHESTRATOR_AGENT,
     SETTINGS_PATH,
+    ProvidersSettings,
     SettingsError,
     WorkspaceSettings,
     llm_settings,
     missing_agent_config,
     models_settings,
+    providers_settings,
     read_settings,
     settings_for,
     workspace_settings,
@@ -143,6 +145,8 @@ def start_orchestrator(
     ready_timeout_s: float,
     retry_on_hang: bool = True,
     waiter: Callable[..., str | None] = wait_for_agent_id,
+    providers_cfg: ProvidersSettings | None = None,
+    refresh_providers: bool = True,
 ) -> dict[str, Any]:
     """Start the orchestrator. Never raises; the result carries `ok`.
 
@@ -165,6 +169,10 @@ def start_orchestrator(
     `opencode serve` keeps running. Under 1.x an aborted first attempt warmed
     the project for the next press; opencode 2.0 showed no first-start hang
     to warm up from (Plan AB, Task 1, M17).
+
+    `providers_cfg` and `refresh_providers` reach the provider choice (spec 6.5): an
+    opencode orchestrator on an `openrouter/` model loads its role's target order, and
+    `up` may re-rank it first -- the keystroke never does.
     """
     # FIRST, ahead of every other precondition: this is one stat and no
     # subprocess at all, and a run that cannot possibly work must cost
@@ -229,8 +237,20 @@ def start_orchestrator(
     # rides on the split's env; `create_workspace` above got neither -- its env is
     # workspace-wide -- and the password reaches no env at all.
     launch = opencode.NO_SERVER
+    feedback: dict[str, Any] | None = None
     if kind == "opencode":
-        launch = opencode.prepare(ORCHESTRATOR_AGENT, opencode.config_path("orchestrator"))
+        # On the call (spec 1.3): the keystroke imports this module for every press.
+        from lean_herdr.providers import hooks
+
+        launch, feedback = hooks.launch(
+            root,
+            ORCHESTRATOR_AGENT,
+            "orchestrator",
+            model,
+            providers_cfg,
+            refresh=refresh_providers,
+        )
+    extra = {} if feedback is None else {"providers": feedback}
     pane = herdr.pane_split(root, pane=anchor, env={**env, **launch.env})
     if not pane:
         return {"ok": False, "error": "pane_split_failed", "workspace": target}
@@ -284,6 +304,7 @@ def start_orchestrator(
             **dialog,
             "workspace": target,
             "pane": pane,
+            **extra,
         }
     agent_id = waiter(herdr, ORCHESTRATOR_AGENT, timeout_s=ready_timeout_s)
     if not agent_id:
@@ -292,6 +313,7 @@ def start_orchestrator(
             "error": "no_agent_id",
             "workspace": target,
             "pane": pane,
+            **extra,
         }
     return {
         "ok": True,
@@ -299,6 +321,7 @@ def start_orchestrator(
         "pane": pane,
         "agent": ORCHESTRATOR_AGENT,
         "agent_id": agent_id,
+        **extra,
     }
 
 
@@ -339,6 +362,8 @@ def workspace_up(*, root: Path | None = None, herdr: Herdr | None = None) -> dic
     # after it, a raise would throw away the pane and agent id of an
     # orchestrator that is already running.
     llm_cfg = llm_settings(data)
+    # `[providers]` likewise, before the start: a broken block is `config_error:`.
+    providers = providers_settings(data)
     result = start_orchestrator(
         herdr=herdr if herdr is not None else Herdr(),
         root=base,
@@ -348,32 +373,39 @@ def workspace_up(*, root: Path | None = None, herdr: Herdr | None = None) -> dic
         kind=role.kind,
         workspace_id=None,
         ready_timeout_s=role.ready_timeout_s,
+        providers_cfg=providers,
     )
-    if not models.auto:
-        return result
-    # AFTER the start, never before: `up` opens the working day, and a
-    # price comparison must not stand between the operator and a running
-    # orchestrator. Merged in additively -- `ok` belongs to the start
-    # alone, and a catalogue that did not answer is not a failed `up`.
-    #
-    # Imported on the call, like `initcmd` above it and for the same
-    # reason: `catalog` reaches urllib, llm AND dispatch, and the common
-    # path -- `auto` off, the default -- returns above without paying for
-    # any of it.
-    from lean_herdr.catalog import check
-    from lean_herdr.llm import GENERATE_EFFORT, PREREVIEW_EFFORT
+    if models.auto:
+        # AFTER the start, never before: `up` opens the working day, and a
+        # price comparison must not stand between the operator and a running
+        # orchestrator. Merged in additively -- `ok` belongs to the start
+        # alone, and a catalogue that did not answer is not a failed `up`.
+        #
+        # Imported on the call, like `initcmd` above it and for the same
+        # reason: `catalog` reaches urllib, llm AND dispatch, and the common
+        # path -- `auto` off, the default -- returns above without paying for
+        # any of it.
+        from lean_herdr.catalog import check
+        from lean_herdr.llm import GENERATE_EFFORT, PREREVIEW_EFFORT
 
-    return {
-        **result,
-        "models": check(
-            root=base,
-            settings=models,
-            efforts=(
-                llm_cfg.effort or GENERATE_EFFORT,
-                llm_cfg.prereview_effort or PREREVIEW_EFFORT,
+        result = {
+            **result,
+            "models": check(
+                root=base,
+                settings=models,
+                efforts=(
+                    llm_cfg.effort or GENERATE_EFFORT,
+                    llm_cfg.prereview_effort or PREREVIEW_EFFORT,
+                ),
             ),
-        ),
-    }
+        }
+    if providers.auto:
+        # Independent of `[models].auto`, and after it: the catalogue may just have
+        # moved `[llm].model`, and the ranking should see the model that runs now.
+        from lean_herdr.providers.hooks import refresh_llm
+
+        result = {**result, "providers_llm": refresh_llm(base, providers)}
+    return result
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -20,6 +20,7 @@ from lean_herdr.leanctx import LeanCtx, newest_handoff
 from lean_herdr.settings import (
     SETTINGS_PATH,
     SettingsError,
+    providers_settings,
     read_settings,
     settings_for,
     workspace_settings,
@@ -251,6 +252,9 @@ def handle_bootstrap(cfg: Config) -> None:
             # is; nothing is aborted on this path, so the pane's process just
             # keeps running (workspace.start_orchestrator, M17).
             retry_on_hang=False,
+            providers_cfg=providers_settings(data),
+            # The keystroke loads the target order there is and ranks nothing (spec 6.5).
+            refresh_providers=False,
         )
     # `canonical_root()` answers a missing, hung or undecodable git with
     # `GitUnusable`, a BusError, so the first name covers every git failure.
