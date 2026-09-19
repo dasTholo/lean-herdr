@@ -66,7 +66,7 @@
 #   model:  --model > $LEAN_HERDR_LLM_MODEL > model
 #           > models.auto.toml model > built-in
 #   effort: --effort > effort > built-in "minimal"
-# model = "google/gemini-3.8-flash"   # the judge falls back to this
+# model = "z-ai/glm-5.3"              # the judge falls back to this
 # effort = "minimal"                  # THE GENERATOR ONLY -- not the judge
 #
 # The pre-review judge:

@@ -175,7 +175,7 @@ there is, the judge reads code.
 
     # .lean-ctx/lean-herdr/config.toml -- the durable place
     [llm]
-    model = "google/gemini-3.8-flash"   # both
+    model = "z-ai/glm-5.3"              # both
     prereview_model = ""                # the judge only; empty: share `model`
     prereview_effort = "low"            # the judge thinks harder than the formatter
 

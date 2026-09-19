@@ -529,6 +529,15 @@ einem präparierten Diff gegen eine saubere Kontrolle). Ihn ohne neue Messung zu
 ersetzen, würde diese Belege wegwerfen. Der Tagescheck darf ihn überstimmen — die
 Konstante zu ändern ist eine eigene Entscheidung mit eigener Messung.
 
+**Nachtrag 2026-09-19:** Der Betreiber hat die Konstante auf `z-ai/glm-5.3` gestellt, mit eigener
+Messung. Commit-Pfad, auf dem gerenderten Prompt von worktrunk: glm-5.3 420 Token rein, 35 raus,
+0,00074 $, der genauere Body; gemini-3.8-flash 463 rein, 253 raus, 0,00065 $. Richter, je drei Läufe
+über ein nachgebautes Paar (dieselben drei Fehler, der saubere Diff mit Test): glm-5.3 lehnt bei
+`minimal` und `low` jedes Mal ab, benennt `print()` und den Pfad, nicht den fehlenden Test, und hat
+auf dem sauberen Diff keinen Fehlalarm (0,00025–0,00042 $ bei `low`); gemini benennt alle drei, ebenfalls
+ohne Fehlalarm. Nach der Regel aus der ersten Messung — kein Fehlalarm entscheidet — bleibt
+`PREREVIEW_EFFORT = low`; den fehlenden Test fängt der Reviewer danach.
+
 ---
 
 ## 6. Fehlerverhalten — die Zusammenfassung

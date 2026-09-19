@@ -272,6 +272,9 @@ Rückfragen, keine Anführungszeichen, keine Code-Blöcke); der Prompt selbst ge
 User-Nachricht. worktrunks Vorlage verlangt das schon, ein Prompt ohne Anweisung — ein nackter
 Diffstat — bekam aber Rückfragen zurück, und die wären die Commit-Message geworden. `prereview`
 schickt keine System-Nachricht; seine Anweisung steht in seinem eigenen Prompt.
+`DEFAULT_MODEL` ist seit demselben Tag `z-ai/glm-5.3` (Messung und Begründung:
+`2026-09-04-lean-herdr-rollenmodelle-und-katalog-design.md` §5.6, Nachtrag); `minimal` gilt für
+glm-5.3 wie für gemini.
 
 ### Neu: `bin/herdr-llm`
 

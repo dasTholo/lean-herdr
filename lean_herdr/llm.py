@@ -45,11 +45,14 @@ from lean_herdr.settings import (
 )
 from lean_herdr.worktree import find_worktree
 
-#: OpenRouter's slug for the model measured in the design (spec 2.2).
+#: OpenRouter's slug, z-ai/glm-5.3 since 2026-09-19 (the design measured
+#: google/gemini-3.8-flash, spec 2.2). On worktrunk's rendered prompt both wrote
+#: a valid message: glm-5.3 420 tokens in, 35 out, $0.00074, the sharper body;
+#: gemini-3.8-flash 463 in, 253 out, $0.00065.
 #: The floor of the chain, never the decision: `models.auto.toml`, `[llm]` in
 #: .lean-ctx/lean-herdr/config.toml, `$LEAN_HERDR_LLM_MODEL` and the CLI flag
 #: beat it, in that rising order. See the precedence block below.
-DEFAULT_MODEL = "google/gemini-3.8-flash"
+DEFAULT_MODEL = "z-ai/glm-5.3"
 MODEL_ENV = "LEAN_HERDR_LLM_MODEL"
 
 # THE TWO CHAINS. This block is the authority; the four other places that
@@ -93,7 +96,8 @@ GENERATE_TIMEOUT_S = 20.0
 #: `{"reasoning": {"enabled": false}}` is REFUSED by this endpoint
 #: ("Reasoning is mandatory for this endpoint and cannot be
 #: disabled."); `effort` is not. `minimal` measured at 0 reasoning
-#: tokens, 26x cheaper, and a byte-identical answer (spec 2.2).
+#: tokens, 26x cheaper, and a byte-identical answer (spec 2.2). z-ai/glm-5.3
+#: takes `minimal` as well (2026-09-19: 35 output tokens for a whole message).
 GENERATE_EFFORT = "minimal"
 
 #: The commit generator's standing order, the system message ahead of whatever prompt
@@ -141,6 +145,13 @@ PREREVIEW_MODEL_ENV = "LEAN_HERDR_PREREVIEW_MODEL"
 #: alarm on a clean diff wins. A false alarm costs a whole builder
 #: round; a missed finding costs nothing, because the strong reviewer
 #: runs afterwards either way.
+#: MEASURED 2026-09-19 for the new DEFAULT_MODEL, 3 runs per cell, over a
+#: rebuilt pair (the same three faults; the clean diff brings its test):
+#:   z-ai/glm-5.3  minimal  print+path, reject every run   0 of 3   0.00038-0.00074
+#:   z-ai/glm-5.3  low      print+path, reject every run   0 of 3   0.00025-0.00042
+#:   gemini        low      all three, reject every run    0 of 3   0.00025-0.00062
+#: No false alarm on either model, so `low` stays. glm-5.3 leaves the
+#: missing test to the reviewer; gemini names it.
 PREREVIEW_EFFORT = "low"
 
 #: The note travels into the follow-up order and from there into the
