@@ -1,6 +1,6 @@
-# lean-herdr: Anbieterwahl und opencode-Server — Teilprojekt „Anbieterwahl“ — Design v1.5
+# lean-herdr: Anbieterwahl und opencode-Server — Teilprojekt „Anbieterwahl“ — Design v1.6
 
-**Stand:** 2026-09-15, v1.2 2026-09-18, v1.3 2026-09-18, v1.4 2026-09-19, v1.5 2026-09-19 · **Status:** beschlossen; Teile A und B implementiert (Plan AB, `main` `741ae0a`), C und D nicht implementiert
+**Stand:** 2026-09-15, v1.2 2026-09-18, v1.3 2026-09-18, v1.4 2026-09-19, v1.5 2026-09-19, v1.6 2026-09-19 · **Status:** beschlossen; Teile A und B implementiert (Plan AB, `main` `741ae0a`), C implementiert (Plan C, `main` `570209f`), D nicht implementiert
 **Anlass:** Welcher OpenRouter-Anbieter ein Modell bedient, entscheidet heute OpenRouter allein.
 Das Teilprojekt fragt die Endpoints je Modell ab, bildet eine Rangliste aus Preis nach Rabatt,
 Durchsatz, Latenz und Uptime und richtet sie mit Fallback für opencode-Agents und `llm.py` ein.
@@ -63,6 +63,13 @@ statt einer Division durch null (§6.3 Schritt 4). Gleicher effektiver Mischprei
 in der Endpoint-Liste mehrfach vorkommen (mehrere Deployments eines Anbieters, Abnahme C
 2026-09-19); lean-herdr fasst sie zu einem Endpoint zusammen und nimmt die Leistungswerte des
 schlechteren (§6.3 Schritt 1).
+**Änderung v1.6** (Plan D, Task 1, Mess-Task 11, 2026-09-19): `GET /activity` nennt in
+`provider_name` den Tag des Endpoints (`deepinfra/fp8`, `google-vertex/global`, `together`), nicht
+den Anbieternamen der Endpoint-Liste (`DeepInfra`); `model` ist die Modell-ID, der Permaslug steht
+getrennt in `model_permaslug`. Die Chat-Antwort nennt in `provider` den Anbieternamen (`Google`).
+Für `fallback_share` zählt eine `/activity`-Zeile deshalb als die Spitze, wenn ihr `provider_name`
+gleich dem Tag ist oder normalisiert gleich `endpoint.provider_name` des Tags; `llm`-Zeilen
+vergleichen weiter nur normalisiert (§2.4, §7.3, §10).
 **Bezug:** `2026-09-14-lean-herdr-plan-design.md` (§1.1, §13, §16: Teilprojekt Anbieterwahl; §5.5
 `PATH`; §7 Plan-Modus); `2026-09-15-lean-herdr-abnahme-haerten-design.md` (`agent_blocked`, Dialoge);
 `2026-09-04-lean-herdr-rollenmodelle-und-katalog-design.md` (`openrouter.py`, Katalog, Overlay);
@@ -241,7 +248,7 @@ opencode 1.18.29, OpenRouter-API, lean-ctx im Addon-Betrieb, Branch `feat/tp2-pl
 | `pricing.overrides` | Einträge mit den Bedingungen `min_prompt_tokens` (Prompt-Tokens des Requests echt größer), `utc_start`/`utc_end` (HHMM, halboffen, darf über Mitternacht laufen) und `utc_days`; spätere Einträge gewinnen je Preisschlüssel, fehlende Schlüssel erben den Basispreis. Live: qwen3-coder bei `alibaba/opensource` ab 32 000 Prompt-Tokens 1,755/8,775 $/M, ab 128 000 2,925/14,625 $/M |
 | `perf_last_30m_by_workload` | je Workload `latency` (ms) und `throughput` (tok/s) als Perzentile, dazu `request_count`; nur mit Key |
 | `provider`-Objekt | `preferred_max_latency.p50` in **Sekunden**; `max_price` in $/M für `prompt` und `completion`; `allow_fallbacks: true` weicht nach der Liste auf beliebige Anbieter aus (deepseek-v3.2: 0,21 bis 3 $/M) |
-| `GET /activity` | Management-Key; letzte 30 abgeschlossene UTC-Tage je Datum, Modell und Endpoint: `provider_name`, `endpoint_id` (UUID, in der Endpoint-API nicht vorhanden), `requests`, `prompt_tokens`, `completion_tokens`, `reasoning_tokens`, `usage` (USD); keine Cache-Tokens |
+| `GET /activity` | Management-Key; letzte 30 abgeschlossene UTC-Tage je Datum, Modell und Endpoint: `provider_name` (der Tag des Endpoints, etwa `deepinfra/fp8`; Änderung v1.6), `endpoint_id` (UUID, in der Endpoint-API nicht vorhanden), `requests`, `prompt_tokens`, `completion_tokens`, `reasoning_tokens`, `usage` (USD); keine Cache-Tokens |
 | `GET /key` | Verbrauch und Limits, kein Hash des Keys; `api_key_hash` für `/activity` nur über die Management-API |
 | `GET /generation` | `provider_name`, `total_cost`, `cache_discount`, `upstream_inference_cost`, `latency`, `generation_time`; braucht die Generation-ID |
 | Chat-Antwort | `provider` und `usage.cost` samt `cost_details` (OpenAPI `ChatUsage`, openrouter-rs `CompletionsResponse`) |
@@ -879,7 +886,7 @@ Inhaltsteil unter 2.0 (§2.6).
 |---|---|
 | `tps_own`, `n_tps` | Median und Anzahl von `request_obs.tps` mit diesem `model` und `tag`; Zeilen mit leerem `tps` (§7.2) zählen nicht |
 | `cost_factor`, `n_cost` | Σ Ist / Σ Vorhersage über zwei Quellen. Saubere Tage (§7.4), deren `request_obs` dieses Tag tragen: Ist = Σ `usage` des Modells an diesem Datum, Vorhersage = Σ `predicted_cost` aller `request_obs` des Modells an diesem Datum (beide Quellen), Anzahl = deren Requests. Alle übrigen Tage: `llm`-Zeilen dieses Tags mit `actual_cost` und `predicted_cost`, je Zeile ein Request — an einem sauberen Tag zählen sie nur über den Tag. Σ Vorhersage = 0 → kein Faktor |
-| `fallback_share` | Saubere Tage: Anteil der `requests` bei einem anderen `provider_name` als `endpoint.provider_name` des Tags. Alle übrigen Tage: Anteil der `llm`-Zeilen dieses Tags mit anderem `provider_name`; Zeilen ohne `provider_name` zählen nicht. Beides nach Requests gewichtet; an einem sauberen Tag zählen `llm`-Zeilen nur über den Tag. Anbieter-Namen aus Chat-Antwort, Endpoint und `/activity` werden normalisiert verglichen (Kleinbuchstaben, nur `a–z` und `0–9`: `GMICloud` = `GMI Cloud`; §10, Mess-Task 11) |
+| `fallback_share` | Saubere Tage: Anteil der `requests` der `/activity`-Zeilen, deren `provider_name` weder gleich dem Tag noch normalisiert gleich `endpoint.provider_name` des Tags ist (`/activity` nennt den Tag, Änderung v1.6). Alle übrigen Tage: Anteil der `llm`-Zeilen dieses Tags mit anderem `provider_name`; Zeilen ohne `provider_name` zählen nicht. Beides nach Requests gewichtet; an einem sauberen Tag zählen `llm`-Zeilen nur über den Tag. Anbieter-Namen aus Chat-Antwort, Endpoint und `/activity` werden normalisiert verglichen (Kleinbuchstaben, nur `a–z` und `0–9`: `GMICloud` = `GMI Cloud`; §10, Mess-Task 11) |
 | `discount_since` | ist der `discount` der jüngsten `price_log`-Zeile > 0: `first_seen` der ältesten Zeile der ununterbrochenen Folge mit genau diesem `discount`; sonst leer |
 | `discount_ended(seit)` | eine `price_log`-Zeile des Tags mit `first_seen` > `seit` hat einen kleineren `discount` als ihre Vorgängerin |
 
@@ -1084,7 +1091,9 @@ Tests für `providers/` liegen in `tests/providers/test_<modul>.py` (mit `__init
 11. Schreiben `provider` in der Chat-Antwort, `provider_name` der Endpoints und `provider_name` in
     `/activity` denselben Anbieter gleich, und ist `model` in `/activity` der Slug oder ein Permaslug?
     Weichen sie ab, legt der Plan die Zuordnung fest — sonst zählt jeder `llm`-Request als
-    ausgewichen und `activity_day` passt zu keinem Modell.
+    ausgewichen und `activity_day` passt zu keinem Modell. Gemessen 2026-09-19 (Plan D, Task 1):
+    `model` ist die Modell-ID; Chat-Antwort und Endpoint-Liste nennen den Anbieternamen, `/activity`
+    den Tag des Endpoints — Zuordnung in §7.3 (Änderung v1.6).
 12. `serve` auf einem belegten Port: endet er mit Fehler, oder hängt er? Beendet `kill %%` ihn in
     beiden Fällen, und antwortet danach ein zweiter `serve` auf neuem Port? Falls nicht, legt der Plan
     fest, wie der zweite Versuch in `opencode.start` den Pane frei bekommt.
