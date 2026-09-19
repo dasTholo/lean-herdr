@@ -616,6 +616,27 @@ def test_last_error_reads_the_session_file_over_the_server(herdr_proc, stub, no_
     assert no_store == []
 
 
+def test_last_error_ignores_a_tool_part_error_inside_content(herdr_proc, stub, no_store):
+    """A failed TOOL CALL nested in `content` is an everyday failure, not the agent's own (M14)."""
+    h, proc = herdr_proc
+    attach(proc, stub.port)
+    write_file(session_path("builder"), "ses_1")
+    tool_failed = {
+        "type": "assistant",
+        "content": [
+            {
+                "type": "tool",
+                "state": {
+                    "status": "error",
+                    "error": {"type": "tool.execution", "message": "exit code 1"},
+                },
+            }
+        ],
+    }
+    stub.routes[("GET", "/api/session/ses_1/message")] = (200, {"data": [tool_failed]})
+    assert last_error(h, "opencode", "builder", [ENTRY], ROOT, role="builder", rang_at=1.0) is None
+
+
 def test_without_a_session_file_the_store_names_the_session_since_the_bell(
     herdr_proc, stub, monkeypatch
 ):

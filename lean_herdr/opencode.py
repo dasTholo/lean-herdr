@@ -40,7 +40,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from lean_herdr.export import OPENCODE_DB, find_error, session_error, session_id_from_agent_list
+from lean_herdr.export import (
+    OPENCODE_DB,
+    find_entry_error,
+    session_error,
+    session_id_from_agent_list,
+)
 from lean_herdr.herdr import Herdr, start_agent
 from lean_herdr.orderlog import lean_ctx_data_dir
 
@@ -326,7 +331,7 @@ class Server:
         return [session for session in found if isinstance(session, str) and session]
 
     def messages(self) -> list[dict[str, Any]] | None:
-        """`GET /api/session/<session>/message`: its `data`, the list `export.find_error` reads."""
+        """`GET /api/session/<session>/message`: its `data`, the list `export.find_entry_error` reads."""
         if not self.session:
             return None
         quoted = urllib.parse.quote(self.session, safe="")
@@ -529,7 +534,7 @@ def last_error(
     if server is not None:
         history = Server(server.port, server.secret, session=session).messages()
     if history is not None:
-        return find_error(history)
+        return find_entry_error(history)
     return session_error("opencode", session, root)
 
 

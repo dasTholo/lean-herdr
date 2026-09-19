@@ -58,6 +58,25 @@ def find_error(export: Any) -> str | None:
     return None
 
 
+def find_entry_error(entries: Iterable[dict[str, Any]]) -> str | None:
+    """The first TOP-LEVEL error among opencode 2.0 entries, as plain text.
+
+    opencode 2.0 puts a STEP's own failure at the entry's top level
+    (`finish: "error"`, `error: {...}`, measured M14). A failed TOOL CALL
+    sits nested inside `content[].state.error` instead, and is an everyday
+    failure, not the agent's own -- `find_error`'s recursion cannot tell
+    the two apart, since both are dicts under an `error` key somewhere.
+    Reducing each entry to just its own ERROR_KEYS before handing the list
+    to `find_error` keeps the search from ever wandering into `content`.
+    """
+    reduced = [
+        {key: entry[key] for key in ERROR_KEYS if key in entry}
+        for entry in entries
+        if isinstance(entry, dict)
+    ]
+    return find_error(reduced)
+
+
 def session_id_from_agent_list(agent_list: Iterable[dict[str, Any]], name: str) -> str | None:
     """agent_session.value from `herdr agent list`.
 
@@ -164,5 +183,5 @@ def session_error(
     if kind == "claude":
         return find_error(read_jsonl(claude_session_path(session_id, project_root)))
     if kind == "opencode":
-        return find_error(opencode_messages(session_id, db_path))
+        return find_entry_error(opencode_messages(session_id, db_path))
     return None

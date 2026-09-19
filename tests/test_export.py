@@ -3,6 +3,7 @@ import sqlite3
 
 from lean_herdr.export import (
     claude_session_path,
+    find_entry_error,
     find_error,
     opencode_messages,
     read_jsonl,
@@ -42,6 +43,34 @@ def test_find_error_ignores_empty_error_fields():
 
 def test_find_error_also_accepts_a_string():
     assert find_error({"session": {"last_error": "rate limited"}}) == "rate limited"
+
+
+TOOL_PART_FAILURE = {
+    "type": "assistant",
+    "content": [
+        {
+            "type": "tool",
+            "state": {
+                "status": "error",
+                "error": {"type": "tool.execution", "message": "exit code 1"},
+            },
+        }
+    ],
+}
+
+
+def test_find_entry_error_ignores_a_tool_part_error_inside_content():
+    """A failed TOOL CALL nested in `content` is an everyday failure, not the agent's own (M14)."""
+    assert find_entry_error([TOOL_PART_FAILURE]) is None
+
+
+def test_find_entry_error_still_reports_a_top_level_error():
+    top_level = {
+        "type": "assistant",
+        "finish": "error",
+        "error": {"type": "provider.invalid-request", "message": "No allowed providers."},
+    }
+    assert find_entry_error([top_level]) == "provider.invalid-request: No allowed providers."
 
 
 def test_session_id_from_agent_list():
@@ -122,6 +151,23 @@ def test_session_error_finds_the_error_in_the_opencode_store(tmp_path):
         "error": {"type": "provider.invalid-request", "message": "No allowed providers."},
     }
     path = _opencode_db(tmp_path, "s1", [{"type": "user", "text": "go"}, failed])
+    error = session_error("opencode", "s1", tmp_path, db_path=path)
+    assert error == "provider.invalid-request: No allowed providers."
+
+
+def test_session_error_ignores_a_tool_part_error_inside_content(tmp_path):
+    """A failed TOOL CALL nested in `content` is an everyday failure, not the agent's own (M14)."""
+    path = _opencode_db(tmp_path, "s1", [{"type": "user", "text": "go"}, TOOL_PART_FAILURE])
+    assert session_error("opencode", "s1", tmp_path, db_path=path) is None
+
+
+def test_session_error_still_finds_a_top_level_error_beside_a_tool_part(tmp_path):
+    top_level = {
+        "type": "assistant",
+        "finish": "error",
+        "error": {"type": "provider.invalid-request", "message": "No allowed providers."},
+    }
+    path = _opencode_db(tmp_path, "s1", [TOOL_PART_FAILURE, top_level])
     error = session_error("opencode", "s1", tmp_path, db_path=path)
     assert error == "provider.invalid-request: No allowed providers."
 
