@@ -1,6 +1,6 @@
-# lean-herdr: Anbieterwahl und opencode-Server — Teilprojekt „Anbieterwahl“ — Design v1.3
+# lean-herdr: Anbieterwahl und opencode-Server — Teilprojekt „Anbieterwahl“ — Design v1.4
 
-**Stand:** 2026-09-15, v1.2 2026-09-18, v1.3 2026-09-18 · **Status:** beschlossen, nicht implementiert
+**Stand:** 2026-09-15, v1.2 2026-09-18, v1.3 2026-09-18, v1.4 2026-09-19 · **Status:** beschlossen; Teile A und B implementiert (Plan AB, `main` `741ae0a`), C und D nicht implementiert
 **Anlass:** Welcher OpenRouter-Anbieter ein Modell bedient, entscheidet heute OpenRouter allein.
 Das Teilprojekt fragt die Endpoints je Modell ab, bildet eine Rangliste aus Preis nach Rabatt,
 Durchsatz, Latenz und Uptime und richtet sie mit Fallback für opencode-Agents und `llm.py` ein.
@@ -32,6 +32,24 @@ wird unter 2.0 neu gemessen (Mess-Task 17).
 `session_v2` und `session_message` von `opencode.db`, nicht mehr in `session`, `message` und `part`
 (§2.6). `find_session` (§4.4) und `export.opencode_messages` (§5) lesen dort. Teil C und §7 (Teil D)
 beschreiben `opencode.db` noch in der Form von 1.x; sie werden vor ihren Plänen angepasst.
+**Änderung v1.4:** Teil C und §7 (Teil D) lesen `opencode.db` in der Form von 2.0 (§2.6, nachgemessen
+am 2026-09-19 mit 2.0.8); damit ist der Nachtrag v1.3 erledigt. Sessions kommen aus `session_v2` statt
+`session` (`agent`, `model`, `directory`, `time_created` in gleicher Bedeutung; gefiltert über
+`json_extract(model, '$.id')` und `'$.providerID'`, `variant` spielt keine Rolle). Ein Request ist eine
+`session_message`-Zeile mit `type = 'assistant'`, gesetztem `data.time.completed` und nicht leerem
+`data.tokens` (`data.tokens.input` vorhanden) statt eines `step-finish`-Teils; Tokens kommen aus
+`data.tokens`, ein Schritt,
+der noch läuft, zählt nicht. `ref` = `session_message.id`; `at` = `time_created / 1000`, der Beginn
+des Schritts (unter 1.x sein Ende); `ingested_until` = `time_created` (ms) des zuletzt übernommenen
+Requests (§7.1, §7.2). Die tok/s-Näherung (§7.2) teilt `output` (wie bisher Ausgabe plus Reasoning)
+durch die Zeit vom frühesten Beginn eines `reasoning`-Teils (sonst `time.streamed`) bis zum spätesten
+Ende eines `reasoning`-Teils oder Beginn eines `tool`-Teils (ohne `tool`-Teile bis `time.completed`
+des Schritts), weil `time.completed` die Tool-Ausführung einschließt; ohne Beginn bleibt `tps` leer.
+Alles andere bleibt: `opencode.db` wird nur gelesen (`mode=ro` ohne `immutable`, wie
+`export.opencode_messages` seit Plan AB), keine Latenz und kein bedienender Anbieter daraus. Aus Plan AB
+nachgetragen: `last_error` wertet für opencode nur die Fehlerschlüssel auf oberster Ebene jedes Eintrags
+aus (`export.find_entry_error`, §5), und ein `OPENCODE_PASSWORD` in der Umgebung des Panes hat Vorrang
+vor dem Passwort des Panes (§13).
 **Bezug:** `2026-09-14-lean-herdr-plan-design.md` (§1.1, §13, §16: Teilprojekt Anbieterwahl; §5.5
 `PATH`; §7 Plan-Modus); `2026-09-15-lean-herdr-abnahme-haerten-design.md` (`agent_blocked`, Dialoge);
 `2026-09-04-lean-herdr-rollenmodelle-und-katalog-design.md` (`openrouter.py`, Katalog, Overlay);
@@ -95,7 +113,7 @@ opencode.config_path(role))` direkt; C ersetzt das durch `hooks.launch`. Bis D g
 | D17 | `pricing.overrides` (Staffeln nach `min_prompt_tokens`, UTC-Zeitfenster) zählen je Request; Latenz und Durchsatz kommen bevorzugt aus `perf_last_30m_by_workload.text_generation`. |
 | D18 | `max_price` ist opt-in (`max_price_factor`, Default aus): der Deckel verhindert teures Ausweichen, lässt aber Requests scheitern, wenn nur teure Anbieter übrig sind. |
 | D19 | Teil D schreibt einen Preisverlauf als Änderungsprotokoll. Wie lange ein Rabatt noch gilt, liefert OpenRouter nicht; festgehalten wird, seit wann er gilt und wann er endet. |
-| D20 | Ist-Werte eines opencode-Agents zählen für die Spitze, die sein Pane beim Request geladen hatte (Soll-Zuordnung); die Session eines Auftrags wird am Ende von `await_task` an den Agent gebunden, mit der ID aus D30. `opencode.db` kennt weder den bedienenden Anbieter noch echte Kosten (§2.4). |
+| D20 | Ist-Werte eines opencode-Agents zählen für die Spitze, die sein Pane beim Request geladen hatte (Soll-Zuordnung); die Session eines Auftrags wird am Ende von `await_task` an den Agent gebunden, mit der ID aus D30. `opencode.db` kennt weder den bedienenden Anbieter noch echte Kosten (§2.4, §2.6). |
 | D21 | Ist-Kosten kommen exakt aus der OpenRouter-Antwort in `llm.py` und, nur mit `$OPENROUTER_MANAGEMENT_KEY`, tageweise aus `GET /activity` an sauberen Tagen (§7.4). |
 | D22 | Die Rückkopplung korrigiert nur Endpoints, die Spitze waren: effektiver Mischpreis = Mischpreis × gekappter Kostenfaktor; eigene tok/s ersetzen den OpenRouter-p50 ab `min_samples`. Ausweichen steckt im Faktor, einen eigenen Aufschlag gibt es nicht. |
 | D23 | Warnungen (`cost_drift`, `tps_drift`, `fallback_share`, `discount_ended`) stehen nur in `providers list` und `check` und ändern weder Rangfolge noch `ok`. |
@@ -182,7 +200,7 @@ opencode 1.18.29, OpenRouter-API, lean-ctx im Addon-Betrieb, Branch `feat/tp2-pl
 | `/tui/append-prompt` + `/tui/submit-prompt` | Herdr erkennt `working`, dann `idle`; mehrzeiliger Text kommt unverändert an |
 | `GET /session/:id/message` | trägt `"error": {"name", "data": {"message", "statusCode"}}` — die Form, die `export.find_error` liest |
 | `PATCH /config` | schreibt `config.json` ins Projektverzeichnis; ungeeignet |
-| `opencode.db` | WAL, 38 Migrationen (jüngste 2026-06-22, u. a. `reset_v2_session_state`); `session.agent`, `session.model` (JSON mit `id`), `tokens_input/output/reasoning/cache_read/cache_write`, `cost` |
+| `opencode.db` | WAL, 38 Migrationen (jüngste 2026-06-22, u. a. `reset_v2_session_state`); `session.agent`, `session.model` (JSON mit `id`), `tokens_input/output/reasoning/cache_read/cache_write`, `cost` (1.x; unter 2.0 `session_v2` und `session_message`, §2.6) |
 | Token-Mix aus `opencode.db` | Agents 24–99 % Cache-Lesen, Ausgabe ≤ 1 %; `reviewer`/deepseek-v3.2 25 % Eingabe, 74 % Cache-Lesen |
 
 ### 2.3 Speicher, Laufzeit, Code
@@ -214,9 +232,9 @@ opencode 1.18.29, OpenRouter-API, lean-ctx im Addon-Betrieb, Branch `feat/tp2-pl
 | `GET /key` | Verbrauch und Limits, kein Hash des Keys; `api_key_hash` für `/activity` nur über die Management-API |
 | `GET /generation` | `provider_name`, `total_cost`, `cache_discount`, `upstream_inference_cost`, `latency`, `generation_time`; braucht die Generation-ID |
 | Chat-Antwort | `provider` und `usage.cost` samt `cost_details` (OpenAPI `ChatUsage`, openrouter-rs `CompletionsResponse`) |
-| `cost` in `opencode.db` | Katalogpreis von models.dev × Tokens: 170 von 170 Requests (01.–15.09.) exakt; kein bedienender Anbieter und keine Generation-ID in `message` oder `part` |
-| Zeiten in `opencode.db` | `step-start` entsteht mit dem ersten Token (Abstand 2–4 ms), also keine Latenz; tok/s vom ersten bis zum letzten Teil plausibel (gemini-3.7-flash ≈ 250, deepseek-v4.1-flash ≈ 170) |
-| Requests lesen | über `part_session_idx` die Requests aus 20 Sessions in 0,1 ms; reviewer/deepseek-v4.1-flash 19–20k Prompt-Tokens je Request |
+| `cost` in `opencode.db` | 1.18.29: Katalogpreis von models.dev × Tokens: 170 von 170 Requests (01.–15.09.) exakt; kein bedienender Anbieter und keine Generation-ID in `message` oder `part`. Unter 2.0 ebenso weder Anbieter noch Generation-ID in `session_message` (§2.6) |
+| Zeiten in `opencode.db` | 1.18.29: `step-start` entsteht mit dem ersten Token (Abstand 2–4 ms), also keine Latenz; tok/s vom ersten bis zum letzten Teil plausibel (gemini-3.7-flash ≈ 250, deepseek-v4.1-flash ≈ 170). Für 2.0 gelten Zeiten und tok/s aus §2.6 |
+| Requests lesen | 1.18.29: über `part_session_idx` die Requests aus 20 Sessions in 0,1 ms; reviewer/deepseek-v4.1-flash 19–20k Prompt-Tokens je Request. Unter 2.0 trägt `session_message` den Index `(session_id, type, seq)` (§2.6); Dauer nicht gemessen |
 | `agent_session` | ändert sich bei jedem `/clear` (`export.session_id_from_agent_list`); `dispatch` liest es heute nur nach abgelaufener Frist |
 | Arbeitsverzeichnis | Worker im Build-Modus laufen in ihrem Worktree, andere im Repo-Root: `session.directory` ordnet nicht eindeutig zu |
 | openrouter-rs | Rust-SDK (MIT), Stand 2026-09-08; Referenz für `specs/openrouter/openapi-baseline.json` und `src/types/provider.rs`. Kein Code übernommen (`dependencies = []`, Python) |
@@ -241,7 +259,9 @@ opencode 1.18.29, OpenRouter-API, lean-ctx im Addon-Betrieb, Branch `feat/tp2-pl
 ### 2.6 Nachmessung v1.3, 2026-09-18: opencode 2.0
 
 opencode 2.0.6 (2.0.8 verfügbar), herdr 0.9.1. Die Tabellen §2.2 und §2.4 beschreiben 1.18.29; wo sie
-dieser Tabelle widersprechen, gilt diese.
+dieser Tabelle widersprechen, gilt diese. Die Zeilen zu `opencode.db` (Aufbau, Zeiten eines Schritts,
+tok/s) hat v1.4 am 2026-09-19 mit 2.0.8 ergänzt, gemessen an einer echten `opencode.db`, nur lesend:
+50 Sessions in `session_v2`, 471 Einträge in `session_message`, davon 403 `assistant`.
 
 | Messung | Ergebnis |
 |---|---|
@@ -258,7 +278,9 @@ dieser Tabelle widersprechen, gilt diese.
 | `GET /api/session`, `/api/session/active` | die Liste enthält alle Sessions der geteilten `opencode.db`, auch anderer Server und Projekte; `active` nur die gerade laufenden dieses Prozesses |
 | `/clear` getippt | Alias von `/new`: die Oberfläche geht auf den Startbildschirm, die neue Session entsteht beim nächsten Prompt, Agent und Modell bleiben |
 | `agent_session` in `herdr agent list` | für opencode 2.0 `null`, vor und nach einem Prompt |
-| `opencode.db` | Pfad unverändert (`opencode debug paths db`). Sessions von 2.0 stehen in `session_v2` (Spalten wie `session`, dazu u. a. `time_idle`; `model` ist JSON mit `id` und `providerID`) und `session_message` (`id`, `session_id`, `type`, `seq`, `time_created`, `data`). `type` ist `user`, `assistant`, `idle` oder `synthetic`; `data` trägt die Felder des Eintrags aus `GET /api/session/{S}/message` ohne `type`. Ein `assistant`-Eintrag ist ein Schritt: `tokens` (`input`, `output`, `reasoning`, `cache.read`, `cache.write`), `cost`, `time.created`/`time.completed` (`streamed` selten), `content` aus `text`, `reasoning` und `tool` (nur `reasoning` und `tool` mit `time`), im Fehlerfall `finish: "error"` und `error` (`type`, `message`). `session`, `message` und `part` schreibt 2.0 nicht mehr; ihre Sessions stehen migriert in `session_v2` (Plan AB, Task 1, M9/M14) |
+| `opencode.db` | Pfad unverändert (`opencode debug paths db`). Sessions von 2.0 stehen in `session_v2` (Spalten wie `session`, u. a. `id`, `directory`, `agent`, `model`, `time_created`, `time_updated`, `tokens_input/output/reasoning/cache_read/cache_write`, `cost`, dazu `time_idle` und `idle_outcome`; `model` ist JSON mit `id` und `providerID`, teils mit `variant` `default` oder `high`) und `session_message` (`id`, `session_id`, `type`, `seq`, `time_created`, `time_updated`, `data`; Indizes `(session_id, seq)` UNIQUE, `(session_id, type, seq)`, `(session_id, time_created, id)`, `(time_created)`). `type` ist `user`, `assistant`, `idle` oder `synthetic`; `data` trägt die Felder des Eintrags aus `GET /api/session/{S}/message` ohne `type`. Ein `assistant`-Eintrag ist ein Schritt, also ein Request: `agent`, `model` (`id`, `providerID`, `variant`; `id` stimmte bei allen 403 mit `session_v2.model` überein), `tokens` (`input`, `output`, `reasoning`, `cache.read`, `cache.write` — die Form des `step-finish` von 1.x; leer bei zwei Fehler-Einträgen), `cost`, `time.created`/`time.completed` (`streamed` nur bei 10 von 403), `finish` (`tool-calls`, `stop`, `error` oder fehlt), `snapshot`, `rawFinish`, `content` aus `text`, `reasoning` und `tool`, im Fehlerfall `finish: "error"` und `error` (`type`, `message`). Die Spalte `time_created` ist `data.time.created`, der Beginn des Schritts in ms. Keine Anbieter-Angabe und keine Generation-ID. Inhaltsteile: `text` `{type, text}` ohne Zeit; `reasoning` `{type, text, state, time: {created, completed}}`; `tool` `{type, id, name, state: {status, input, content, metadata, error}, time: {created, completed}, providerState}`, `status` `completed` oder `error`, Namen etwa `bash`, `lean-ctx_ctx_read`, `lean-ctx_ctx_tree`; ein gescheiterter Tool-Aufruf steht als `content[].state.error` im Eintrag (§5). `session`, `message` und `part` schreibt 2.0 nicht mehr; ihre Sessions stehen migriert in `session_v2` (Plan AB, Task 1, M9/M14) |
+| Zeiten eines Schritts | `time.completed` des Eintrags ≈ spätestes `time.completed` seiner `tool`-Teile + 0,02 s: es schließt die Tool-Ausführung ein (Tool-Dauer p50 0,26 s, bis 600 s). `time.created` eines `tool`-Teils ≈ spätestes `time.completed` der `reasoning`-Teile (p50 −0,02 s). Von `time.created` des Schritts bis zu seinem ersten Inhaltsteil (≈ erstes Token) p50 1–5 s je Modell; zwischen zwei Schritten einer Session ≈ 0 s |
+| tok/s aus `opencode.db` | nach der Regel aus §7.2, p50 (n): gemini-3.7-flash 242 (36), glm-5.3 220 (54), gpt-5.6-sol 136 (20), deepseek-v4.1-flash 125 (108), gemini-3.8-flash 321 (8). Etwa 55 % der Schritte bekommen einen Wert; die übrigen haben keinen `reasoning`-Teil. Über die ganze Schrittdauer (`completed − created`) p50 34–51, unbrauchbar. Unter 1.18.29: gemini-3.7-flash ≈ 250, deepseek-v4.1-flash ≈ 170 (§2.4) |
 | Umgebung | gelesen werden `OPENCODE_CONFIG` und `OPENCODE_SERVER_PASSWORD` (Alias `OPENCODE_PASSWORD`, der Vorrang hat); die Oberfläche nimmt beide Passwort-Variablen aus der Umgebung ihrer Kinder |
 | `herdr pane send-keys P ctrl-c` | `invalid_key: unsupported key ctrl-c`; `ctrl+c` und `C-c` gehen. `herdr._free_pane` auf `main` sendet `ctrl-c` |
 | Oberfläche beenden | zweimal `ctrl+c` beendet sie; Herdr trägt den Agent danach aus `agent list` aus |
@@ -498,18 +520,22 @@ Auftrags und sucht dort den Fehler.
 | `dispatch()`, Zweig „vorhandener Agent“ | `clear(herdr, kind, name)` (§4.4) | — | `<name>.session` löschen, `/clear` tippen (H4) |
 | `await_task()`, Klingel | unverändert `agent_prompt(…, wait=False)` | — | — |
 | `await_task()`, jede Runde nach der Klingel, bis erfasst | `capture_session(herdr, name)` | `GET /api/session/active` | nichts |
-| `await_task()`, Frist abgelaufen | `last_error(herdr, kind, name, listing, root, *, role, rang_at)` | Session aus `<name>.session`, sonst `find_session(role, <Verzeichnis des Workers>, rang_at)`; `messages()` → `export.find_error` | `export.session_error` über `session_message` in `opencode.db` mit derselben Session |
+| `await_task()`, Frist abgelaufen | `last_error(herdr, kind, name, listing, root, *, role, rang_at)` | Session aus `<name>.session`, sonst `find_session(role, <Verzeichnis des Workers>, rang_at)`; `messages()` → `export.find_entry_error` | `export.session_error` über `session_message` in `opencode.db` mit derselben Session |
 | `handlers.handle_inject` | unverändert `agent_prompt(…, wait=False)` | — | — |
 
 `rang_at` ist die Wanduhrzeit der Klingel (Epoch-Sekunden); `find_session` fängt den Auftrag, der
 scheitert, bevor eine Runde ihn als laufend sieht — etwa ein Modell, das kein Anbieter bedient.
 `WAKE_PROMPT` und `find_error` bleiben unverändert; `find_error` findet den Fehler in der Form von 2.0
-in der API und in `session_message` (Mess-Task 14, gemessen 2026-09-18). Für claude liest `last_error`
-die Session wie heute aus dem Listing. `export.opencode_messages` liest die Zeilen der Session aus
-`session_message` nach `seq` und gibt je Zeile `data` samt `type` aus der Spalte zurück (die Form der
-API-Einträge). Es öffnet `opencode.db` mit `mode=ro` ohne `immutable=1`: mit `immutable` liest SQLite
-die WAL-Datei nicht und sieht die jüngsten Nachrichten nicht (auf einer WAL-Datenbank nachgestellt,
-2026-09-18) — genau die des abgestürzten Auftrags, nach dessen Fehler gesucht wird.
+in der API und in `session_message` (Mess-Task 14, gemessen 2026-09-18). Für opencode geben `last_error`
+und `export.session_error` die Einträge aber an `export.find_entry_error`, das `find_error` nur die
+Fehlerschlüssel auf oberster Ebene jedes Eintrags zeigt (Final-Review von Plan AB): ein gescheiterter
+Tool-Aufruf steht unter 2.0 als `content[].state.error` im Eintrag und ist kein Fehler des Agents.
+Für claude liest `last_error` die Session wie heute aus dem Listing. `export.opencode_messages` liest
+die Zeilen der Session aus `session_message` nach `seq` und gibt je Zeile `data` samt `type` aus der
+Spalte zurück (die Form der API-Einträge). Es öffnet `opencode.db` mit `mode=ro` ohne `immutable=1`:
+mit `immutable` liest SQLite die WAL-Datei nicht und sieht die jüngsten Nachrichten nicht (auf einer
+WAL-Datenbank nachgestellt, 2026-09-18) — genau die des abgestürzten Auftrags, nach dessen Fehler
+gesucht wird.
 
 Die Blockade-Prüfung der Härtung bleibt, wo sie ist: vor `/clear` im Zweig „vorhandener Agent“ und in
 jeder Runde von `await_task` vor der Klingel. `capture_session` liest nur und läuft nach dieser
@@ -557,7 +583,7 @@ Laufzeit.
 
 | Verbraucher | `consumer` | Modell | Pflichtparameter | Nachgerechnete Requests |
 |---|---|---|---|---|
-| opencode-Rolle | Rollenname | Modell, mit dem der Agent startet (`[roles.<role>].model`), nur mit Präfix `openrouter/`, ohne das Präfix | `tools` | `step-finish`-Teile der letzten `mix_sessions` Sessions in `opencode.db` mit `session.agent = <role>` |
+| opencode-Rolle | Rollenname | Modell, mit dem der Agent startet (`[roles.<role>].model`), nur mit Präfix `openrouter/`, ohne das Präfix | `tools` | `assistant`-Schritte (§7.2 Schritt 1) der letzten `mix_sessions` Sessions in `session_v2` von `opencode.db` mit `agent = <role>` |
 | Commit-Generator, Judge | `llm:<slug>` | aufgelöstes `model` und `prereview_model` auf Datei-Ebene (config > Overlay > eingebauter Default), Slug wie konfiguriert | `reasoning` | `request_obs` mit `source = 'llm'` und `loader` = diesem `consumer` aus den letzten `history_days` (§7.1); sonst Default-Request aus `llm_mix_*` |
 
 Ausgelassen: `kind = "claude"`, opencode-Rollen ohne Präfix `openrouter/`, ein Orchestrator mit
@@ -587,12 +613,15 @@ Agents.
    `min_throughput_p50`; `latency_p50_ms / 1000 ≤ max_latency_p50_s`. Fehlt jeder Messwert zu einer
    gesetzten Schwelle, ist sie nicht bestanden.
 4. **Requests:** die Requests aus §6.2, je Request `at` (UTC), `input`, `cache_read`, `cache_write`
-   und `output` (Ausgabe plus Reasoning). opencode: die letzten `mix_sessions` Sessions (`mode=ro`)
-   mit passendem `session.agent` und `json_extract(model, '$.id') = <slug>`, nach `time_updated`
-   absteigend, dann ihre `step-finish`-Teile. Keine Requests oder Tokensumme 0 → ein
-   Default-Request zum Zeitpunkt jetzt mit `P = default_prompt_tokens` Prompt-Tokens: opencode
-   verteilt `P` im Verhältnis `mix_input : mix_cache_read : mix_cache_write`, normiert auf deren Summe,
-   und setzt `output = P · mix_output / (mix_input + mix_cache_read + mix_cache_write)`; `llm:` setzt
+   und `output` (Ausgabe plus Reasoning). opencode: die letzten `mix_sessions` Sessions in
+   `session_v2` (`mode=ro` ohne `immutable`) mit passendem `agent`,
+   `json_extract(model, '$.providerID') = 'openrouter'` und `json_extract(model, '$.id') = <slug>`
+   (`variant` spielt keine Rolle), nach `time_updated` absteigend, dann ihre Requests aus
+   `session_message` wie in §7.2 Schritt 1 (`at` = Beginn des Schritts). Keine Requests oder
+   Tokensumme 0 → ein Default-Request zum Zeitpunkt jetzt mit `P = default_prompt_tokens`
+   Prompt-Tokens: opencode verteilt `P` im Verhältnis `mix_input : mix_cache_read : mix_cache_write`,
+   normiert auf deren Summe, und setzt
+   `output = P · mix_output / (mix_input + mix_cache_read + mix_cache_write)`; `llm:` setzt
    `input = P` und `output = P · llm_mix_output / llm_mix_input`.
 5. **Mischpreis** (`pricing.py`): Je Request gelten die Basispreise, darüber in Reihenfolge jeder
    Eintrag aus `overrides_json`, dessen Bedingungen alle zutreffen — `min_prompt_tokens` <
@@ -723,7 +752,7 @@ dazu.
 ### 7.1 Tabellen
 
 Gleiche Datenbank, gleiche `user_version = 1`: v1.0 ist nie ausgeliefert worden. Alle `REAL`-Zeitstempel
-sind Epoch-Sekunden UTC; nur `ingested_until` ist wie `part.time_created` in Millisekunden.
+sind Epoch-Sekunden UTC; nur `ingested_until` ist wie `session_message.time_created` in Millisekunden.
 
 ```sql
 CREATE TABLE price_log (            -- Änderungsprotokoll der Preise, keine Zeile je Abruf
@@ -746,16 +775,16 @@ CREATE TABLE session_bind (         -- opencode-Session → Herdr-Agent
   session_id     TEXT PRIMARY KEY,
   agent          TEXT NOT NULL,
   bound_at       REAL NOT NULL,
-  ingested_until INTEGER NOT NULL DEFAULT 0  -- part.time_created (ms) des zuletzt übernommenen Requests
+  ingested_until INTEGER NOT NULL DEFAULT 0  -- session_message.time_created (ms) des zuletzt übernommenen Requests
 );
 CREATE TABLE request_obs (          -- ein beobachteter Request
   source         TEXT NOT NULL,     -- 'opencode' | 'llm'
-  ref            TEXT NOT NULL,     -- part.id | OpenRouter-Generation-ID
+  ref            TEXT NOT NULL,     -- session_message.id | OpenRouter-Generation-ID
   loader         TEXT NOT NULL,     -- Agentenname oder 'llm:<slug>' (wie load_log)
   model          TEXT NOT NULL,
   tag            TEXT,              -- Spitze aus load_log zum Zeitpunkt at
   provider_name  TEXT,              -- nur llm: wer tatsächlich bedient hat
-  at             REAL NOT NULL,     -- Epoch-Sekunden UTC
+  at             REAL NOT NULL,     -- Epoch-Sekunden UTC; opencode: Beginn des Schritts
   input INTEGER, cache_read INTEGER, cache_write INTEGER, output INTEGER,
   tps            REAL,              -- nur opencode: Näherung (§7.2); llm: leer
   predicted_cost REAL,              -- Kosten zum Preis von tag zum Zeitpunkt at (§6.3 Schritt 5)
@@ -781,15 +810,21 @@ CREATE TABLE activity_day (         -- nur mit $OPENROUTER_MANAGEMENT_KEY
 
 `observe.collect(with_activity)`:
 
-1. **opencode:** Für jede Session in `session_bind` die `step-finish`-Teile aus `opencode.db`
-   (`mode=ro`) mit `time_created > ingested_until`, nur bei `session.model` mit `providerID`
-   `openrouter`. Je Teil eine Zeile in `request_obs`: `loader` = Agent, `model` = Slug,
-   `at` = `time_created / 1000`, Tokens aus `tokens` (`output` = Ausgabe plus Reasoning), `tag` aus der
-   `load_log`-Zeile des Agents mit `model` = Slug, die `at` enthält. `tps` = `output` / (Ende − Beginn)
-   des Schritts in Sekunden;
-   Beginn = frühestes `time.start` seiner `text`- und `reasoning`-Teile, sonst `time_created` seines
-   ersten Teils; Ende = spätestes `time.end`, sonst `time_created` seines letzten Tool-Teils. Unter
-   20 Ausgabetokens oder 0,2 s bleibt `tps` leer. Danach `ingested_until` fortschreiben.
+1. **opencode:** Für jede Session in `session_bind` ihre Requests aus `opencode.db` (`mode=ro` ohne
+   `immutable`, wie `export.opencode_messages`, §5): Zeilen in `session_message` mit
+   `type = 'assistant'`, gesetztem `data.time.completed`, nicht leerem `data.tokens`
+   (`data.tokens.input` vorhanden) und `time_created > ingested_until`, nur bei `session_v2.model` mit `providerID` `openrouter`. Ein
+   Schritt, der noch läuft, zählt nicht; die Schritte einer Session laufen nacheinander, ein unfertiger
+   ist also der jüngste seiner Session und wird beim nächsten `collect` übernommen. Je Request eine
+   Zeile in `request_obs`: `ref` = `session_message.id`, `loader` = Agent, `model` = Slug,
+   `at` = `time_created / 1000` (Beginn des Schritts; unter 1.x war es das Ende), Tokens aus
+   `data.tokens` (`output` = Ausgabe plus Reasoning), `tag` aus der `load_log`-Zeile des Agents mit
+   `model` = Slug, die `at` enthält. `tps` = `output` / (Ende − Beginn) des Schritts in Sekunden;
+   Beginn = frühestes `time.created` seiner `reasoning`-Teile, sonst `time.streamed`; Ende = spätestes
+   der `time.completed` seiner `reasoning`-Teile und der `time.created` seiner `tool`-Teile, ohne
+   `tool`-Teile `time.completed` des Eintrags — der schließt die Tool-Ausführung ein (§2.6). Ohne
+   Beginn, unter 20 Ausgabetokens oder 0,2 s bleibt `tps` leer. Danach `ingested_until` auf
+   `time_created` des zuletzt übernommenen Requests fortschreiben.
 2. **llm:** Zeilen ohne `tag` bekommen die Spitze der `load_log`-Zeile von `llm:<model>` mit gleichem
    `model`, die `at` enthält.
 3. **Vorhersage:** Zeilen ohne `predicted_cost` bekommen die Kosten nach §6.3 Schritt 5 mit der
@@ -808,7 +843,8 @@ CREATE TABLE activity_day (         -- nur mit $OPENROUTER_MANAGEMENT_KEY
 
 Ungebundene Sessions (interaktives opencode, der Orchestrator, Aufträge, deren Session weder beim
 Start noch über `capture_session` bekannt wurde) werden nicht erfasst. Eine Latenz wird nicht gemessen
-(§2.4).
+(§2.4, §12), auch nicht aus dem Abstand zwischen `time.created` eines Schritts und seinem ersten
+Inhaltsteil unter 2.0 (§2.6).
 
 ### 7.3 Kennzahlen und Rückkopplung
 
@@ -816,7 +852,7 @@ Start noch über `capture_session` bekannt wurde) werden nicht erfasst. Eine Lat
 
 | Kennzahl | Berechnung |
 |---|---|
-| `tps_own`, `n_tps` | Median und Anzahl von `request_obs.tps` mit diesem `model` und `tag` |
+| `tps_own`, `n_tps` | Median und Anzahl von `request_obs.tps` mit diesem `model` und `tag`; Zeilen mit leerem `tps` (§7.2) zählen nicht |
 | `cost_factor`, `n_cost` | Σ Ist / Σ Vorhersage über zwei Quellen. Saubere Tage (§7.4), deren `request_obs` dieses Tag tragen: Ist = Σ `usage` des Modells an diesem Datum, Vorhersage = Σ `predicted_cost` aller `request_obs` des Modells an diesem Datum (beide Quellen), Anzahl = deren Requests. Alle übrigen Tage: `llm`-Zeilen dieses Tags mit `actual_cost` und `predicted_cost`, je Zeile ein Request — an einem sauberen Tag zählen sie nur über den Tag. Σ Vorhersage = 0 → kein Faktor |
 | `fallback_share` | Saubere Tage: Anteil der `requests` bei einem anderen `provider_name` als `endpoint.provider_name` des Tags. Alle übrigen Tage: Anteil der `llm`-Zeilen dieses Tags mit anderem `provider_name`; Zeilen ohne `provider_name` zählen nicht. Beides nach Requests gewichtet; an einem sauberen Tag zählen `llm`-Zeilen nur über den Tag. Anbieter-Namen aus Chat-Antwort, Endpoint und `/activity` werden normalisiert verglichen (Kleinbuchstaben, nur `a–z` und `0–9`: `GMICloud` = `GMI Cloud`; §10, Mess-Task 11) |
 | `discount_since` | ist der `discount` der jüngsten `price_log`-Zeile > 0: `first_seen` der ältesten Zeile der ununterbrochenen Folge mit genau diesem `discount`; sonst leer |
@@ -837,13 +873,13 @@ Wirkung auf die Rangregel:
 
 Ein UTC-Datum ist für ein Modell **sauber**, wenn alle Bedingungen gelten: Für (Datum, Modell) gibt es
 Zeilen in `activity_day` — das heutige Datum ist also nie sauber, ohne `$OPENROUTER_MANAGEMENT_KEY`
-kein Datum. `opencode.db` ist lesbar, und jede Session darin mit diesem Modell (`providerID`
-`openrouter`) und einem `step-finish` an diesem Datum steht in `session_bind`. Jede `request_obs`-Zeile
-des Modells an diesem Datum hat `tag` und `predicted_cost`, und alle tragen dasselbe `tag`. Der erste
-Tag des Fensters (`history_days` zurück) ist nie sauber: er ist nur angeschnitten, und seine frühen
-Requests fehlen in `request_obs`. Nutzung desselben Keys außerhalb dieses Rechners bleibt unsichtbar
-(§15); Sessions des Orchestrators und interaktive opencode-Sessions mit demselben Modell machen ein
-Datum unsauber (§12).
+kein Datum. `opencode.db` ist lesbar, und jede Session in `session_v2` mit diesem Modell (`providerID`
+`openrouter`) und einem Request (§7.2 Schritt 1) an diesem Datum steht in `session_bind`. Jede
+`request_obs`-Zeile des Modells an diesem Datum hat `tag` und `predicted_cost`, und alle tragen
+dasselbe `tag`. Der erste Tag des Fensters (`history_days` zurück) ist nie sauber: er ist nur
+angeschnitten, und seine frühen Requests fehlen in `request_obs`. Nutzung desselben Keys außerhalb
+dieses Rechners bleibt unsichtbar (§15); Sessions des Orchestrators und interaktive opencode-Sessions
+mit demselben Modell machen ein Datum unsauber (§12).
 
 Warnungen gelten je Verbraucher (`consumer`, Modell) für die aktuelle Soll-Spitze und die Spitzen der
 letzten `history_days` aus den `load_log`-Zeilen seiner Lader (bei einer Rolle: gleiche `role`, bei
@@ -914,19 +950,22 @@ Tests für `providers/` liegen in `tests/providers/test_<modul>.py` (mit `__init
   `llm_mix_*`. Fixture qwen3-coder/`alibaba/opensource` vom 2026-09-15.
 - `rank`: Fixtures aus den Messungen von §2 (deepseek-v3.2 mit und ohne Key, GLM 4.6 mit
   `status` −2/−5, gemini-3.8-flash mit Tier-Endpoints, ein Endpoint mit `perf_last_30m_by_workload`);
-  eine Fixture-`opencode.db` mit `session`, `message` und `part`; Tabellentests für Abruf nur bei
+  eine Fixture-`opencode.db` mit `session_v2` und `session_message` in der Form von 2.0 (§2.6, auch
+  `model` mit und ohne `variant`); Tabellentests für Abruf nur bei
   veralteten Daten, Filter, Schwellen mit effektivem Durchsatz, fehlende Messwerte, Nachrechnung,
   effektiver Mischpreis mit gekapptem Faktor, `should_switch` (keine Zeile für ein neues Modell der
   Rolle), `max_price` bei `max_price_factor` 0 und > 0, Einheiten (`preferred_max_latency` in s),
   `no_key`, `no_candidate`; dieselbe Rolle mit zwei Modellen (zwei Projekte): zwei Zeilen, eine
   `<role>.json` mit zwei Blöcken, ein Wechsel schreibt die Datei aus allen Zeilen der Rolle neu.
 - `observe`: dieselbe Fixture-`opencode.db`; nur gebundene Sessions, Wasserstand `ingested_until`,
-  `tag` aus `load_log`, `predicted_cost` aus der `price_log`-Zeile zum Zeitpunkt, tok/s-Näherung mit
-  den Grenzen 20 Tokens und 0,2 s; `llm`-Zeilen bekommen `tag`; `/activity`-Fixture (datiert) mit zwei
+  ein laufender Schritt (ohne `time.completed`) erst beim nächsten `collect` übernommen, `tag` aus
+  `load_log`, `predicted_cost` aus der `price_log`-Zeile zum Zeitpunkt, tok/s-Näherung (Beginn aus
+  `reasoning` oder `time.streamed`, ohne Beginn leer; Ende mit und ohne `tool`-Teile) mit den Grenzen
+  20 Tokens und 0,2 s; `llm`-Zeilen bekommen `tag`; `/activity`-Fixture (datiert) mit zwei
   Endpoints desselben `provider_name`, höchstens ein Abruf je UTC-Tag, keiner ohne Key oder ohne
   `with_activity`; saubere und unsaubere Tage (ohne `activity_day`-Zeilen, heute, mit leerem `tag`, bei unlesbarer
-  `opencode.db`); `time_created` in ms gegen Zeitstempel in Sekunden; `tag` nur aus `load_log`-Zeilen
-  desselben Modells; `cost_factor` mit `min_samples`, Kappung und
+  `opencode.db`); `session_message.time_created` in ms gegen Zeitstempel in Sekunden; `tag` nur aus
+  `load_log`-Zeilen desselben Modells; `cost_factor` mit `min_samples`, Kappung und
   Σ Vorhersage 0; `fallback_share`; `discount_since`, `discount_ended` ab `written_at`; alle Warnungen
   aus §7.4 je (`consumer`, Modell); Aufräumen nach `history_days` samt offener `load_log`-Zeilen von
   Agents ohne Requests (nie `llm:`) und `.secret`- und `.session`-Dateien nach mtime.
@@ -999,8 +1038,9 @@ Tests für `providers/` liegen in `tests/providers/test_<modul>.py` (mit `__init
    noch in `pane process-info`, und zeigt `process-info` die Oberfläche im Vordergrund mit `--server`,
    URL, `--session` und S als je eigenem `argv`-Element?
 5. opencode-Version ≥ 2.0.6; die Tabellen `session_v2` und `session_message` und die Felder eines
-   `assistant`-Eintrags (`tokens`, `cost`, `time`, `content`) sind für 2.0.6 gemessen (§2.6) und werden
-   bei jeder anderen Version erneut gemessen.
+   `assistant`-Eintrags (`tokens`, `cost`, `time`, `content`) sind für 2.0.6 gemessen, dazu für 2.0.8
+   die Zeiten der `reasoning`- und `tool`-Teile, aus denen §7.2 `tps` rechnet (§2.6); alles wird bei
+   jeder anderen Version erneut gemessen.
 6. Registry-Einträge von lean-ctx vor und nach zehn `POST /api/location/reload` zählen (nur
    beobachten).
 7. Gilt `discount` auch für die Preise in `overrides`? Einen Endpoint mit beidem suchen; bis dahin
@@ -1013,9 +1053,9 @@ Tests für `providers/` liegen in `tests/providers/test_<modul>.py` (mit `__init
    Prompt `working` und dann `done`? Welche Form hat `GET /api/session/active`, und nennt es während
    des Laufs genau diese Session? Nach getipptem `/clear` und einem getippten Prompt: nennt `active`
    die neue Session, und tragen beide in `session_v2` `agent` = Rolle und dasselbe Modell?
-10. Liegt die tok/s-Näherung aus `opencode.db` für eine Spitze in der Größenordnung ihres
-    OpenRouter-p50? Weicht sie systematisch ab, legt der Plan fest, dass `tps_own` nur für `tps_drift`
-    zählt und nicht in §6.3/§6.4.
+10. Liegt die tok/s-Näherung aus `opencode.db` (Regel in §7.2, Werte vom 2026-09-19 in §2.6) für eine
+    Spitze in der Größenordnung ihres OpenRouter-p50? Weicht sie systematisch ab, legt der Plan fest,
+    dass `tps_own` nur für `tps_drift` zählt und nicht in §6.3/§6.4.
 11. Schreiben `provider` in der Chat-Antwort, `provider_name` der Endpoints und `provider_name` in
     `/activity` denselben Anbieter gleich, und ist `model` in `/activity` der Slug oder ein Permaslug?
     Weichen sie ab, legt der Plan die Zuordnung fest — sonst zählt jeder `llm`-Request als
@@ -1030,6 +1070,8 @@ Tests für `providers/` liegen in `tests/providers/test_<modul>.py` (mit `__init
 14. Wie steht ein Fehler einer Session (etwa ein Modell, das kein Anbieter bedient) in
     `GET /api/session/{S}/message` und in `session_message.data` von `opencode.db`, und findet
     `export.find_error` ihn in beiden? Falls nicht, legt der Plan fest, wie `last_error` ihn liest.
+    (Gemessen 2026-09-18; `last_error` liest seit dem Final-Review von Plan AB über
+    `export.find_entry_error`, §5.)
 15. Läuft lean-ctx als Kind des Hintergrund-`serve`, und löst `join.resolve_agent_id` seine
     `agent_id` über den Ahnenbaum des Panes auf? Überleben PID der Oberfläche und `agent_id` ein
     getipptes `/clear` (wie in `2026-09-01-lean-herdr-design.md` für 1.x gemessen)? Endet `serve` mit
@@ -1096,6 +1138,9 @@ Tests für `providers/` liegen in `tests/providers/test_<modul>.py` (mit `__init
 - `dependencies = []` bleibt; der Commit-Pfad nutzt nur stdlib und wirft nie.
 - Geheimnisse stehen nie in `argv`, nie im Scrollback, nie in einem workspaceweiten `env`; der
   Management-Key steht nur in der Umgebung.
+- Setzt die Umgebung des Panes `OPENCODE_PASSWORD` (etwa aus einem Shell-Profil), hat dieser Alias
+  Vorrang vor dem `OPENCODE_SERVER_PASSWORD` aus `setup` (§2.6, §4.1), und jeder opencode-Pane endet
+  mit `opencode_no_server`; `INSTALL.md` warnt davor, `setup` bleibt unverändert.
 - Code, Kommentare, Tests, README, INSTALL und Commits Englisch; diese Spec Deutsch.
 - Eingecheckte Kopien bleiben byte-identisch mit ihren Templates.
 - Messwerte und Preise in Tests tragen ihr Datum.
@@ -1115,7 +1160,8 @@ Tests für `providers/` liegen in `tests/providers/test_<modul>.py` (mit `__init
   Liste bedient.
 - `llm generate` sendet das `provider`-Objekt seines Modells.
 - Nach zwei Dispatches an denselben Worker stehen seine Requests mit `tag` und `predicted_cost` in
-  `request_obs`; `providers list` zeigt für die Spitze `n_tps > 0`.
+  `request_obs`; `providers list` zeigt für die Spitze `n_tps > 0` (dafür braucht mindestens ein
+  Schritt einen `reasoning`-Teil oder `time.streamed`, §7.2).
 - Nach `llm generate` steht eine `request_obs`-Zeile mit `provider_name` und `actual_cost`;
   `providers list` zeigt `n_cost ≥ 1` für die Spitze des `llm:`-Verbrauchers.
 - Zwei Abrufe ohne Preisänderung ergeben eine `price_log`-Zeile mit fortgeschriebenem `last_seen`.
