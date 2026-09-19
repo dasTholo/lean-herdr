@@ -493,6 +493,19 @@ def test_bind_never_raises(data_dir, monkeypatch, broken):
     hooks.bind(AGENT)
 
 
+def test_a_newer_store_gets_no_binding_and_bind_raises_nothing(data_dir):
+    """Spec 8: a foreign version makes the file unusable -- `bind` leaves it alone."""
+    a_store()
+    raw = sqlite3.connect(store.path())
+    raw.execute("PRAGMA user_version = 2")
+    raw.commit()
+    session_file(AGENT, "ses_9")
+    hooks.bind(AGENT)
+    count = raw.execute("SELECT COUNT(*) FROM session_bind").fetchone()[0]
+    raw.close()
+    assert count == 0
+
+
 def test_bind_waits_for_a_writer_as_long_as_every_writer_does(data_dir, monkeypatch):
     """`collect` holds the write lock while it reads opencode.db (spec v1.7).
 

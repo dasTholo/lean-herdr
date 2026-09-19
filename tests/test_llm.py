@@ -1309,6 +1309,19 @@ def test_the_answer_is_recorded_as_one_llm_request(no_store):
     assert (row["tag"], row["predicted_cost"], row["tps"]) == (None, None, None)
 
 
+def test_an_empty_answer_is_none_and_still_recorded(no_store):
+    """OpenRouter billed the request whatever its text: the cost counts, the commit gets None."""
+    from lean_herdr.providers import store
+
+    store.connect().close()
+    empty = {**SERVED_2026_09_18, "choices": [{"message": {"content": ""}}]}
+    assert served(no_store, SpyRequest(empty)) is None
+    con = store.connect()
+    [row] = store.observations(con, "google/gemini-3.8-flash", since=0.0)
+    con.close()
+    assert row["actual_cost"] == pytest.approx(0.000123)
+
+
 def test_a_record_that_raises_changes_no_answer(no_store, monkeypatch):
     from lean_herdr.providers import store
 

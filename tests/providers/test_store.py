@@ -248,6 +248,23 @@ def test_a_repeated_price_moves_last_seen_and_a_changed_one_opens_a_row(data_dir
     con.close()
 
 
+def test_a_price_that_comes_back_opens_a_row_of_its_own(data_dir):
+    """A, B, A: the third fetch compares with the newest row, B, not with any earlier one."""
+    con = store.connect()
+    for at, prompt in [(10.0, 1e-7), (20.0, 2e-7), (30.0, 1e-7)]:
+        with store.transaction(con):
+            store.replace_endpoints(
+                con, "a/m", [endpoint_row("x/fp8", prompt=prompt)], fetched_at=at
+            )
+    history = store.price_log(con, "a/m", "x/fp8")
+    assert [(r["first_seen"], r["prompt"]) for r in history] == [
+        (10.0, 1e-7),
+        (20.0, 2e-7),
+        (30.0, 1e-7),
+    ]
+    con.close()
+
+
 def test_a_session_binding_is_an_upsert_that_keeps_its_watermark(data_dir):
     con = store.connect()
     with store.transaction(con):
@@ -373,6 +390,8 @@ def test_an_answer_without_cache_details_or_provider_still_counts(data_dir):
 
 
 def test_recording_never_creates_the_file(data_dir):
+    """The directory there, as a pane's own files leave it: only `mode=rw` without `c` helps."""
+    store.path().parent.mkdir(parents=True)
     store.record_llm_request("a/m", ANSWER_2026_09_18)
     assert not store.path().exists()
 

@@ -6,10 +6,11 @@ Moments are 2026-09-14 12:00 UTC and around it; prices are per token, as the end
 import json
 import os
 import sqlite3
+import time
 
 import pytest
 
-from lean_herdr import opencode
+from lean_herdr import opencode, openrouter
 from lean_herdr.providers import observe, store
 from lean_herdr.settings import ProvidersSettings
 from tests.providers.helpers import endpoint_row, fixture
@@ -251,8 +252,9 @@ def test_only_a_finished_assistant_step_with_tokens_is_a_request(con, tmp_path, 
         ),
         (Step(NOON_MS, 5, 100, tool_at_ms=NOON_MS + 2_000), None),
         (Step(NOON_MS, 5, 100, completed_ms=NOON_MS + 2_000), None),
-        (Step(NOON_MS, 5, 19, reasoning_ms=(NOON_MS, NOON_MS + 1_000)), None),
-        (Step(NOON_MS, 5, 100, reasoning_ms=(NOON_MS, NOON_MS + 199)), None),
+        (Step(NOON_MS, 5, 20, reasoning_ms=(NOON_MS, NOON_MS + 200)), 100.0),
+        (Step(NOON_MS, 5, 19, reasoning_ms=(NOON_MS, NOON_MS + 200)), None),
+        (Step(NOON_MS, 5, 20, reasoning_ms=(NOON_MS, NOON_MS + 199)), None),
     ],
     ids=[
         "reasoning-to-the-steps-end",
@@ -261,8 +263,9 @@ def test_only_a_finished_assistant_step_with_tokens_is_a_request(con, tmp_path, 
         "a-tools-run-is-left-out",
         "tool-without-a-begin",
         "text-without-a-begin",
-        "under-20-tokens",
-        "under-0.2-s",
+        "20-tokens-over-0.2-s",
+        "19-tokens",
+        "199-ms",
     ],
 )
 def test_a_steps_tok_per_second(con, tmp_path, step, expected):
@@ -309,6 +312,18 @@ def test_an_llm_row_gets_its_tag_and_every_tagged_row_its_predicted_cost(con, no
     assert (by_ref["gen-early"]["tag"], by_ref["gen-early"]["predicted_cost"]) == (None, None)
     assert by_ref["gen-1"]["tag"] == "gmicloud/fp8"
     assert by_ref["gen-1"]["predicted_cost"] == pytest.approx(1000 * 2e-7 + 500 * 2e-8 + 100 * 3e-7)
+
+
+def test_a_tagged_opencode_step_gets_its_predicted_cost(con, tmp_path):
+    """Not only `llm` rows: an opencode step, tagged when taken over, is priced as well."""
+    db = one_session(tmp_path, Step(at_ms=NOON_MS, input=1000, output=100))
+    priced(con, at=NOON - 600, prompt=2e-7, completion=3e-7)
+    loaded(con, AGENT, "gmicloud/fp8", at=NOON - 60)
+    bound(con, "ses_1")
+    collect(con, db)
+    [row] = rows(con)
+    assert (row["source"], row["tag"]) == ("opencode", "gmicloud/fp8")
+    assert row["predicted_cost"] == pytest.approx(1000 * 2e-7 + 100 * 3e-7)
 
 
 def test_the_prediction_takes_the_price_that_held_at_the_time(con, no_opencode_db):
@@ -365,12 +380,12 @@ def test_activity_is_fetched_with_the_management_key_and_summed_per_provider(con
     assert url == "https://openrouter.ai/api/v1/activity"
     assert headers == {"Authorization": "Bearer mk-test"} and timeout == 3.0
     assert billed(con) == {
-        ("2026-09-14", "GMICloud"): (40, 0.0104),
-        ("2026-09-14", "DeepInfra"): (5, 0.003),
-    }, "two DeepInfra endpoints, one row"
+        ("2026-09-14", "gmicloud/fp8"): (40, 0.0104),
+        ("2026-09-14", "deepinfra/fp4"): (5, 0.003),
+    }, "two endpoints under one tag, one row"
     assert billed(con, "google/gemini-3.8-flash") == {
-        ("2026-09-13", "Google AI Studio"): (12, 0.0031)
-    }
+        ("2026-09-13", "google-ai-studio"): (12, 0.0031)
+    }, "the slug out of `model`, never the dated `model_permaslug`"
 
 
 def test_activity_is_fetched_at_most_once_a_utc_day(con, no_opencode_db):
@@ -394,6 +409,53 @@ def test_no_activity_without_the_key_or_without_asking(con, no_opencode_db):
     )
     assert collect(con, no_opencode_db, with_activity=False, request=answer, env=MANAGEMENT) is None
     assert answer.calls == []
+
+
+@pytest.fixture
+def berlin():
+    """A local zone ahead of UTC: 23:30 UTC is the next day there already."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("TZ", "Europe/Berlin")
+        time.tzset()
+        yield
+    time.tzset()
+
+
+def test_the_once_a_day_check_counts_utc_days_not_local_ones(con, no_opencode_db, berlin):
+    """2026-09-14 23:30 and 2026-09-15 00:30 UTC: one day in Berlin, two in UTC."""
+    answer = Activity(fixture("activity-2026-09-15.json"))
+    for moment in (NOON + 41_400, NOON + 45_000):
+        collect(con, no_opencode_db, with_activity=True, request=answer, env=MANAGEMENT, now=moment)
+    assert len(answer.calls) == 2
+
+
+def test_the_management_key_comes_out_of_the_environment(con, no_opencode_db, monkeypatch):
+    answer = Activity(fixture("activity-2026-09-15.json"))
+    monkeypatch.setenv(observe.MANAGEMENT_KEY_ENV, "mk-env")
+    assert collect(con, no_opencode_db, with_activity=True, request=answer, env=None) == "ok"
+    assert [headers for _, headers, _ in answer.calls] == [{"Authorization": "Bearer mk-env"}]
+
+
+def test_the_management_key_is_stripped(con, no_opencode_db):
+    answer = Activity(fixture("activity-2026-09-15.json"))
+    env = {observe.MANAGEMENT_KEY_ENV: " mk-test \n"}
+    assert collect(con, no_opencode_db, with_activity=True, request=answer, env=env) == "ok"
+    assert [headers for _, headers, _ in answer.calls] == [{"Authorization": "Bearer mk-test"}]
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {openrouter.KEY_ENV: "sk-test"},
+        {observe.MANAGEMENT_KEY_ENV: 'mk"x'},
+        {observe.MANAGEMENT_KEY_ENV: "mk\\x"},
+    ],
+    ids=["the-api-key-alone", "a-quote", "a-backslash"],
+)
+def test_no_usable_management_key_asks_nothing(con, no_opencode_db, env):
+    answer = Activity(fixture("activity-2026-09-15.json"))
+    status = collect(con, no_opencode_db, with_activity=True, request=answer, env=env)
+    assert (status, answer.calls) == ("no_management_key", [])
 
 
 @pytest.mark.parametrize(
