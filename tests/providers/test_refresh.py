@@ -217,7 +217,7 @@ def test_one_role_on_two_models_keeps_two_rows_and_one_file_with_both(
     refreshed("builder", GLM, no_auth=no_auth, db=no_opencode_db)
     assert set(config("builder")["provider"]["openrouter"]["models"]) == {DEEPSEEK, GLM}
     assert target_row("builder", DEEPSEEK)["top_tag"] == "gmicloud/fp8"
-    assert target_row("builder", GLM)["top_tag"] == "baseten/fp8"
+    assert target_row("builder", GLM)["top_tag"] == "z-ai/fp8"
 
 
 def test_a_switch_rewrites_the_file_out_of_every_row_of_the_role(data_dir, no_auth, no_opencode_db):
@@ -229,7 +229,7 @@ def test_a_switch_rewrites_the_file_out_of_every_row_of_the_role(data_dir, no_au
     )
     models = config("builder")["provider"]["openrouter"]["models"]
     assert models[DEEPSEEK]["options"]["provider"]["order"] == ["novita/fp8"]
-    assert models[GLM]["options"]["provider"]["order"][0] == "baseten/fp8"
+    assert models[GLM]["options"]["provider"]["order"][0] == "z-ai/fp8"
 
 
 def test_an_llm_consumer_writes_no_file_and_switches_its_load_row(
