@@ -359,10 +359,11 @@ def _day(at: float) -> str:
 
 
 def _activity_rows(raw: str | None, names: Mapping[str, str]) -> list[dict[str, Any]] | None:
-    """`/activity`'s `data[]` summed per (date, model, provider) -- None for any other body.
+    """`/activity`'s `data[]` summed per date, model and tag -- None for any other body.
 
-    One row there per endpoint, so several endpoints of one provider make several rows (spec
-    7.2 step 4). `names` renames a model to the slug the rest of the store uses.
+    One row there per endpoint, named by its tag in `provider_name` (spec v1.6); endpoints
+    that share a tag are summed into one row (spec 7.2 step 4). `names` renames a model to
+    the slug the rest of the store uses.
     """
     found = _data(raw).get("data") if raw is not None else None
     if not isinstance(found, list):
@@ -633,7 +634,7 @@ def warnings(
     else:
         loads = store.loads_since(con, model, since, loader=consumer)
     tags = [target["top_tag"]] if target is not None else []
-    tags += [row["top_tag"] for row in loads if row["top_tag"] and row["top_tag"] not in tags]
+    tags += [row["top_tag"] for row in loads if row["top_tag"]]
     tags = list(dict.fromkeys(tags))
     p50 = {row["tag"]: row["throughput_p50"] for row in store.endpoints(con, model)}
     found: list[dict[str, Any]] = []

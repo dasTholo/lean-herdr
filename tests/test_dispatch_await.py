@@ -1131,7 +1131,7 @@ def test_remember_needs_a_key_and_a_message(capsys):
     assert "remember needs --key" in json.loads(capsys.readouterr().out)["error"]
 
 
-# -- the session binding (plan D) ------------------------------------------------
+# -- the session binding (plan D) -----------------------------------------------------
 
 
 def bound_to(monkeypatch) -> list[str]:

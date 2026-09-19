@@ -35,7 +35,7 @@ from lean_herdr.settings import (
     read_settings,
 )
 
-#: What `list` says about each endpoint (spec 7.4) -- the measures neutral until part D.
+#: What `list` says about each endpoint (spec 7.4).
 ENDPOINT_FIELDS = (
     "tag",
     "provider_name",
