@@ -60,12 +60,14 @@ from lean_herdr.settings import (
     ROLE_RE,
     SETTINGS_PATH,
     LlmSettings,
+    ProvidersSettings,
     RoleSettings,
     SettingsError,
     claude_settings_path,
     llm_settings,
     llm_settings_layered,
     model_warnings,
+    providers_settings,
     read_settings,
     role_for_work,
     role_problem,
@@ -266,6 +268,7 @@ def dispatch(
     registry_path: str | Path | None = None,
     waiter: Callable[..., str | None] = wait_for_agent_id,
     settings: RoleSettings | None = None,
+    providers_cfg: ProvidersSettings | None = None,
 ) -> dict[str, Any]:
     """Build one worker. Never raises; the result carries `ok`.
 
@@ -305,6 +308,12 @@ def dispatch(
         if target_pane is None:
             return _result(False, None, None, error="no_anchor_pane")
 
+    # On the call, never at module level (spec 1.3): `report` imports this module on
+    # every worker step. `feedback` answers only for opencode on an `openrouter/` model.
+    from lean_herdr.providers import hooks
+
+    feedback: dict[str, Any] | None = None
+    exclude: str | None = None
     existing = next((a for a in herdr.agent_list() if a.get("name") == name), None)
     if existing:
         pane = str(existing.get("pane_id") or "")
@@ -316,13 +325,23 @@ def dispatch(
             )
         # Reset between two tasks: /clear caps the context at the base load
         # and triggers NO lifecycle change (H4). opencode drops its session file first.
+        if req.kind == "opencode":
+            # A changed target order reloads the pane's server first (spec 6.5): the reload
+            # answers once the locations are rebuilt, so the session after /clear starts on
+            # the new services. lean-ctx starts anew with it -- `exclude` is its old agent_id.
+            registry = registry_path if registry_path is not None else default_registry_path()
+            reused = hooks.reuse(
+                herdr, existing, req.role, req.model, providers_cfg, registry_path=registry
+            )
+            feedback, exclude = reused.providers, reused.exclude
         opencode.clear(herdr, req.kind, name)
     else:
-        # opencode only: a password and a port for the pane's server. The config
-        # path rides on the split's env below; the password never does.
+        # opencode only: a password and a port for the pane's server, and the role's
+        # target order (spec 6.5). The config path rides on the split's env below; the
+        # password never does.
         launch = opencode.NO_SERVER
         if req.kind == "opencode":
-            launch = opencode.prepare(name, opencode.config_path(req.role))
+            launch, feedback = hooks.launch(root, name, req.role, req.model, providers_cfg)
         pane = (
             herdr.pane_split(
                 target_cwd,
@@ -386,16 +405,19 @@ def dispatch(
             rest = {key: value for key, value in started.items() if key != "ok"}
             return _result(False, pane, None, **rest)
 
-    agent_id = waiter(herdr, name, registry_path=registry_path, timeout_s=cfg.ready_timeout_s)
+    extra = {} if feedback is None else {"providers": feedback}
+    agent_id = waiter(
+        herdr, name, registry_path=registry_path, timeout_s=cfg.ready_timeout_s, exclude=exclude
+    )
     if not agent_id:
-        return _result(False, pane, None, error="no_agent_id")
+        return _result(False, pane, None, error="no_agent_id", **extra)
     # This is the end. The orchestrator creates the order itself, with
     # exactly this `agent` as `--to`: the worker resolves the very same name
     # out of its environment, so the two sides cannot drift. `agent_id`
     # stays in the answer as the readiness receipt -- the agent came up and
     # registered with lean-ctx -- and for the escalation line of the role
     # prompt.
-    return _result(True, pane, agent_id, agent=name)
+    return _result(True, pane, agent_id, agent=name, **extra)
 
 
 @dataclass(frozen=True)
@@ -958,6 +980,7 @@ def _build(
         root=root,
         cwd=root,
         settings=settings,
+        providers_cfg=providers_settings(raw),
     )
     result = {**result, "role": args.command}
     if notes:

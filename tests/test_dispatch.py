@@ -27,10 +27,12 @@ from lean_herdr.opencode import (
     serve_line,
     session_path,
 )
+from lean_herdr.providers.hooks import Reuse
 from lean_herdr.report import resolve_agent
 from lean_herdr.settings import (
     OVERLAY_PATH,
     SETTINGS_PATH,
+    ProvidersSettings,
     RoleSettings,
     claude_settings_path,
     read_settings,
@@ -1730,3 +1732,202 @@ def test_a_blocked_opencode_worker_keeps_its_session_file_and_gets_no_clear(worl
     assert run_dispatch(world, reg=registry(), request=oc_req())["error"] == "agent_blocked"
     assert session_path("builder").exists(), "nothing happens to a worker waiting in a dialog"
     assert not h_proc.called_with("agent", "prompt")
+
+
+# -- the provider choice (plan C) ------------------------------------------
+
+OR_MODEL = "openrouter/deepseek/deepseek-v3.2"
+FEEDBACK = {"refresh": "written", "reload": None, "top": "gmicloud/fp8"}
+EXISTING = {"name": "builder", "pane_id": "w1:p6", "agent_status": "idle"}
+HOOK_CONFIG = Path("/data/opencode/builder.json")
+
+
+def or_request(kind: str = "opencode") -> DispatchRequest:
+    return req(kind=kind, model=OR_MODEL)
+
+
+def hooked_launch(monkeypatch, feedback: dict | None) -> list[tuple]:
+    """`hooks.launch` handing out a real launch -- its port leads to `opencode_server`."""
+    seen: list[tuple] = []
+
+    def launch(root, agent, role, model, providers_cfg, **kwargs):
+        seen.append((root, agent, role, model, providers_cfg, kwargs))
+        return opencode_module.prepare(agent, HOOK_CONFIG), feedback
+
+    monkeypatch.setattr("lean_herdr.providers.hooks.launch", launch)
+    return seen
+
+
+def test_a_new_opencode_pane_starts_through_the_provider_hook(world, opencode_server, monkeypatch):
+    seen = hooked_launch(monkeypatch, dict(FEEDBACK))
+    cfg = ProvidersSettings(auto=True)
+    result = run_dispatch(world, reg=registry(), request=or_request(), providers_cfg=cfg)
+    assert result["ok"] is True, result
+    assert result["providers"] == FEEDBACK
+    assert seen == [(ROOT, "builder", "builder", OR_MODEL, cfg, {})]
+    h_proc, _ = world
+    assert h_proc.called_with("--env", f"{CONFIG_ENV}={HOOK_CONFIG}"), h_proc.flat()
+
+
+def test_the_provider_feedback_rides_on_no_agent_id_too_and_never_sets_ok(
+    world, opencode_server, monkeypatch
+):
+    hooked_launch(monkeypatch, dict(FEEDBACK))
+    result = run_dispatch(world, reg=registry(), request=or_request(), agent_id=None)
+    assert result["ok"] is False and result["error"] == "no_agent_id"
+    assert result["providers"] == FEEDBACK
+
+
+def test_an_opencode_pane_without_an_openrouter_model_carries_no_providers_key(
+    world, opencode_server
+):
+    result = run_dispatch(world, reg=registry(), request=req(kind="opencode"))
+    assert result["ok"] is True and "providers" not in result
+
+
+def test_a_claude_pane_never_asks_the_provider_hook(world, monkeypatch):
+    monkeypatch.setattr(
+        "lean_herdr.providers.hooks.launch",
+        lambda *a, **k: pytest.fail("claude has no provider order"),
+    )
+    result = run_dispatch(world, reg=registry())
+    assert result["ok"] is True and "providers" not in result
+
+
+def reusing(world, monkeypatch, answer):
+    """An existing `builder` in the listing, and `hooks.reuse` answering `answer`."""
+    h_proc, _ = world
+    h_proc.replies = {("agent", "list"): {"result": {"agents": [dict(EXISTING)]}}}
+    seen: list[dict] = []
+
+    def reuse(herdr, entry, role, model, providers_cfg, *, registry_path):
+        seen.append(
+            {
+                "entry": dict(entry),
+                "role": role,
+                "model": model,
+                "cfg": providers_cfg,
+                "registry_path": registry_path,
+                "typed_before": [c for c in h_proc.calls if c[1:3] == ["agent", "prompt"]],
+            }
+        )
+        return answer
+
+    monkeypatch.setattr("lean_herdr.providers.hooks.reuse", reuse)
+    return seen
+
+
+def test_a_reused_opencode_worker_passes_the_reuse_hook_and_is_cleared(world, monkeypatch):
+    answer = Reuse({"refresh": "auto_off", "reload": None, "top": "a/fp8"}, None)
+    seen = reusing(world, monkeypatch, answer)
+    waited: list[dict] = []
+    result = run_dispatch(
+        world,
+        reg=registry(),
+        request=or_request(),
+        waiter=lambda *a, **kw: (waited.append(kw), AGENT_ID)[1],
+    )
+    h_proc, path = world
+    assert seen == [
+        {
+            "entry": EXISTING,
+            "role": "builder",
+            "model": OR_MODEL,
+            "cfg": None,
+            "registry_path": path,
+            "typed_before": [],
+        }
+    ]
+    assert result["providers"] == answer.providers
+    assert any("/clear" in call for call in h_proc.calls), h_proc.flat()
+    assert waited[0]["exclude"] is None
+
+
+def test_the_reload_comes_before_the_clear_and_the_waiter_passes_over_the_old_id(
+    world, monkeypatch
+):
+    """`location/reload` answers once the server rebuilt its locations; /clear only then."""
+    answer = Reuse({"refresh": "written", "reload": "reloaded", "top": "b/fp8"}, "mcp-old")
+    seen = reusing(world, monkeypatch, answer)
+    waited: list[dict] = []
+    result = run_dispatch(
+        world,
+        reg=registry(),
+        request=or_request(),
+        waiter=lambda *a, **kw: (waited.append(kw), AGENT_ID)[1],
+    )
+    h_proc, _ = world
+    assert result["ok"] is True and result["providers"]["reload"] == "reloaded"
+    assert seen[0]["typed_before"] == [], "nothing is typed before the reload"
+    typed = [c[3:5] for c in h_proc.calls if c[1:3] == ["agent", "prompt"]]
+    assert typed == [["builder", "/clear"]]
+    assert waited[0]["exclude"] == "mcp-old"
+
+
+def test_the_reuse_hook_gets_the_default_registry_without_an_injected_one(world, monkeypatch):
+    seen = reusing(world, monkeypatch, Reuse(None, None))
+    h_proc, _ = world
+    dispatch(
+        or_request(),
+        herdr=Herdr(runner=h_proc),
+        root=ROOT,
+        waiter=lambda *a, **kw: AGENT_ID,
+    )
+    assert seen[0]["registry_path"] == dispatch_module.default_registry_path()
+
+
+def test_a_blocked_worker_never_reaches_the_reuse_hook(world, monkeypatch):
+    """The hardening's block check stays first: no refresh, no reload, no clear (spec 1.2 D27)."""
+    h_proc, _ = world
+    h_proc.replies = {
+        ("agent", "list"): {"result": {"agents": [dict(EXISTING, agent_status="blocked")]}},
+        ("agent", "read"): "Allow this command?\n",
+    }
+    monkeypatch.setattr(
+        "lean_herdr.providers.hooks.reuse", lambda *a, **k: pytest.fail("no reuse while blocked")
+    )
+    result = run_dispatch(
+        world,
+        reg=registry(),
+        request=or_request(),
+        waiter=lambda *a, **kw: pytest.fail("no waiter for a worker in a dialog"),
+    )
+    assert result["error"] == "agent_blocked"
+    assert not any("/clear" in call for call in h_proc.calls), h_proc.flat()
+
+
+def test_a_reused_claude_worker_skips_the_reuse_hook(world, monkeypatch):
+    h_proc, _ = world
+    h_proc.replies = {("agent", "list"): {"result": {"agents": [dict(EXISTING)]}}}
+    monkeypatch.setattr(
+        "lean_herdr.providers.hooks.reuse",
+        lambda *a, **k: pytest.fail("claude has no provider order"),
+    )
+    result = run_dispatch(world, reg=registry(), request=or_request(kind="claude"))
+    assert result["ok"] is True and "providers" not in result
+    assert any("/clear" in call for call in h_proc.calls), h_proc.flat()
+
+
+def test_the_build_mode_hands_dispatch_the_providers_block(monkeypatch, tmp_path, capsys):
+    root = tmp_path / "repo"
+    _write_config(root, BUILDER_CONFIG + "\n[providers]\nauto = true\nmin_uptime = 95\n")
+    write_role_fixture(root, "builder")
+    seen: dict = {}
+
+    def spy(request, **kwargs):
+        seen.update(kwargs)
+        return {"ok": True, "pane": "w1:p6", "agent_id": AGENT_ID}
+
+    monkeypatch.setattr("lean_herdr.dispatch.dispatch", spy)
+    _line(BUILD_ARGS, root, monkeypatch, capsys)
+    assert seen["providers_cfg"] == ProvidersSettings(auto=True, min_uptime=95.0)
+
+
+def test_a_broken_providers_block_is_a_config_error_before_any_start(monkeypatch, tmp_path, capsys):
+    root = tmp_path / "repo"
+    _write_config(root, BUILDER_CONFIG + "\n[providers]\nswitch_tolerance = 1\n")
+    write_role_fixture(root, "builder")
+    _no_launch(monkeypatch)
+    answer = _line(BUILD_ARGS, root, monkeypatch, capsys)
+    assert answer["ok"] is False
+    assert answer["error"].startswith("config_error: providers.switch_tolerance"), answer
