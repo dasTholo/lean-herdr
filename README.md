@@ -244,9 +244,11 @@ endpoints, prices the consumer's own recent requests at each of them -- a role's
    override that holds for a request (`min_prompt_tokens`, UTC hours and weekdays). Cache
    prices count, and they differ between providers more than prompt prices do.
 
-The cheapest survivor leads `provider.order`, the rest follow, and `allow_fallbacks` stays on.
-The order changes only when its leader fails a filter or a threshold, or when a cheaper
-endpoint is at most `switch_tolerance` slower. It is kept per role and model -- every
+The cheapest survivor leads `provider.order` (an equal price goes by OpenRouter's `status`,
+then by tag), the rest follow, and `allow_fallbacks` stays on. The leader changes only when it
+fails a filter or a threshold, or when a cheaper endpoint is at most `switch_tolerance` slower;
+the places behind it and what `[providers]` adds to the order are rewritten whenever they
+change. It is kept per role and model -- every
 `builder` on that model shares it, whatever its branch or plan -- in `lean-herdr.db` under
 lean-ctx's data directory, and written to `opencode/<role>.json` beside it, which the pane
 gets as `OPENCODE_CONFIG`.
@@ -257,9 +259,12 @@ gets as `OPENCODE_CONFIG`.
 
 With `[providers].auto = true`, a start through `dispatch` or `workspace up`, the reuse of a
 pane, and `workspace up` for the `[llm]` models re-rank by themselves; a model's endpoints are
-fetched at most every `max_age_min`. Without it -- the default -- nothing is fetched or
-written by itself. Either way, a reused opencode pane whose loaded order differs from its
-target order reloads it over its own server before the `/clear`:
+fetched at most every `max_age_min`. Without it -- the default -- nothing is fetched, and no
+target order and no `<role>.json` is written by itself. `lean-herdr.db` appears all the same:
+every start or reuse of an opencode pane on an `openrouter/` model creates it -- a start
+records there which order the pane loaded -- and so does `lean-herdr providers`. Either way, a
+reused opencode pane whose loaded order has another leader than its target order reloads it
+over its own server before the `/clear`:
 `POST /api/location/reload` (opencode 2.0.6 and later) rebuilds the server's locations, and
 the TUI, the server and the pane stay. A pane without a server of ours (`no_server`) or on
 another model (`model_changed`) loads the new order at its next start. `providers` in

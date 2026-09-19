@@ -105,9 +105,12 @@ generator.
 
 `[providers]` needs the same OpenRouter key as the commit generator: `$OPENROUTER_API_KEY`,
 else opencode's `auth.json`. Without one, `lean-herdr providers` answers `no_key` and writes
-nothing, and `lean-herdr workspace check` names the missing key while `[providers].auto` is on.
-A store written by a newer lean-herdr is named there too (`store_version`); every reader then
-takes its fallback.
+no target order and no `<role>.json`, and `lean-herdr workspace check` names the missing key
+while `[providers].auto` is on. A store written by a newer lean-herdr is named there too
+(`store_version`); every reader then takes its fallback. The store itself, `lean-herdr.db`,
+appears key or not and `auto` or not: `lean-herdr providers` creates it, and so does every
+start or reuse of an opencode pane on an `openrouter/` model -- a start records in it which
+order the pane loaded.
 
 ## The Herdr plugins
 

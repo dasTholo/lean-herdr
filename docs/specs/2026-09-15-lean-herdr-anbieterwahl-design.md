@@ -1,6 +1,6 @@
-# lean-herdr: Anbieterwahl und opencode-Server — Teilprojekt „Anbieterwahl“ — Design v1.4
+# lean-herdr: Anbieterwahl und opencode-Server — Teilprojekt „Anbieterwahl“ — Design v1.5
 
-**Stand:** 2026-09-15, v1.2 2026-09-18, v1.3 2026-09-18, v1.4 2026-09-19 · **Status:** beschlossen; Teile A und B implementiert (Plan AB, `main` `741ae0a`), C und D nicht implementiert
+**Stand:** 2026-09-15, v1.2 2026-09-18, v1.3 2026-09-18, v1.4 2026-09-19, v1.5 2026-09-19 · **Status:** beschlossen; Teile A und B implementiert (Plan AB, `main` `741ae0a`), C und D nicht implementiert
 **Anlass:** Welcher OpenRouter-Anbieter ein Modell bedient, entscheidet heute OpenRouter allein.
 Das Teilprojekt fragt die Endpoints je Modell ab, bildet eine Rangliste aus Preis nach Rabatt,
 Durchsatz, Latenz und Uptime und richtet sie mit Fallback für opencode-Agents und `llm.py` ein.
@@ -50,6 +50,16 @@ Alles andere bleibt: `opencode.db` wird nur gelesen (`mode=ro` ohne `immutable`,
 nachgetragen: `last_error` wertet für opencode nur die Fehlerschlüssel auf oberster Ebene jedes Eintrags
 aus (`export.find_entry_error`, §5), und ein `OPENCODE_PASSWORD` in der Umgebung des Panes hat Vorrang
 vor dem Passwort des Panes (§13).
+**Änderung v1.5** (Final-Review Plan C): `hooks` entfernt aus dem Modell des Agents außer dem
+Präfix `openrouter/` auch eine Variante (`#…`, §4.2); Abruf, Abgleich mit `opencode.db`, alle
+Tabellen und der Schlüssel in `<role>.json` nennen die reine OpenRouter-ID (§6.2, §6.3: `variant`
+spielt keine Rolle). `rank.refresh` schreibt das `provider`-Objekt auch ohne Wechsel neu, sobald es
+vom gespeicherten abweicht — geänderter `[providers]`-Block, ausgefallener Tag, verschobene Plätze
+—; die Spitze wechselt weiter nur nach der Wechselregel, `written_at` bleibt, und laufende Worker
+werden weiter nur bei geänderter Spitze nachgeladen (§6.4, §6.5). `default_prompt_tokens = 0`
+ergibt einen leeren Default-Request: kein Endpoint hat einen Mischpreis, Grund `no_candidate`
+statt einer Division durch null (§6.3 Schritt 4). Gleicher effektiver Mischpreis geht nach
+`status` (höher zuerst, ohne `status` zuletzt), erst dann nach `tag` (§6.3 Schritt 7).
 **Bezug:** `2026-09-14-lean-herdr-plan-design.md` (§1.1, §13, §16: Teilprojekt Anbieterwahl; §5.5
 `PATH`; §7 Plan-Modus); `2026-09-15-lean-herdr-abnahme-haerten-design.md` (`agent_blocked`, Dialoge);
 `2026-09-04-lean-herdr-rollenmodelle-und-katalog-design.md` (`openrouter.py`, Katalog, Overlay);
@@ -595,8 +605,8 @@ sie, gleich unter welchem Namen (`builder`, `builder-feat-x`, `builder-plan-<slu
 Projekt. `providers list|check|apply` gehen die Verbraucher der Config dieses Projekts durch — jede
 Rolle mit `kind = "opencode"` und `openrouter/`-Modell, dazu die aufgelösten `[llm]`-Modelle; Zeilen
 anderer Projekte bleiben unberührt. `model` ist in `consumer_provider`, `endpoint`, `load_log` und
-`request_obs` immer der Slug ohne `openrouter/`; `hooks` entfernt das Präfix aus dem Modell des
-Agents.
+`request_obs` immer der Slug ohne `openrouter/`; `hooks` entfernt das Präfix und eine Variante
+(`#…`, §4.2) aus dem Modell des Agents.
 
 ### 6.3 Rangregel
 
@@ -622,7 +632,9 @@ Agents.
    Prompt-Tokens: opencode verteilt `P` im Verhältnis `mix_input : mix_cache_read : mix_cache_write`,
    normiert auf deren Summe, und setzt
    `output = P · mix_output / (mix_input + mix_cache_read + mix_cache_write)`; `llm:` setzt
-   `input = P` und `output = P · llm_mix_output / llm_mix_input`.
+   `input = P` und `output = P · llm_mix_output / llm_mix_input`. Mit `P = 0` ist der
+   Default-Request leer: die Anteile im Mix sind 0, kein Endpoint hat einen Mischpreis, der Grund
+   ist `no_candidate`.
 5. **Mischpreis** (`pricing.py`): Je Request gelten die Basispreise, darüber in Reihenfolge jeder
    Eintrag aus `overrides_json`, dessen Bedingungen alle zutreffen — `min_prompt_tokens` <
    `input + cache_read + cache_write`; `at` im Fenster `[utc_start, utc_end)`, bei
@@ -634,7 +646,8 @@ Agents.
    `input·prompt + cache_read·cache_read_preis + cache_write·cache_write_preis + output·completion`;
    fehlt ein Cache-Preis, gilt der Prompt-Preis. Mischpreis = Σ Kosten / Σ Tokens, in $/M.
 6. **Effektiver Mischpreis:** Mischpreis × Kostenfaktor des Endpoints (§7.3; ohne genug Messungen 1).
-7. **Ergebnis:** aufsteigend nach effektivem Mischpreis, gleicher Preis nach `tag`. Das
+7. **Ergebnis:** aufsteigend nach effektivem Mischpreis, gleicher Preis nach `status` absteigend
+   (0 vor −2 vor −5, ohne `status` zuletzt), dann nach `tag`. Das
    `provider`-Objekt ist `{"order": [tags…], "allow_fallbacks": true, "quantizations": […]}`, dazu
    `"preferred_min_throughput": {"p50": x}` in tok/s und `"preferred_max_latency": {"p50": y}` in
    Sekunden, wenn die jeweilige Schwelle gesetzt ist, und bei `max_price_factor > 0`
@@ -655,15 +668,20 @@ Agents.
   `durchsatz` als effektivem Durchsatz (§7.3); fehlt einer der vier Messwerte, zählt die Bedingung
   als erfüllt (beide haben die Schwellen aus §6.3 schon bestanden).
 
-Ohne Wechsel bleibt `consumer_provider` unverändert, auch wenn sich die Plätze dahinter verschoben
-haben.
+Ohne Wechsel bleibt die Spitze, auch wenn sich die Plätze dahinter verschoben haben. `refresh`
+bildet das `provider`-Objekt dann mit ihr vorn und den übrigen Kandidaten in Rangfolge dahinter und
+schreibt Zeile und `<role>.json` nur, wenn es vom gespeicherten abweicht (geänderter
+`[providers]`-Block, ausgefallener Tag, verschobene Plätze): neues `provider_json`, `mix_json` und
+`predicted_price`, `top_tag` und `written_at` bleiben. Laufende Worker lädt `hooks.reuse` weiter nur
+bei geänderter Spitze nach (§6.5); ein `llm:`-Verbraucher behält dabei seine `load_log`-Zeile.
 
 ### 6.5 Abläufe
 
 **`rank.refresh(consumer, model)`** = `observe.collect` ohne `/activity` (§7.2) + `rank` +
-`should_switch` + bei Wechsel: Zeile in `consumer_provider` schreiben, für eine Rolle `<role>.json`
-aus allen Zeilen der Rolle neu schreiben (§3), bei `llm:`-Verbrauchern zusätzlich die `load_log`-Zeile
-wechseln. Ergebnis ein Grund (§8). `refresh` berührt keine laufende Instanz.
+`should_switch` + bei Wechsel oder geändertem `provider`-Objekt (§6.4): Zeile in `consumer_provider`
+schreiben, für eine Rolle `<role>.json` aus allen Zeilen der Rolle neu schreiben (§3), bei
+`llm:`-Verbrauchern mit Wechsel zusätzlich die `load_log`-Zeile wechseln. Ergebnis ein Grund (§8).
+`refresh` berührt keine laufende Instanz.
 
 **Neuer opencode-Pane** (`dispatch`, `workspace up`): `hooks.launch(root, agent, role, model,
 providers_cfg)` — bei `auto` `refresh(role, model)`, dann `opencode.prepare(agent,
