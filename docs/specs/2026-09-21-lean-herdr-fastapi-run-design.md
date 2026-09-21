@@ -33,6 +33,8 @@ instruction to the orchestrator) is English, by the operator's decision for this
 | F11 | Soft cost cap: 10 USD on OpenRouter for the whole run. Crossing it halts the run for the operator's decision. claude runs on the subscription. |
 | F12 | Every wait call carries `--timeout-ms 1800000`. The default of 300 s and the escalation on a second `no_reply` would escalate every task that takes longer than ten minutes — a plan by `opus` or a task by `sonnet` easily does — without anything being broken. The instructions in Appendix C say so. |
 | F13 | A dialog in a worker's pane is answered by the operator, by hand; the controller never types there (F9). |
+| F14 | A second builder role, `builder-plus` (claude `opus`), behind the work `implement-plus`, takes over where `sonnet` got stuck: once the review of a task says `reject`, every later implement round of that task goes to `implement-plus` — in phase 1 (the plan's branch review counting as a task of its own) and in phase 2. No plan routes a task to it; the orchestrator switches on the operator's instruction (C2, C3). |
+| F15 | A closing review by `opus`: a role `final-reviewer` (claude `opus`, as read-only as `reviewer`) behind the work `review-final`. It runs the plan's branch review in phase 1 instead of `reviewer`, and after phase 2 a review of the whole code on `main` against both specs (C4). That last review changes nothing: a `reject` becomes findings, and a fix only follows on the operator's decision. Known trade-off: the plan writer and `builder-plus` also run on `opus`, so the closing review shares their blind spots; the task reviews stay on `glm-5.3`. |
 
 ## 2. Starting point, measured 2026-09-21
 
@@ -42,6 +44,8 @@ instruction to the orchestrator) is English, by the operator's decision for this
 | Parallel lanes, integrator, merge into `plan/<slug>` are TP3, not built | plan spec §13, §16 |
 | `dispatch --await` rings the worker, once, and then blocks until a terminal state or the timeout; the default timeout is 300 s, then `no_reply` | `dispatch.py:105`, `:622-646` |
 | The orchestrator escalates on a second `no_reply` | `roles/orchestrator.md`, Escalation |
+| In plan mode a task escalates on its second review `reject`; the `work` of a round only builds the worker — `plan next` counts a task's implement orders whatever worker ran them | `planrun.py:120-164` |
+| A work of the project's own needs a `[routing]` line, `[roles.<role>]`, `roles/<role>.md` and, for claude, `claude/<role>.json`; `workspace check` names what is missing | `README.md:547-569` |
 | `hooks.bind` runs at the end of a wait for an opencode worker only: in phase 2 the three review waits, not the implement waits (claude) | `dispatch.py:651` |
 | `trust_root` writes `~/.claude.json`; a running claude session — the controller is one — may write its own copy back over it | `lean_herdr/dialogs.py` |
 | Agent name is `{role}-{branch}`: `builder-plan-todo`, `builder-feat-stats`, … — one pane each, all ≤ 32 characters | plan spec §5.2 |
@@ -79,11 +83,30 @@ model = "openrouter/z-ai/glm-5.3"
 kind  = "opencode"
 model = "openrouter/openai/gpt-5.6-sol"
 
+[roles.builder-plus]
+kind  = "claude"
+model = "opus"
+
+[roles.final-reviewer]
+kind  = "claude"
+model = "opus"
+
+[routing]
+implement-plus = "builder-plus"
+review-final   = "final-reviewer"
+
 [providers]
 auto = true
 ```
 
-- No works of its own: every builder is the role `builder`; the branch tells the panes apart.
+- `builder-plus` gets `roles/builder-plus.md` as a copy of `roles/builder.md` and
+  `claude/builder-plus.json` as a copy of `claude/builder.json`; `final-reviewer` gets
+  `roles/final-reviewer.md` as a copy of `roles/reviewer.md` and `claude/final-reviewer.json` as a
+  copy of `claude/reviewer.json` (denies `Edit`, `Write`, commits, lint fixes and the formatter).
+  All four under `.lean-ctx/lean-herdr/`, committed with the workspace. `verdict` is read from any
+  worker's closing message, not only from the role behind `review` (`dispatch.py:436-488`).
+- The branch tells the panes of one role apart: `builder-plan-todo`, `builder-feat-stats`,
+  `builder-plus-plan-todo`, `builder-plus-feat-search`, … (all ≤ 32 characters).
 - `[llm]` keeps its default `z-ai/glm-5.3` for the commit generator and the judge.
 - Consumers of the provider choice: `orchestrator`, `reviewer`, `plan-reviewer`, `llm:z-ai/glm-5.3`.
 
@@ -119,10 +142,11 @@ In `~/Scripts/lh-fastapi` (the parent is no git repository), in this order:
 
 1. `lean-herdr workspace init --trust-claude` → `"ok": true`, `lean_md.error` is `null`,
    `claude_trust` is `written`.
-2. Write §3 into `.lean-ctx/lean-herdr/config.toml`.
+2. Write §3 into `.lean-ctx/lean-herdr/config.toml` and make the four copies of §3.
 3. `wt config approvals add --yes`; `git add -A`; `git commit -m "chore: lean-herdr workspace"`.
 4. `lean-herdr workspace check` → `"ok": true`; no line about `__pycache__/`, `model`,
-   `claude does not trust`, `not committed`, lean-md, gateway, skill, `ty`, or a shared model.
+   `claude does not trust`, `not committed`, lean-md, gateway, skill, `ty`, a shared model, or a
+   work whose role lacks something (`implement-plus`, `review-final`).
 5. `lean-herdr providers list` → a ranking for each consumer of §3. This is the baseline, together
    with the OpenRouter usage so far (`GET /api/v1/key` → `data.usage`, with the key opencode uses).
 
@@ -142,7 +166,8 @@ Write Appendix A to `docs/specs/2026-09-21-todo-api-design.md`; commit it on `ma
 ### Halt 1
 
 - `lean-herdr plan show todo`, `lean-herdr plan check todo`, and the plan file on `plan/todo`.
-- The controller summarises the tasks, lanes, `route` lines, file lists and review rounds.
+- The controller summarises the tasks, lanes, `route` lines, file lists and review rounds. Every
+  `route` names `implement` (Appendix A, *Plan requirements*).
 - `lean-herdr providers check`, then `lean-herdr providers apply`; note any change of a leader.
 - The operator decides: go on, stop, or intervene (F1).
 
@@ -172,6 +197,10 @@ and commit it on `main` (F7).
 3. Expected at the end: `main` carries three squashed feature commits after the phase-1 commits;
    the checks of step 5.2 pass; no `feat-*` worktree and no `feat-*` workspace is left (again after
    a minute for the background removal).
+4. Type instruction C4. Expected: `final-reviewer` (no worktree, so the agent name is the role
+   alone, `dispatch.py:170-171`) in the main checkout reviews the whole code
+   against both specs and closes with a `verdict`. A `reject` and every finding it names go into the
+   report; the operator decides whether anything is fixed.
 
 ### Step 7 — close
 
@@ -199,7 +228,9 @@ recording a finding and working around it over changing lean-herdr mid-run.
 category: lean-herdr code · role prompt or brief · orchestrator behaviour · model quality ·
 provider choice · tooling (herdr, wt, opencode, claude, lean-md).
 
-**The report** gives: orders per step, rounds per task, pre-review results, escalations and
+**The report** gives: orders per step, rounds per task and which of them ran on `builder-plus`
+(and whether it got the task through its review), pre-review results, both closing reviews by
+`final-reviewer` with their findings, escalations and
 interventions; for phase 2 the overlap of the three waits (from the order log's timestamps); run
 time per phase; OpenRouter cost as the usage delta, split by `request_obs` and, with the management
 key, `/activity`; every finding. `request_obs` in `lean-herdr.db` holds every project's requests and
@@ -223,6 +254,10 @@ operator (F11).
 | Python 3.14 not available to uv, or a dependency without 3.14 wheels | step 0.3, step 1.2 |
 | The orchestrator stops after the first merge of phase 2 ("After a finished task: stop and report") | its report after one merge while two branches are still open |
 | A wait call without `--timeout-ms` despite F12 | a `no_reply` after 300 s while the worker is still `working` |
+| The orchestrator keeps `implement` after a review `reject` despite F14, or switches too early | the agent of the round after a `reject` in the order log |
+| The plan writer routes a task to `implement-plus` or `review-final` | halt 1: a `route` naming it |
+| The orchestrator runs the branch review on `review` despite F15 | the agent of the branch review in the order log |
+| The orchestrator starts a fix after the closing review of C4 | an `implement` order after it |
 | The controller's own claude session overwrites the trust grant | `workspace check` in step 4.1 or 6.1 |
 
 ## 7. Non-goals
@@ -295,6 +330,11 @@ includes the router of a module placed in `todo.features` (for instance a tempor
 injects). `uv run
 pytest -q`, `uv run ruff check .`, `uv run ruff format --check .` and `uv run ty check` pass.
 
+## Plan requirements
+
+Route every task to the work `implement`. The works `implement-plus` and `review-final` are
+reserved for the orchestrator.
+
 ## Non-goals
 
 Authentication, pagination, migrations, an async database, Docker, deployment.
@@ -340,6 +380,11 @@ ordered by `id`. `q` is required; empty or whitespace only → 422.
 
     Run plan todo.
     Pass --timeout-ms 1800000 on every wait call.
+    Once the review of a task says reject, build every later implement round of that task
+    with --work implement-plus instead of the work plan next names, and wait for it with
+    --work implement-plus; the branch review counts as a task of its own. Build and wait for
+    every branch review with --work review-final instead of --work review. Everything else
+    stays as plan next says.
 
 **C3** (step 6):
 
@@ -352,6 +397,17 @@ ordered by `id`. `q` is required; empty or whitespace only → 422.
     branch, whatever its kind: a second implement round for one branch goes in the same step
     as the review waits of the others. Before a step of waits, build every worker it needs
     and create every order it needs. Pass --timeout-ms 1800000 on every wait call.
+    Once the review of a branch says reject, build its later implement rounds with
+    --work implement-plus instead of --work implement, and wait for them with
+    --work implement-plus.
     Merge only when every branch's review says result, one branch at a time with the
     single-task teardown, in the order feat-stats, feat-search, feat-export. Stop and report
     when all three are merged, or as soon as one branch escalates.
+
+**C4** (step 6.4):
+
+    Closing review. Build a worker with --work review-final and no --worktree, so it works in
+    the main checkout. Order: review the whole code on main against
+    docs/specs/2026-09-21-todo-api-design.md and docs/specs/2026-09-21-todo-insights-design.md
+    and close with your verdict. Wait with --work review-final --timeout-ms 1800000.
+    Report the verdict and every finding verbatim. Start no fix, merge nothing, then stop.
