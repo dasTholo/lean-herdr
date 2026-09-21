@@ -1,6 +1,8 @@
-# lean-herdr: FastAPI test run — Design v1.0
+# lean-herdr: FastAPI test run — Design v1.1
 
 **Date:** 2026-09-21 · **Status:** agreed, not run
+**v1.1:** the controller is no longer the operator's session but a lean-herdr worker in a project of
+its own, driven by the operator's session through lean-herdr itself (F9, F16–F19).
 **Purpose:** The whole flow after the provider choice, run end to end on a small real project: a
 workspace with chosen models and `[providers].auto`, a plan written, reviewed and run in plan mode,
 then parallel single tasks with several builders in several worktrees. An **exploratory run**: its
@@ -12,7 +14,8 @@ instruction to the orchestrator) is English, by the operator's decision for this
 `2026-09-15-lean-herdr-abnahme-haerten-design.md` (§9 recipe, E1–E8);
 `2026-09-15-lean-herdr-anbieterwahl-design.md` (§6 `[providers]`, §6.6 CLI, §14);
 `lean_herdr/templates/roles/orchestrator.md`.
-**Touches:** no code in this repository. A throwaway repository `~/Scripts/lh-fastapi`.
+**Touches:** no file in this repository besides this spec and its plan. Two throwaway repositories:
+the probe `~/Scripts/lh-fastapi` and the controller project `~/Scripts/lh-controller`.
 
 ---
 
@@ -28,13 +31,17 @@ instruction to the orchestrator) is English, by the operator's decision for this
 | F6 | Phase 1 creates an extension point (`todo.features`, discovered by `pkgutil.iter_modules`) so every phase-2 part is one new module plus one new test file, and the three branches share no file. |
 | F7 | The phase-2 spec is committed only after phase 1 is merged, so the plan writer cannot plan it. |
 | F8 | Mixed runtimes: plan-writer and builder on claude, orchestrator, reviewer and plan-reviewer on opencode with `openrouter/` models; `[providers].auto = true`. |
-| F9 | The controller (the operator's Claude session, running in Herdr) builds the probe, starts the workspace, types the operator's instructions into the orchestrator's pane and observes. It never types into a worker's pane. |
-| F10 | Findings go to `ctx_session` and a report in chat — no report file (project rule). A hardening they call for gets a spec of its own. |
+| F9 | Two Claude sessions. The **supervisor** is the operator's own session. It runs the **controller** through lean-herdr: a claude worker (`opus`) of the work `run`, in a lean-herdr project of its own, `~/Scripts/lh-controller`, on the worktree `run-fastapi`, and so in a Herdr workspace of its own. The supervisor hands the controller the plan one task per order: `dispatch order`, with the rendered task as the text. It waits with `dispatch --await` and answers the controller's questions with `dispatch answer`. The controller builds the probe, starts the probe's workspace, types the operator's instructions into the orchestrator's pane and observes. It never types into a worker's pane; the supervisor types into no pane at all. |
+| F10 | Findings go to `ctx_session` and into the controller's closing message of each order. The supervisor gives the report in chat — no report file (project rule). A hardening they call for gets a spec of its own. |
 | F11 | Soft cost cap: 10 USD on OpenRouter for the whole run. Crossing it halts the run for the operator's decision. claude runs on the subscription. |
 | F12 | Every wait call carries `--timeout-ms 1800000`. The default of 300 s and the escalation on a second `no_reply` would escalate every task that takes longer than ten minutes — a plan by `opus` or a task by `sonnet` easily does — without anything being broken. The instructions in Appendix C say so. |
-| F13 | A dialog in a worker's pane is answered by the operator, by hand; the controller never types there (F9). |
+| F13 | A dialog in any pane, the controller's included, is answered by the operator, by hand; neither the controller nor the supervisor types there (F9). |
 | F14 | A second builder role, `builder-plus` (claude `opus`), behind the work `implement-plus`, takes over where `sonnet` got stuck: once the review of a task says `reject`, every later implement round of that task goes to `implement-plus` — in phase 1 (the plan's branch review counting as a task of its own) and in phase 2. No plan routes a task to it; the orchestrator switches on the operator's instruction (C2, C3). |
 | F15 | A closing review by `opus`: a role `final-reviewer` (claude `opus`, as read-only as `reviewer`) behind the work `review-final`. It runs the plan's branch review in phase 1 instead of `reviewer`, and after phase 2 a review of the whole code on `main` against both specs (C4). That last review changes nothing: a `reject` becomes findings, and a fix only follows on the operator's decision. Known trade-off: the plan writer and `builder-plus` also run on `opus`, so the closing review shares their blind spots; the task reviews stay on `glm-5.3`. |
+| F16 | The path from supervisor to controller is itself under test. It covers: a work of the project's own (`run` → `controller`), a claude worker on a worktree, orders from a sender other than `orch` (`--from supervisor`, `ORCHESTRATOR = supervisor`), `--after` chaining, waits of up to an hour, `report ask` / `dispatch answer`, and the reuse with `/clear` before each task. A miss there is a finding like any other. |
+| F17 | `lean-herdr providers`, the management key and the OpenRouter usage stay with the supervisor, as the README has it: only the operator runs `providers`. The controller never reads the key, and its role file denies `lean-herdr providers`. |
+| F18 | `dispatch` hands a claude worker no permission mode (`dispatch.py:177-195`). So `claude/controller.json` sets `permissions.defaultMode = "auto"`, and denies `git push`, `wt merge`, `wt remove`, `wt step push`, `herdr pane`, `herdr agent send-keys`, `herdr workspace close`, `lean-herdr dispatch` and `lean-herdr providers`. |
+| F19 | lean-ctx confines `ctx_shell` to the project root: a `cwd` outside it is rejected, and the command runs in the root instead, with a note (measured). So before the run the operator adds `/home/tholo/Scripts` to `extra_roots` in `~/.config/lean-ctx/config.toml`, and allows `date` (`lean-ctx allow date`). A `ctx_shell` answer that carries the rejection note stops the task. |
 
 ## 2. Starting point, measured 2026-09-21
 
@@ -51,7 +58,10 @@ instruction to the orchestrator) is English, by the operator's decision for this
 | Agent name is `{role}-{branch}`: `builder-plan-todo`, `builder-feat-stats`, … — one pane each, all ≤ 32 characters | plan spec §5.2 |
 | The orchestrator prompt knows single tasks and plan mode; it neither asks for nor forbids several single tasks at once | `roles/orchestrator.md` |
 | Previous acceptances ran one-task plans (TP2, hardening, provider choice C/D, the last with every role on deepseek-v4.1-flash) | plan index `2026-09-18-lean-herdr-anbieterwahl.lmd.md` |
-| `HERDR_ENV=1` in the controller's session | measured |
+| `HERDR_ENV=1` in the supervisor's session; no agent `orch` runs on the Herdr server | measured |
+| `dispatch` without `--worktree` splits a pane in the caller's workspace; with `--worktree`, wt makes the worktree and Herdr a workspace on it | `dispatch.py:294-309` |
+| A reused worker gets `/clear` on the next `dispatch` of its role and branch | `dispatch.py:317-337` |
+| `ctx_shell` rejects a `cwd` outside the project root and runs in the root; `ls` and `date` are not on its allowlist; `shell_strict_mode` blocks a bare interpreter fed by a pipe, not `uv run python` | measured |
 | The management key lives in `~/.config/lean-herdr/openrouter-management.key`, handed only to `workspace` and `providers` | `INSTALL.md:123-142` |
 
 Not measured, and part of what this run finds out: whether opencode runs parallel tool calls of one
@@ -112,7 +122,11 @@ auto = true
 
 ## 4. The run
 
-Each step names what it expects. A miss is a finding (F1); the controller reports it and asks.
+Each step names what it expects. A miss is a finding (F1): the controller reports it and asks
+(`report ask`), and the supervisor puts the question to the operator.
+
+Who does what (F9, F17): the supervisor runs step 0, step 0b, step 2.5, every `providers` and usage
+reading at the halts, and step 7.1. The controller runs everything else, one order per plan task.
 
 ### Step 0 — this repository
 
@@ -122,12 +136,27 @@ Each step names what it expects. A miss is a finding (F1); the controller report
    `lean-herdr workspace check` outside a repository → `install.tool` is `true`, no `editable`.
 3. `opencode --version` ≥ 2.0.6; `opencode models` lists the three `openrouter/` slugs of §3;
    `uv python find 3.14` finds an interpreter.
-4. The controller's shell (`ctx_shell`, behind the lean-ctx allowlist) runs `lean-herdr`, `herdr`,
-   `wt`, `uv`, `git`, `opencode` and `curl`. One it blocks, the operator allows with
-   `lean-ctx allow <cmd>`. That shell does not load the `lean-herdr()` function of `INSTALL.md`: the
-   controller hands the management key to `providers` itself, per call, as that function does
+4. `ctx_shell`, behind the lean-ctx allowlist, runs `lean-herdr`, `lean-md`, `herdr`, `wt`, `uv`,
+   `git`, `opencode`, `curl`, `cp`, `printf` and `date`. A `cwd` under `/home/tholo/Scripts` is
+   accepted (F19). One it blocks, the operator allows with `lean-ctx allow <cmd>`. That shell does not
+   load the `lean-herdr()` function of `INSTALL.md`: the supervisor hands the management key to
+   `providers` itself, per call, as that function does
    (`OPENROUTER_MANAGEMENT_KEY="$(<~/.config/lean-herdr/openrouter-management.key)" lean-herdr providers …`),
    and to nothing else.
+5. No agent `orch` runs on the Herdr server; neither `~/Scripts/lh-fastapi` nor `~/Scripts/lh-controller`
+   exists.
+
+### Step 0b — the controller project
+
+1. `~/Scripts/lh-controller`: `git init -q`, `lean-herdr workspace init --trust-claude`,
+   `wt config approvals add --yes`.
+2. Its config: `[routing] run = "controller"`, `[roles.controller]` with `kind = "claude"` and
+   `model = "opus"`. `roles/controller.md` holds the worker protocol of `roles/builder.md`, with
+   `ORCHESTRATOR = supervisor`, plus the controller's rules: keystrokes into `orch` only, no commit
+   outside the probe, no management key. `claude/controller.json` is as in F18. Commit it all on
+   `main`; `workspace check` → `"ok": true`.
+3. `lean-herdr dispatch --work run --worktree run-fastapi` → the agent `controller-run-fastapi` in
+   a Herdr workspace of its own, in auto mode.
 
 ### Step 1 — the probe repository
 
@@ -216,7 +245,9 @@ and commit it on `main` (F7).
 **Observation reads only:** `plan show|next`, the order log, `herdr agent list`, reading panes,
 `providers check`. Waiting is event-driven (a monitor on the order log and the pane states), not a
 tight poll. Keystrokes go only into the orchestrator's pane, and only the operator's instructions or,
-with the operator's OK, an answer to its escalation.
+with the operator's OK, an answer to its escalation. The controller observes the probe. The
+supervisor checks each order's closing message against the task's Expected items, read-only, and
+watches the controller: no commit outside the probe, and no keystroke except into `orch`.
 
 **Interventions** (each with the operator's OK, each a finding): the operator answers a dialog in a
 worker's pane by hand (F13); restart a worker;
