@@ -204,24 +204,49 @@ Supervisor: read this file up to its first `@phase` before Task 1.
        lean-herdr dispatch order --to controller-run-fastapi --from supervisor --after <previous order> --message "$(lean-md render /home/tholo/Scripts/lean-herdr/docs/lean-md/plans/2026-09-21-lean-herdr-fastapi-run.lmd.md --phase task-N --consumer=ai)"
 
    Expected: `"ok": true` and a `task_id`. Record `ctx_session action=task value="task-N order <task_id>"`.
-3. Wait in the background (ctx_shell `run_in_background`, `timeout_ms` 3600000):
+3. Wait so that the end of the wait wakes the supervisor. A `ctx_shell` background job wakes nobody,
+   so use `Monitor` (`ToolSearch select:Monitor`; its timeout is at most 1800000 ms) and run in it:
 
-       lean-herdr dispatch --await --task-id <task_id> --work run --worktree run-fastapi --timeout-ms 3500000
+       cd /home/tholo/Scripts/lh-controller && lean-herdr dispatch --await --task-id <task_id> --work run --worktree run-fastapi --timeout-ms 1740000
 
-   and act on its answer:
-   - `completed` -- read the closing message: `lean-herdr report show --task <task_id>`. Check the
-     task's Expected items against it, and read-only against the probe: `git log --oneline`,
-     `lean-herdr plan show|next todo` there, `herdr agent list`, recipe `orders`. Report to the operator.
-   - `input-required` -- put the question to the operator verbatim; then
-     `lean-herdr dispatch answer --task-id <task_id> --from supervisor --message "<the operator's answer>"`,
-     and wait again.
-   - `agent_blocked` -- show the operator the dialog; the operator answers it by hand; wait again.
-   - `no_reply` -- if the order stands on `working`, wait again (the doorbell rings once more). If it
-     stands on `created`, the controller never took it: a finding; ask the operator.
-   - `failed` -- report it and ask the operator.
+   Every `--await` rings the controller once (`dispatch.py:622-629`), but only while the order is
+   still running: a finished order, a question and a dialog answer before the bell (`:571-621`). So
+   ring only where the controller has to wake, after an order and after an answer. Wherever
+   `ctx_shell` prints an order text or a closing message, pass `raw: true`. Act on the answer:
+   - `"state": "completed"` -- the closing message is the answer's `message`. `lean-herdr report show
+     --task <task_id> --agent controller-run-fastapi` (`cwd` `/home/tholo/Scripts/lh-controller`) reads it
+     again; the `--agent` rule binds workers that write, and this call only reads. Copy every finding
+     the message names into ctx_session (`action=finding`). Check the task's Expected items against it,
+     and read-only against the probe: `git -C /home/tholo/Scripts/lh-fastapi log --oneline`,
+     `lean-herdr plan show|next todo` with `cwd` `/home/tholo/Scripts/lh-fastapi`, `herdr agent list`,
+     recipe `orders`. Report to the operator.
+   - `input_required` -- the question is the answer's `message`. Put it to the operator verbatim; then
+     `lean-herdr dispatch answer --task-id <task_id> --from supervisor --message "<the operator's answer>"`
+     (`cwd` `/home/tholo/Scripts/lh-controller`), and wait again as above -- that await rings.
+   - `agent_blocked` -- show the operator the `dialog`; the operator answers it by hand; then wait
+     without a bell (below).
+   - `no_reply` -- if the order stands on `created`, the controller never took it: a finding; ask the
+     operator. If it stands on `working`, wait without a bell (below).
+   - `agent_failed: …`, `task_canceled`, `agent_error: …` -- report it and ask the operator.
    - A wait runs past what its phase should take: read the usage (recipe `usage`).
+
+   **Waiting without a bell**, while the controller works: run this until-loop in `Monitor`. It ends as
+   soon as the order leaves `working` or the controller waits in a dialog. Then run the `--await`
+   above once more; it answers at once, without a bell.
+
+       st() { uv run -q --directory /home/tholo/Scripts/lean-herdr python -c 'import json, subprocess, sys
+       from lean_herdr.orderlog import lean_ctx_data_dir, read_events
+       from lean_herdr.orders import fold
+       state = fold(read_events(sys.argv[1], orders=lean_ctx_data_dir() / "lean-herdr" / "lh-controller" / "orders")).state
+       out = subprocess.run(["herdr", "agent", "list"], capture_output=True, text=True).stdout or "{}"
+       agents = (json.loads(out).get("result") or {}).get("agents") or []
+       status = next((a.get("agent_status") for a in agents if a.get("name") == "controller-run-fastapi"), "gone")
+       print(state, status)' <task_id>; }
+       until s="$(st)"; [ "${s%% *}" != working ] || [ "${s#* }" = blocked ] || [ "${s#* }" = gone ]; do sleep 60; done; echo "$s"
+
 4. Throughout the run:
-   - this repository's `git log -1 --format=%H` and `git status --porcelain` stay as recorded in Task 1;
+   - `git -C /home/tholo/Scripts/lean-herdr log -1 --format=%H` and
+     `git -C /home/tholo/Scripts/lean-herdr status --porcelain` stay as recorded in Task 1;
    - `git -C /home/tholo/Scripts/lh-controller log -1 --all --format=%H` stays as recorded in Task 2;
    - `herdr agent read controller-run-fastapi --source recent-unwrapped --lines 200` shows no
      `herdr agent prompt` to any agent but `orch`.
@@ -309,10 +334,15 @@ then the order log until a terminal state, `agent_blocked` or the timeout); `lea
 - Cost cap: usage more than 10 USD above `usage baseline` halts the run for the operator (F11); read at
   halt 1, halt 2 and whenever a phase takes longer than expected.
 - A `ctx_shell` answer with a `cwd: requested path rejected` note means the command ran in the wrong
-  directory: the task stops there and asks (F19).
+  directory: the task stops there and asks (F19). Every `ctx_shell` call names its `cwd`: ctx_shell
+  keeps the last one, across tasks and across `/clear`. The controller runs every `lean-herdr report`
+  call in `/home/tholo/Scripts/lh-controller`, never in the probe.
+- `controller.json`'s deny list binds Claude Code's own tools only; `ctx_shell` passes it. The guards
+  are `controller.md` and the supervisor's checks (F18).
 - Observation reads only (`plan show|next|check`, order logs, `herdr agent list`, reading panes,
   `providers check`). Waiting is event-driven: the controller with a Monitor (recipe `watch`), the
-  supervisor with `dispatch --await`; never a tight poll (§5).
+  supervisor with a Monitor around `dispatch --await`, ringing the controller only where it has to
+  wake (`## Execution`); never a tight poll (§5).
 - Order: Tasks 1–11 strictly in sequence; a controller task goes out only after the supervisor has
   checked the previous one. The phase-2 spec is committed only after phase 1 is merged (Task 7,
   F7). Task 7 goes out on the operator's go at halt 1 (end of Task 6), Task 9 on the go at halt 2
@@ -350,10 +380,13 @@ every tool verified; the start commit recorded.
      `not a git repository`.
    - `herdr agent list` -- Expected: no agent named `orch`. One runs: stop and ask. `workspace up` in
      the probe would answer `already_running`, and C1 would reach another project's orchestrator.
-3. In this repository: `uv run pytest -q` -- Expected: PASS. `uv run lean-herdr workspace check` --
-   Expected: `"ok": true`; record every warning. Record the start state:
-   `git log -1 --format=%H` and `git status --porcelain`
+3. With `cwd` `/home/tholo/Scripts/lean-herdr`: `uv run pytest -q` -- Expected: PASS.
+   `uv run lean-herdr workspace check` -- Expected: `"ok": true`; record every warning. Record the start
+   state: `git -C /home/tholo/Scripts/lean-herdr log -1 --format=%H` and
+   `git -C /home/tholo/Scripts/lean-herdr status --porcelain`
    (`ctx_session action=task value="lean-herdr start: <sha>; status: <lines>"`).
+   Then load `Monitor` (`ToolSearch select:Monitor`) and run `cd /home/tholo/Scripts && pwd` in it --
+   Expected: `/home/tholo/Scripts`, and its end wakes you. The supervisor waits with it (`## Execution`).
 4. Run: `uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@main"`
    Then, with `cwd` `/home/tholo/Scripts`: `lean-herdr workspace check` -- Expected: `install.tool` is
    `true` and `install.editable` is `false`; `"ok": false` is expected there, since that directory is
@@ -418,7 +451,16 @@ Every command runs through ctx_shell with `cwd` `/home/tholo/Scripts/lh-controll
        one agent you type instructions into.
 
        This is a rule, not a guarantee. The log stamps the name the writer claims; nothing verifies
-       it. Never pass `--agent` to `lean-herdr report`.
+       it. `lean-herdr report` accepts a flag that overrides the name it records as the writer.
+       Never pass `--agent`. An event you write would then carry someone else's name.
+
+       ## Where your report calls run
+
+       Run every `lean-herdr report` call through ctx_shell with `cwd`
+       `/home/tholo/Scripts/lh-controller` and `raw: true` -- never in the probe. ctx_shell keeps the
+       last `cwd`, across tasks and across `/clear`, and a report call in the probe reads the probe's
+       order log. `no open order` or `task_not_found` right after a doorbell means a wrong `cwd`, not
+       a missing order.
 
        ## Sequence
 
@@ -430,7 +472,9 @@ Every command runs through ctx_shell with `cwd` `/home/tholo/Scripts/lh-controll
           predecessor -- that predecessor's closing words, verbatim. `task_id` is your handle on the
           order. If the doorbell wakes you for an order you already know -- after a question it
           stands on `working` again --, fetch its history with `lean-herdr report show --task o-…`;
-          the supervisor's answer is the `answered` event.
+          the supervisor's answer is the `answered` event. A doorbell for the order you are on,
+          with no new `answered` event: carry on where you are and start your monitor again --
+          never repeat a step, never send an instruction to `orch` a second time.
 
        2. Accept, BEFORE any work:
 
@@ -494,6 +538,7 @@ Every command runs through ctx_shell with `cwd` `/home/tholo/Scripts/lh-controll
        {
          "permissions": {
            "defaultMode": "auto",
+           "additionalDirectories": ["/home/tholo/Scripts/lh-fastapi"],
            "deny": [
              "Bash(git push:*)",
              "Bash(wt merge:*)",
@@ -510,12 +555,18 @@ Every command runs through ctx_shell with `cwd` `/home/tholo/Scripts/lh-controll
        }
 
 6. `printf '.lean-ctx/lean-herdr/.tmp-*\n.lean-ctx/lean-herdr/models.auto.toml\n' >> .gitignore`
-7. `wt config approvals add --yes`; `git add -A`;
-   `git commit -m "chore: controller workspace for the FastAPI run"`; `git branch -M main`. Record
-   `git log -1 --all --format=%H` (`ctx_session action=task value="lh-controller start: <sha>"`).
-8. `lean-herdr workspace check` -- Expected: `"ok": true`; no line about the work `run` or the role
-   `controller` (prompt, runtime, file), no `not committed`, no `claude does not trust`. Lines
-   `model unset` for the built-in roles nobody uses here are expected; record every other line.
+7. `git add -A`; `git commit -m "chore: controller workspace for the FastAPI run"`;
+   `git branch -M main`; then `wt config approvals add --yes`. Record
+   `git -C /home/tholo/Scripts/lh-controller log -1 --all --format=%H`
+   (`ctx_session action=task value="lh-controller start: <sha>"`).
+8. `lean-herdr workspace check` -- Expected: `"ok": true`, and about the role `controller` exactly one
+   line, `…/roles/controller.md lacks ['ORCHESTRATOR = orch'] …`. The check hardcodes the sender
+   (`checkcmd.py:80-84`) that F16 puts under test. This is an expected finding, of category lean-herdr
+   code: record it and go on, without asking. `dispatch` checks only the prompt file and the settings
+   file (`settings.py:894-910`). Also expected, and only recorded: `kind unset` and `model unset` for
+   the built-in roles nobody uses here, and lines about lean-md or the gateway. No `not committed`. A
+   `claude does not trust` line gets the repair of recipe `trust`, here in
+   `/home/tholo/Scripts/lh-controller`.
 9. Build the controller:
 
        lean-herdr dispatch --work run --worktree run-fastapi
@@ -777,7 +828,8 @@ three squashed feature commits on the probe's `main`; the overlap of the waits m
 6. @call probe_checks()
 7. `git branch --list 'feat-*'` in the probe is empty; `herdr workspace list` names no `feat-*`
    workspace (again after one more minute for the background removal).
-8. Closing message: the C3 send time; the overlap in seconds for both triples; the pre-review results;
+8. Closing message: the C3 send time; `git rev-parse main` in the probe; the overlap in seconds for
+   both triples; the pre-review results;
    the rounds per branch; every escalation; signs of the orchestrator's growing context across phases 1
    and 2 (slower steps, repeated or forgotten steps).
 @phase-end
@@ -796,8 +848,8 @@ verdict of `final-reviewer` on the probe's `main`, with its findings verbatim.
 3. @call orders()
    Expected: one order to `final-reviewer` (no branch in the name: no worktree), ending `completed`;
    no `implement` or `implement-plus` order after it.
-4. In the probe: `git log --oneline -1 main` is the last commit of Task 9; `git status --porcelain` is
-   empty -- the review changed nothing.
+4. In the probe: `git rev-parse main` equals the head Task 9's closing message names (the predecessor's
+   words in this order); `git status --porcelain` is empty -- the review changed nothing.
 5. Closing message: the C4 send time; the verdict and every finding it names, verbatim. A `reject`
    starts no fix: whether anything is fixed is the operator's decision.
 @phase-end
@@ -818,8 +870,10 @@ inspection, and the operator decides on the teardown.
 4. Leader changes: compare the leaders of `providers list baseline`, `providers check halt-1`,
    `providers check halt-1-after-apply`, `providers check halt-2` and `providers list final`, and the
    `load_log` rows of step 3.
-5. The controller's side, with `cwd` `/home/tholo/Scripts/lh-controller`: `lean-herdr report show
-   --task <id>` for each controller order recorded in ctx_session (Tasks 3, 5, 7, 9, 10).
+5. The controller's side, with `cwd` `/home/tholo/Scripts/lh-controller` and `raw: true`:
+   `lean-herdr report show --task <id> --agent controller-run-fastapi` for each controller order
+   recorded in ctx_session (Tasks 3, 5, 7, 9, 10) -- a read, not a write. Every finding they name is
+   already in ctx_session (copied at each hand-over); add any that is missing.
 6. The report, in chat (§5):
    - orders per step, rounds per task and which of them ran on `builder-plus`, and whether it got the
      task through its review;

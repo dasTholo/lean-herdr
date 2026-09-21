@@ -40,7 +40,7 @@ the probe `~/Scripts/lh-fastapi` and the controller project `~/Scripts/lh-contro
 | F15 | A closing review by `opus`: a role `final-reviewer` (claude `opus`, as read-only as `reviewer`) behind the work `review-final`. It runs the plan's branch review in phase 1 instead of `reviewer`, and after phase 2 a review of the whole code on `main` against both specs (C4). That last review changes nothing: a `reject` becomes findings, and a fix only follows on the operator's decision. Known trade-off: the plan writer and `builder-plus` also run on `opus`, so the closing review shares their blind spots; the task reviews stay on `glm-5.3`. |
 | F16 | The path from supervisor to controller is itself under test. It covers: a work of the project's own (`run` → `controller`), a claude worker on a worktree, orders from a sender other than `orch` (`--from supervisor`, `ORCHESTRATOR = supervisor`), `--after` chaining, waits of up to an hour, `report ask` / `dispatch answer`, and the reuse with `/clear` before each task. A miss there is a finding like any other. |
 | F17 | `lean-herdr providers`, the management key and the OpenRouter usage stay with the supervisor, as the README has it: only the operator runs `providers`. The controller never reads the key, and its role file denies `lean-herdr providers`. |
-| F18 | `dispatch` hands a claude worker no permission mode (`dispatch.py:177-195`). So `claude/controller.json` sets `permissions.defaultMode = "auto"`, and denies `git push`, `wt merge`, `wt remove`, `wt step push`, `herdr pane`, `herdr agent send-keys`, `herdr workspace close`, `lean-herdr dispatch` and `lean-herdr providers`. |
+| F18 | `dispatch` hands a claude worker no permission mode (`dispatch.py:177-195`). So `claude/controller.json` sets `permissions.defaultMode = "auto"`, and denies `git push`, `wt merge`, `wt remove`, `wt step push`, `herdr pane`, `herdr agent send-keys`, `herdr workspace close`, `lean-herdr dispatch` and `lean-herdr providers`. The deny list binds Claude Code's own tools only; lean-ctx's `ctx_shell` and `ctx_read` pass it. The real guards are the role prompt and the supervisor's checks. `permissions.additionalDirectories` names the probe, so that native edits there raise no dialog. |
 | F19 | lean-ctx confines `ctx_shell` to the project root: a `cwd` outside it is rejected, and the command runs in the root instead, with a note (measured). So before the run the operator adds `/home/tholo/Scripts` to `extra_roots` in `~/.config/lean-ctx/config.toml`, and allows `date` (`lean-ctx allow date`). A `ctx_shell` answer that carries the rejection note stops the task. |
 
 ## 2. Starting point, measured 2026-09-21
@@ -234,7 +234,7 @@ and commit it on `main` (F7).
 ### Step 7 — close
 
 1. `lean-herdr providers list` → final measurement: `n_tps`, `n_cost`, warnings; the OpenRouter
-   usage again, as in step 2.5. `providers list` has no field for leader changes: the controller
+   usage again, as in step 2.5. `providers list` has no field for leader changes: the supervisor
    derives them by comparing the leaders of the snapshots from step 2.5, halt 1, halt 2 and here, and
    from `load_log`.
 2. The report (§5) in chat; findings in `ctx_session`.
@@ -265,10 +265,10 @@ provider choice · tooling (herdr, wt, opencode, claude, lean-md).
 interventions; for phase 2 the overlap of the three waits (from the order log's timestamps); run
 time per phase; OpenRouter cost as the usage delta, split by `request_obs` and, with the management
 key, `/activity`; every finding. `request_obs` in `lean-herdr.db` holds every project's requests and
-the key's usage every use of the key: the controller counts only the run's time window, and nothing
+the key's usage every use of the key: the supervisor counts only the run's time window, and nothing
 else uses the key while the run lasts — no commit in this repository through its commit generator.
 
-**Cost cap:** at halt 1, halt 2 and whenever a phase takes longer than expected, the controller reads
+**Cost cap:** at halt 1, halt 2 and whenever a phase takes longer than expected, the supervisor reads
 the OpenRouter usage as in step 2.5; more than 10 USD above the baseline halts the run for the
 operator (F11).
 
