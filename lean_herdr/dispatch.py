@@ -546,6 +546,8 @@ def await_task(
     """
     derived = agent_name(req.role, req.worktree, settings=settings)
     name = derived
+    #: Every exit assigns it, so `finally` can add `bound` to whatever leaves (spec C 7).
+    result: dict[str, Any] = {}
     try:
         try:
             # ONCE, before the loop. state_dir() resolves canonical_root()
@@ -553,7 +555,7 @@ def await_task(
             # round -- exactly the cost the wait mode exists to avoid.
             directory = orders_dir if orders_dir is not None else state_dir(root)
         except OrderLogError as exc:
-            return order_result(False, req.task_id, error=str(exc))
+            return (result := order_result(False, req.task_id, error=str(exc)))
         deadline = now() + req.timeout_ms / 1000.0
         has_rung, captured, rang_at = False, False, 0.0
         state = ""
@@ -561,13 +563,13 @@ def await_task(
             try:
                 events = read_events(req.task_id, orders=directory)
             except OrderLogError as exc:
-                return order_result(False, req.task_id, error=str(exc))
+                return (result := order_result(False, req.task_id, error=str(exc)))
             if not events:
                 # The orchestrator wrote the `created` event BEFORE this call,
                 # and append() renames the finished file into place before it
                 # returns. Nothing here means the id is wrong -- waiting will
                 # not change that.
-                return order_result(False, req.task_id, error="task_not_found")
+                return (result := order_result(False, req.task_id, error="task_not_found"))
             order = fold(events)
             state = order.state
             name = order.to_agent or derived
@@ -595,7 +597,7 @@ def await_task(
                         )
                         if chosen.skip is not None:
                             outcome.update({"prereview": "skipped", "prereview_note": chosen.skip})
-                            return outcome
+                            return (result := outcome)
                         description = chosen.order
                         judged = {"base": chosen.base, "plan": chosen.plan}
                     outcome.update(
@@ -609,15 +611,17 @@ def await_task(
                             **judged,
                         )
                     )
-                return outcome
+                return (result := outcome)
             dialog = blocked_dialog(herdr, name=name)
             if dialog is not None:
                 # Every round, and BEFORE the bell: `agent prompt` types into the pane,
                 # and typed into a dialog it would answer it. The worker waits for a
                 # human -- one `agent list` per round is the price of saying so now
                 # instead of `no_reply` after the deadline.
-                return order_result(
-                    False, req.task_id, state=state, error="agent_blocked", dialog=dialog
+                return (
+                    result := order_result(
+                        False, req.task_id, state=state, error="agent_blocked", dialog=dialog
+                    )
                 )
             if not has_rung:
                 # Exactly once, and without --wait: whoever sleeps through the
@@ -642,16 +646,23 @@ def await_task(
             herdr, req.kind, name, listing, worker, role=req.role, rang_at=rang_at
         )
         if error:
-            return order_result(False, req.task_id, state=state, error=f"agent_error: {error}")
-        return order_result(False, req.task_id, state=state, error="no_reply")
+            return (
+                result := order_result(
+                    False, req.task_id, state=state, error=f"agent_error: {error}"
+                )
+            )
+        return (result := order_result(False, req.task_id, state=state, error="no_reply"))
     finally:
         # Every exit, opencode's only: the order's session -- from the start, or captured in a
         # round above -- is bound to its agent, so part D can read its requests (spec 7.2). The
         # hook reads `<name>.session` alone: a blocked agent is bound like any other (D27).
+        # Its answer rides on the result as `bound`; None for claude (spec C 7).
+        bound = None
         if req.kind == "opencode":
             from lean_herdr.providers import hooks
 
-            hooks.bind(name)
+            bound = hooks.bind(name)
+        result["bound"] = bound
 
 
 def remember_branch(

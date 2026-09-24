@@ -155,6 +155,7 @@ def test_a_pass_changes_nothing_about_the_answer(herdr, tmp_path, monkeypatch):
     assert result["prereview"] == "pass"
     assert result["ok"] is True
     assert result["state"] == "completed"
+    assert result["bound"] is None
 
 
 @pytest.mark.parametrize("state", ["failed", "canceled", "input-required"])
@@ -346,6 +347,7 @@ def test_a_skip_from_plancmd_is_the_answer_and_nothing_runs(herdr, tmp_path, mon
     assert result["ok"] is True
     assert result["prereview"] == "skipped"
     assert result["prereview_note"] == "no_start_head"
+    assert result["bound"] is None
 
 
 def test_an_order_outside_a_plan_never_asks_plancmd(herdr, tmp_path, monkeypatch):

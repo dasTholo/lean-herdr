@@ -267,7 +267,7 @@ def reuse(
         return Reuse(feedback, None)
 
 
-def bind(agent: str) -> None:
+def bind(agent: str) -> bool | None:
     """Bind the agent's order session to it -- the end of `await_task` (spec 7.2, D20).
 
     The session comes out of `<agent>.session` alone: the start wrote it from the API, or
@@ -278,25 +278,35 @@ def bind(agent: str) -> None:
     A binding never creates the store. It waits `WRITER_BUSY_MS`, not the llm wait (spec
     v1.7): `collect` holds the write lock while it reads opencode.db, and a binding that gave
     up after 200 ms would be lost without a word -- `await_task` is not on the commit path.
+
+    The answer rides on `await_task`'s result as `bound` (spec C 7): True, a session was
+    bound; False, a binding was tried and failed -- no store, another schema version, a busy
+    store, any error; None, there was nothing to bind -- no readable `<agent>.session`, or an
+    empty one.
     """
     try:
         session = opencode.session_path(agent).read_text(encoding="utf-8").strip()
-        if not session:
-            return
+    except Exception:  # noqa: BLE001 -- D16: no readable session file, nothing to bind
+        return None
+    if not session:
+        return None
+    try:
         con = sqlite3.connect(
             f"{store.path().absolute().as_uri()}?mode=rw",
             uri=True,
             timeout=store.WRITER_BUSY_MS / 1000,
         )
     except Exception:  # noqa: BLE001 -- D16: a missed binding costs a measure, never an answer
-        return
+        return False
     try:
         con.execute(f"PRAGMA busy_timeout = {store.WRITER_BUSY_MS}")
-        if con.execute("PRAGMA user_version").fetchone()[0] == store.SCHEMA_VERSION:
-            store.bind_session(con, session, agent, at=time.time())
-            con.commit()
+        if con.execute("PRAGMA user_version").fetchone()[0] != store.SCHEMA_VERSION:
+            return False
+        store.bind_session(con, session, agent, at=time.time())
+        con.commit()
+        return True
     except Exception:  # noqa: BLE001 -- D16
-        return
+        return False
     finally:
         con.close()
 

@@ -452,7 +452,7 @@ def a_store() -> None:
 def test_bind_takes_the_session_out_of_the_agents_session_file(data_dir):
     a_store()
     session_file(AGENT, "ses_9\n")
-    hooks.bind(AGENT)
+    assert hooks.bind(AGENT) is True
     assert bindings() == [("ses_9", AGENT)]
 
 
@@ -471,14 +471,14 @@ def test_each_orders_session_is_bound_once(data_dir):
 def test_without_a_session_nothing_is_bound_and_no_store_appears(data_dir, content):
     if content is not None:
         session_file(AGENT, content)
-    hooks.bind(AGENT)
+    assert hooks.bind(AGENT) is None
     assert not store.path().exists()
 
 
 def test_without_a_store_the_session_stays_unbound_and_no_store_appears(data_dir):
     """No `[providers]`, no `openrouter/` model: no store -- and a binding never makes one."""
     session_file(AGENT, "ses_9")
-    hooks.bind(AGENT)
+    assert hooks.bind(AGENT) is False
     assert not store.path().exists()
 
 
@@ -490,7 +490,8 @@ def test_bind_never_raises(data_dir, monkeypatch, broken):
     a_store()
     session_file(AGENT, "ses_9")
     monkeypatch.setattr(opencode if broken == "session_path" else store, broken, boom)
-    hooks.bind(AGENT)
+    expected = None if broken == "session_path" else False
+    assert hooks.bind(AGENT) is expected
 
 
 def test_a_newer_store_gets_no_binding_and_bind_raises_nothing(data_dir):
@@ -500,7 +501,7 @@ def test_a_newer_store_gets_no_binding_and_bind_raises_nothing(data_dir):
     raw.execute("PRAGMA user_version = 2")
     raw.commit()
     session_file(AGENT, "ses_9")
-    hooks.bind(AGENT)
+    assert hooks.bind(AGENT) is False
     count = raw.execute("SELECT COUNT(*) FROM session_bind").fetchone()[0]
     raw.close()
     assert count == 0

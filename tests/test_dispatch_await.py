@@ -175,6 +175,7 @@ def test_an_open_state_rings_once_and_runs_into_the_timeout(herdr, tmp_path):
     assert len(rings) == 1, "exactly one ring per wait call"
     assert "--wait" not in rings[0], "the ring does not wait -- the script does"
     assert TASK_ID in " ".join(rings[0])
+    assert result["bound"] is None
 
 
 def test_the_ring_goes_to_the_agent_the_order_is_addressed_to(herdr, tmp_path):
@@ -242,6 +243,7 @@ def test_a_crashed_worker_becomes_agent_error(herdr, tmp_path, monkeypatch):
     clock = iter([0.0, 0.0, 99.0])
     result = wait((h, proc), tmp_path, created(), timeout_ms=1_000, now=lambda: next(clock))
     assert result["error"] == "agent_error: APIError: User not found. (401)"
+    assert result["bound"] is None
 
 
 def test_a_crashed_worktree_worker_becomes_agent_error_too(herdr, tmp_path, monkeypatch):
@@ -328,6 +330,7 @@ def test_a_blocked_worker_is_named_at_once_and_never_rung(herdr, tmp_path):
     assert result["dialog"] == "Allow this command?"
     assert result["state"] == "working"
     assert not proc.called_with("agent", "prompt"), proc.flat()
+    assert result["bound"] is None
 
 
 def test_a_dialog_that_appears_while_working_ends_the_wait_in_that_round(monkeypatch, tmp_path):
@@ -547,6 +550,7 @@ def test_a_broken_chain_is_never_success_by_silence(herdr, tmp_path):
     )
     assert result["ok"] is False
     assert result["error"].startswith("chain_broken")
+    assert result["bound"] is None
 
 
 def test_an_unknown_task_id_neither_waits_nor_rings(herdr, tmp_path):
@@ -574,6 +578,7 @@ def test_await_surfaces_a_broken_state_dir_before_the_loop(monkeypatch, tmp_path
     )
     assert result["ok"] is False
     assert result["error"].startswith("state_root_mismatch")
+    assert result["bound"] is None
 
 
 def test_an_unknown_state_never_counts_as_success(herdr, tmp_path):
@@ -1197,3 +1202,31 @@ def test_a_claude_worker_is_never_bound(herdr, tmp_path, monkeypatch):
     seen = bound_to(monkeypatch)
     wait(herdr, tmp_path, created(), ("completed", WORKER, {"message": "done"}))
     assert seen == []
+
+
+# -- `bound` on every answer (plan C) ------------------------------------------------
+
+
+@pytest.mark.parametrize("answer", [True, False, None])
+def test_the_wait_says_whether_the_opencode_session_was_bound(herdr, tmp_path, monkeypatch, answer):
+    monkeypatch.setattr("lean_herdr.providers.hooks.bind", lambda _agent: answer)
+    done = ("completed", WORKER, {"message": "done"})
+    assert wait(herdr, tmp_path, created(), done, kind="opencode")["bound"] is answer
+
+
+@pytest.mark.parametrize(
+    ("events", "error"),
+    [
+        ((), "task_not_found"),
+        ((("completed", WORKER, {"message": "done"}),), None),
+        ((("failed", WORKER, {"message": "x"}),), "agent_failed: x"),
+        ((("canceled", WORKER, {}),), "task_canceled"),
+        ((("input-required", WORKER, {"message": "which?"}),), "input_required"),
+    ],
+)
+def test_every_answer_of_a_claude_wait_carries_bound_none(herdr, tmp_path, events, error):
+    """Nothing is bound for claude -- and the key is there all the same (spec C 7)."""
+    logged = (created(), *events) if events else ()
+    result = wait(herdr, tmp_path, *logged)
+    assert result.get("error") == error
+    assert "bound" in result and result["bound"] is None
