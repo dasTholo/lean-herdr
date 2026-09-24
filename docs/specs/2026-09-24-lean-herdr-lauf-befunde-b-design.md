@@ -190,7 +190,7 @@ Die Vergleichsregel hängt von `w` ab:
 | reason | Wann | Schreibt |
 |---|---|---|
 | `switched` | keine Zeile vorhanden, oder `should_switch` | Zeile, `<role>.json`; bei `llm:` die `load_log`-Zeile (wie heute) |
-| `reordered` | Spitze gleich, `provider_json` anders | Zeile und `<role>.json`; `written_at` bleibt |
+| `reordered` | Spitze gleich, `provider_json` anders | Zeile und `<role>.json`; `written_at` bleibt; bei `llm:` nur die Zeile |
 | `repriced` | Spitze und `provider_json` gleich, und `predicted_price` hat sich bewegt (Regel unten) | nur die Zeile (`predicted_price`, `mix_json`); keine Datei, keine `load_log`-Zeile; `written_at` bleibt |
 | `unchanged` | sonst | nichts |
 

@@ -358,7 +358,7 @@ Only endpoints that led ever get corrections; every other one keeps OpenRouter's
 `lean-herdr providers list` shows per endpoint `mix_price`, `effective_price`, `score`,
 `cost_factor`, `n_cost`, `tps_openrouter`, `perf_requests`, `tps_own`, `n_tps`,
 `fallback_share`, `discount`, `discount_since` and `unknown_override`, and per consumer
-`speed_weight` -- the weight its scores were built with, 0 when none of its endpoints has a
+`speed_weight` -- the weight its scores were built with, 0 when no passing endpoint has a
 throughput --, `activity` (`ok`, `no_management_key`, `activity_failed`) and `warnings`:
 `cost_drift`, `tps_drift`, `fallback_share` and `discount_ended`, against `drift_warn` and
 `fallback_warn`. `check` shows `score_target` and `score_candidate` beside `predicted_price`

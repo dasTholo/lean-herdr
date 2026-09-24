@@ -134,7 +134,7 @@ def create_workspace(
 
 
 def _bind(kind: str) -> bool | None:
-    """`orch`'s session bound to it, so its requests reach the cost store (spec B 5).
+    """`orch`'s session bound to it, so its requests reach the cost store (spec B 8).
 
     `hooks.bind`'s answer, or None for a claude orchestrator: it has no session to bind.
     """
@@ -187,7 +187,7 @@ def start_orchestrator(
     opencode orchestrator on an `openrouter/` model loads its role's target order, and
     `up` may re-rank it first -- the keystroke never does.
 
-    Every `ok` result carries `bound` (spec B 5): an opencode orchestrator's session is
+    Every `ok` result carries `bound` (spec B 8): an opencode orchestrator's session is
     bound to `orch` once it runs -- also one that ran already, started before this bind
     existed -- or `observe.collect` would never read its requests. True, bound; False, tried
     and failed; None, nothing to bind. `ok` never depends on it.

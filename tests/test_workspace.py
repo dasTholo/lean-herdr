@@ -366,7 +366,7 @@ def test_the_success_path_carries_all_four_names(monkeypatch, opencode_server):
         ("pane", "split"): SPLIT,
     }
     herdr, proc = herdr_with(monkeypatch, replies)
-    store.connect().close()  # the cost store exists, so the bind lands (spec B 5)
+    store.connect().close()  # the cost store exists, so the bind lands (spec B 8)
     assert core(herdr) == {
         "ok": True,
         "workspace": "w3",
@@ -1153,7 +1153,7 @@ def test_no_agent_id_still_carries_the_provider_feedback(monkeypatch):
     assert (answer["error"], answer["providers"]) == ("no_agent_id", FEEDBACK)
 
 
-# -- the orchestrator's costs (spec B 5) -------------------------------------
+# -- the orchestrator's costs (spec B 8) -------------------------------------
 
 
 def bound_as(monkeypatch, answer: bool | None) -> list[str]:

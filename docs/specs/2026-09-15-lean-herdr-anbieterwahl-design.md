@@ -722,10 +722,11 @@ Schreiben ab.
 ### 6.5 Abläufe
 
 **`rank.refresh(consumer, model)`** = `observe.collect` ohne `/activity` (§7.2) + `rank` +
-`should_switch` + bei Wechsel oder geändertem `provider`-Objekt (§6.4): Zeile in `consumer_provider`
-schreiben, für eine Rolle `<role>.json` aus allen Zeilen der Rolle neu schreiben (§3), bei
-`llm:`-Verbrauchern mit Wechsel zusätzlich die `load_log`-Zeile wechseln. Ergebnis ein Grund (§8).
-`refresh` berührt keine laufende Instanz.
+`should_switch` + bei Wechsel, geändertem `provider`-Objekt oder um mindestens 1 % bewegtem Preis
+(§6.4): Zeile in `consumer_provider` schreiben; bei Wechsel oder geändertem `provider`-Objekt
+zusätzlich für eine Rolle `<role>.json` aus allen Zeilen der Rolle neu schreiben (§3), bei
+`llm:`-Verbrauchern mit Wechsel zusätzlich die `load_log`-Zeile wechseln; bei `repriced` nur die
+Zeile. Ergebnis ein Grund (§8). `refresh` berührt keine laufende Instanz.
 
 **Neuer opencode-Pane** (`dispatch`, `workspace up`): `hooks.launch(root, agent, role, model,
 providers_cfg)` — bei `auto` `refresh(role, model)`, dann `opencode.prepare(agent,
@@ -968,7 +969,7 @@ letzten `history_days` aus den `load_log`-Zeilen seiner Lader (bei einer Rolle: 
 | `auto = false` (außer `apply`) | `auto_off` | kein `refresh` |
 | Soll unverändert | `unchanged` | nichts geschrieben |
 | Soll gewechselt oder neu | `switched` | Zeile und Config-Datei geschrieben; bei `llm:` die `load_log`-Zeile |
-| Spitze gleich, `provider`-Objekt anders | `reordered` | Zeile und Config-Datei geschrieben, `written_at` bleibt |
+| Spitze gleich, `provider`-Objekt anders | `reordered` | Zeile und Config-Datei geschrieben, `written_at` bleibt; bei `llm:` nur die Zeile |
 | Spitze und Objekt gleich, Preis um ≥ 1 % bewegt | `repriced` | nur die Zeile (`predicted_price`, `mix_json`) |
 | kein Key | `no_key` | nichts geschrieben |
 | Netz-, HTTP- oder Parsefehler beim Abruf | `no_endpoints` | Bestand bleibt; Rangliste aus dem Bestand, falls vorhanden |

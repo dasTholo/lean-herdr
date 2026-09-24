@@ -14,7 +14,7 @@ PRICE_ONLY = (("default", 0.0), ("llm", 0.0), ("orchestrator", 0.0))
 
 
 def price_only(**settings: Any) -> ProvidersSettings:
-    """`ProvidersSettings` that rank by price alone, as before tok/s counted (spec B 8)."""
+    """`ProvidersSettings` that rank by price alone, as before tok/s counted (spec B 1)."""
     return ProvidersSettings(speed_weight=PRICE_ONLY, **settings)
 
 
