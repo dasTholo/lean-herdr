@@ -2,7 +2,7 @@
 #
 # Imported by a plan via:  @import .lean-ctx/lean-md/herdr-recipes /
 # It imports plan-recipes and overrides `commit` and `gate`: a worker commits through
-# worktrunk with the generator's message, and its gate runs this project's own commands.
+# worktrunk, the plan's message as the subject, and its gate runs this project's own commands.
 # `lean-herdr workspace init` writes this file. Each @define's FIRST body line is its
 # description (`lean-md render … --signatures`).
 
@@ -19,11 +19,16 @@ Route: work `{{ work }}` · lane `{{ lane }}` · files `{{ files }}`
 @define-end
 
 @define commit(paths, msg)
-<!-- Stage exactly these paths and commit through worktrunk; the generator writes the message -->
+<!-- Stage exactly these paths and commit through worktrunk; the plan's message is the subject -->
 Run:
     git add {{ paths }}
+Write exactly this one line to `.lean-ctx/lean-herdr/.tmp-commit-hint` in your worktree
+(overwrite it if it exists) -- with your file-writing tool, or with `ctx_patch` and
+`op=create` where the policy refuses it:
+    {{ msg }}
+Run:
     wt step commit --stage none --yes
-The commit is about: {{ msg }}
+If the commit fails, write the hint again before you retry.
 @define-end
 
 @define gate(paths)

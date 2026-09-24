@@ -36,6 +36,8 @@ def test_every_brief_is_a_lean_md_document_with_the_hard_rules(step):
         ("implement", "wt step commit --stage none --yes"),
         ("implement", "Never `git commit -m`, never `git add -A`, never push, never merge."),
         ("implement", "status: DONE | DONE_WITH_CONCERNS"),
+        ("implement", "`.lean-ctx/lean-herdr/.tmp-commit-hint`"),
+        ("implement", "After a failed commit, write the hint again before you retry."),
         ("implement", "Leave no untracked file that git does not ignore: it stops the merge."),
         ("implement", "the project's ignore rules are not yours to change."),
         ("review", "An ignored file is no defect."),
@@ -129,3 +131,15 @@ def test_the_checked_in_pylsp_is_executable():
     assert EXECUTABLE == {".lean-ctx/lean-herdr/bin/pylsp"}
     for relative in EXECUTABLE:
         assert os.access(ROOT / relative, os.X_OK), relative
+
+
+def test_the_commit_recipe_hands_the_plans_message_over_as_the_hint():
+    """The plan's message reaches the commit as its subject (spec C 6) -- never through `-m`."""
+    text = " ".join(rendered("lean-md/herdr-recipes.lmd.md").split())
+    for part in (
+        "Write exactly this one line to `.lean-ctx/lean-herdr/.tmp-commit-hint` in your worktree",
+        "wt step commit --stage none --yes",
+        "If the commit fails, write the hint again before you retry.",
+    ):
+        assert part in text, part
+    assert "The commit is about:" not in text

@@ -156,3 +156,10 @@ def test_orchestrator_gives_every_wait_a_shell_timeout():
 def test_orchestrator_names_the_step_of_an_order_outside_a_plan():
     text = " ".join((ROLES / "orchestrator.md").read_text(encoding="utf-8").split())
     assert "`--step implement` or `--step review`" in text
+
+
+def test_the_builder_hands_the_orders_commit_message_over_as_a_hint():
+    text = " ".join((ROLES / "builder.md").read_text(encoding="utf-8").split())
+    assert "`.lean-ctx/lean-herdr/.tmp-commit-hint`" in text
+    assert "After a failed commit, write the hint again before you retry." in text
+    assert "You do not pass `-m`" in text

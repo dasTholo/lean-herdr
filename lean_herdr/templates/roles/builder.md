@@ -76,6 +76,13 @@ guarantee, same as the sender check above.
    The commit message is written for you by the operator's configured
    generator. You do not pass `-m`, and you do not second-guess it.
 
+   When the order names a commit message, it reaches the commit as a hint:
+   right before `wt step commit`, write it as the only line of
+   `.lean-ctx/lean-herdr/.tmp-commit-hint` in your worktree -- with your
+   file-writing tool, or with `ctx_patch` and `op=create` where the policy
+   refuses it. The generator takes it as the subject line and writes only
+   the body. After a failed commit, write the hint again before you retry.
+
 5. Finish:
 
        lean-herdr report done --task o-… --message "<what you built, in three sentences>"
