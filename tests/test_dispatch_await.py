@@ -1,10 +1,12 @@
 import json
+import sqlite3
 import time
 from pathlib import Path
 
 import pytest
 
 from lean_herdr import opencode as opencode_module
+from lean_herdr.bus import parse_time
 from lean_herdr.dispatch import (
     DEFAULT_TIMEOUT_MS,
     ORCHESTRATOR_AGENT,
@@ -28,6 +30,8 @@ from tests.doubles import FakeProc, ScriptedProc, process_info, tui_argv, which_
 
 ROOT = Path("/repo")
 WORKER = "builder-feat-x"
+#: Taken at import, before any fixture swaps it: a test that needs the real store search.
+REAL_FIND_SESSION = opencode_module.find_session
 TASK_ID = "o-1a05e34cd15-1cf3b885"
 
 
@@ -1249,31 +1253,48 @@ def test_a_follow_up_wait_on_a_started_order_rings_nobody(herdr, tmp_path):
     assert not proc.called_with("agent", "prompt"), proc.flat()
 
 
-def test_a_follow_up_wait_on_a_started_opencode_order_rings_nobody_and_keeps_a_floor(
+def test_a_follow_up_wait_on_a_started_opencode_order_floors_its_search_at_the_order(
     served, tmp_path, monkeypatch
 ):
-    """No bell, so no `rang_at` of its own -- the store search still gets a time floor.
+    """No bell of its own: the store search starts at the order's `created` event.
 
-    Without one, `find_session` would take any older session of the role in the worktree,
-    and an earlier order's error would come back as this one's `agent_error`.
+    The order's session came from the FIRST wait's bell, before this call began -- a floor at
+    this call's start would miss it and answer `no_reply`. No floor at all would let an older
+    order's session of the role in the worktree answer for this one.
     """
     h, proc, _server = served
+    proc.replies[("pane", "process-info")] = process_info(["opencode"])  # no server to ask
+    log(tmp_path, created(), ("working", WORKER, {}))
+    stamp = parse_time(read_events(TASK_ID, orders=tmp_path)[0].at)
+    assert stamp is not None
+    created_at = stamp.timestamp()
+    db = tmp_path / "opencode.db"
+    con = sqlite3.connect(db)
+    with con:
+        con.execute(
+            "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, agent TEXT, directory TEXT,"
+            " time_created INTEGER)"
+        )
+        # The first wait's bell made it: after `created`, before this call.
+        con.execute(
+            "INSERT INTO session_v2 VALUES (?, ?, ?, ?)",
+            ("ses_own", "builder", str(ROOT), int(time.time() * 1000)),
+        )
+    con.close()
     since: list[float] = []
-    monkeypatch.setattr(opencode_module, "find_session", lambda _role, _root, at: since.append(at))
-    started = time.time()
+
+    def search(role, root, at):
+        since.append(at)
+        return REAL_FIND_SESSION(role, root, at, db_path=db)
+
+    monkeypatch.setattr(opencode_module, "find_session", search)
+    monkeypatch.setattr(opencode_module, "session_error", lambda _k, ses, _r: f"Gone: {ses}")
+    time.sleep(0.01)  # this call starts strictly after the order's session
     clock = iter([0.0, 0.0, 99.0])
-    result = wait(
-        (h, proc),
-        tmp_path,
-        created(),
-        ("working", WORKER, {}),
-        timeout_ms=1_000,
-        kind="opencode",
-        now=lambda: next(clock),
-    )
-    assert result["error"] == "no_reply"
+    result = wait((h, proc), tmp_path, timeout_ms=1_000, kind="opencode", now=lambda: next(clock))
+    assert result["error"] == "agent_error: Gone: ses_own"
     assert not proc.called_with("agent", "prompt"), proc.flat()
-    assert len(since) == 1 and since[0] >= started, since
+    assert since == [created_at]
 
 
 def test_a_wait_after_an_answer_rings_the_worker(herdr, tmp_path):

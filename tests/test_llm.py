@@ -1505,6 +1505,18 @@ def test_an_unreadable_hint_is_deleted_and_not_used(tmp_path, capsys):
     assert "commit hint" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("error", [OSError("read-only"), ValueError("odd path")])
+def test_a_hint_that_cannot_be_deleted_still_never_raises(tmp_path, monkeypatch, error):
+    git(tmp_path, "init", "-q")
+    hint_file(tmp_path, "").write_bytes(b"\xff")
+
+    def refuse(*_a, **_kw):
+        raise error
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    assert llm.take_hint(tmp_path) is None
+
+
 def test_take_hint_outside_a_repository_is_none_and_says_why(tmp_path, capsys):
     assert llm.take_hint(tmp_path) is None
     assert "commit hint" in capsys.readouterr().err

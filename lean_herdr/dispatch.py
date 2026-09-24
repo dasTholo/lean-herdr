@@ -24,6 +24,7 @@ from lean_herdr.bus import (
     BusError,
     agents_in_registry,
     canonical_root,
+    parse_time,
     read_registry,
 )
 from lean_herdr.dialogs import BLOCKED, blocked_dialog, dialog_text
@@ -558,8 +559,7 @@ def await_task(
         except OrderLogError as exc:
             return (result := order_result(False, req.task_id, error=str(exc)))
         deadline = now() + req.timeout_ms / 1000.0
-        # `rang_at` floors `last_error`'s store search; a wait that rings nobody keeps its start.
-        has_rung, captured, rang_at = False, False, time.time()
+        has_rung, captured, rang_at = False, False, 0.0
         state = ""
         while True:
             try:
@@ -633,6 +633,10 @@ def await_task(
                 # nothing: the typed prompt would queue a second turn behind the
                 # running one (spec C 4). After `answered` the worker waits for it.
                 has_rung = True
+                # `rang_at` floors `last_error`'s store search. Without a bell of this call's own
+                # it is the order's `created` event: the first wait's bell made its session later.
+                stamp = parse_time(events[0].at) if events[0].kind == "created" else None
+                rang_at = stamp.timestamp() if stamp else 0.0
                 if events[-1].kind != "working":
                     # Wall-clock seconds, taken BEFORE the bell: the session the typed
                     # prompt creates must not predate them (`last_error` compares).
