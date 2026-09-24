@@ -256,15 +256,34 @@ endpoints, prices the consumer's own recent requests at each of them -- a role's
 2. thresholds, each off at 0: `min_uptime` (over 30 minutes and over a day),
    `min_throughput_p50`, `max_latency_p50_s` -- a threshold with nothing measured to compare
    is not met;
-3. the blended price of those requests in dollars per million tokens, with every price
+3. health: an endpoint under 95 % uptime -- the worse of the two windows -- is `degraded` and
+   leaves the order while a healthier one is left; with none left, every endpoint stays.
+   OpenRouter's `status` is no health measure here, only a tie-break;
+4. the blended price of those requests in dollars per million tokens, with every price
    override that holds for a request (`min_prompt_tokens`, UTC hours and weekdays). Cache
-   prices count, and they differ between providers more than prompt prices do.
+   prices count, and they differ between providers more than prompt prices do;
+5. the score: that price over the endpoint's tok/s to the power of the consumer's
+   `speed_weight`. An endpoint without a throughput counts as the slowest one measured; with
+   none measured, the price decides alone.
 
-The cheapest survivor leads `provider.order` (an equal price goes by OpenRouter's `status`,
-then by tag), the rest follow, and `allow_fallbacks` stays on. The leader changes only when it
-fails a filter or a threshold, or when a cheaper endpoint is at most `switch_tolerance` slower;
-the places behind it and what `[providers]` adds to the order are rewritten whenever they
-change. It is kept per role and model -- every
+The best score leads `provider.order` (an equal score goes by OpenRouter's `status`, then by
+tag), the rest follow, and `allow_fallbacks` stays on -- OpenRouter may still fall back to a
+degraded endpoint. `speed_weight` is a table per consumer: a role's name, `llm` for both `[llm]`
+models, `default` for every other role. Built in:
+
+    [providers]
+    speed_weight = { orchestrator = 1.0, default = 0.5, llm = 0.0 }
+
+A key you set replaces that one value -- `speed_weight = { reviewer = 1.0 }` changes the
+reviewer alone -- so `default` and `llm` are no names for a role of your own. Every step of the
+orchestrator holds up the whole run; a worker's speed counts, and so does its price; a commit
+message is short, and the price decides. At weight 0 the ranking is the price alone.
+
+The leader changes when it fails a filter, a threshold or the health check; else, at weight
+0, when a cheaper endpoint is at most `switch_tolerance` slower in tok/s and in latency, and
+above 0 when an endpoint scores at least `switch_tolerance` better -- latency does not count
+there, tok/s are in the score already. The places behind it and what `[providers]` adds to the
+order are rewritten whenever they change. It is kept per role and model -- every
 `builder` on that model shares it, whatever its branch or plan -- in `lean-herdr.db` under
 lean-ctx's data directory, and written to `opencode/<role>.json` beside it, which the pane
 gets as `OPENCODE_CONFIG`.
@@ -272,6 +291,13 @@ gets as `OPENCODE_CONFIG`.
     lean-herdr providers list    # the ranking of every consumer of this project
     lean-herdr providers check   # would it switch, and which running pane still has the old order
     lean-herdr providers apply   # fetch and write now, whatever `auto` says
+
+`apply` names per consumer what it did: `switched` -- a new leader or the first target order,
+with `from` and `to` --, `reordered` -- the leader stayed, the places behind it or what
+`[providers]` adds to the order --, `repriced` -- order and leader as before, but the leader's
+predicted price moved by 1 % or more: the stored price follows, no file is written -- or
+`unchanged`; every entry carries the `predicted_price` stored now. `dispatch` and
+`workspace up` carry the same reason (`providers.refresh`, `providers_llm`).
 
 With `[providers].auto = true`, a start through `dispatch` or `workspace up`, the reuse of a
 pane, and `workspace up` for the `[llm]` models re-rank by themselves; a model's endpoints are
@@ -307,8 +333,9 @@ happened, in the same `lean-herdr.db`, and lets it correct the endpoints that le
   predicted at the price of that moment. A request's tok/s estimate is its output over the span from
   its first reasoning (or its first streamed token) to the later of its last reasoning's end and its
   last tool call's start, or without a tool call to the request's end -- a tool's run never counts,
-  and a request with neither start has none. Sessions
-  no order bound -- interactive opencode, the orchestrator, an order that ended before its session was
+  and a request with neither start has none. `workspace up` and the keystroke bind the
+  orchestrator's session the same way, one that runs already included (`bound` in their answer).
+  Sessions nothing bound -- interactive opencode, an order that ended before its session was
   seen -- are not collected;
 - every `llm generate` and pre-review request, with who served it and what it cost, as OpenRouter
   answered;
@@ -323,18 +350,34 @@ requests count alone. From `min_samples` observations on:
 - `cost_factor` -- actual over predicted cost, held within `[1/cost_factor_cap, cost_factor_cap]` --
   multiplies the endpoint's blended price in the ranking, so falling back to dearer providers shows in
   the price of the top that caused it;
-- the own tok/s median replaces OpenRouter's p50 in the throughput threshold and the switch rule.
+- the own tok/s median replaces OpenRouter's p50 in the throughput threshold, the score and the switch
+  rule.
 
 Only endpoints that led ever get corrections; every other one keeps OpenRouter's numbers.
 
-`lean-herdr providers list` shows per endpoint `mix_price`, `effective_price`, `cost_factor`, `n_cost`,
-`tps_openrouter`, `perf_requests`, `tps_own`, `n_tps`, `fallback_share`, `discount`, `discount_since`
-and `unknown_override`, and per consumer `activity` (`ok`, `no_management_key`, `activity_failed`) and
-`warnings`: `cost_drift`, `tps_drift`, `fallback_share` and `discount_ended`, against `drift_warn` and
-`fallback_warn`. `check` carries the same warnings. Warnings change neither a ranking nor `ok`, and
+`lean-herdr providers list` shows per endpoint `mix_price`, `effective_price`, `score`,
+`cost_factor`, `n_cost`, `tps_openrouter`, `perf_requests`, `tps_own`, `n_tps`,
+`fallback_share`, `discount`, `discount_since` and `unknown_override`, and per consumer
+`speed_weight` -- the weight its scores were built with, 0 when none of its endpoints has a
+throughput --, `activity` (`ok`, `no_management_key`, `activity_failed`) and `warnings`:
+`cost_drift`, `tps_drift`, `fallback_share` and `discount_ended`, against `drift_warn` and
+`fallback_warn`. `check` shows `score_target` and `score_candidate` beside `predicted_price`
+and `price_now`: above weight 0, `would_switch` follows the score. `check` carries the same
+warnings. Warnings change neither a ranking nor `ok`, and
 never appear in `dispatch` or `workspace up`. Everything older than `history_days` is dropped -- but
 the newest price per endpoint and a load row still open, an `llm` consumer's always and a pane's while
 it has requests -- and so are password and session files untouched that long.
+
+### Where the costs come from
+
+- `llm generate` and the pre-review: the real cost of every request, as OpenRouter answers it
+  (`usage.cost`).
+- opencode roles, the orchestrator among them: an estimate per request, out of its tokens and
+  the price of that moment. opencode.db keeps no generation id, so there is no per-request bill
+  for them; `actual_cost` stays empty on their rows, and the real cost arrives only as a day's
+  bill from `/activity`.
+- `/activity` needs `$OPENROUTER_MANAGEMENT_KEY`, holds finished UTC days only -- today never
+  has a row -- and is fetched at most once a day.
 
 ## What else ships here
 
@@ -481,6 +524,17 @@ Without them its gate stops at a permission prompt nobody answers; `workspace ch
 such role behind an `implement` work. The task reviewer now runs the done-bar in its reading forms
 itself, on both runtimes; the plan reviewer runs none of it. For a cheaper model on mechanical
 steps, see [A cheaper role for mechanical work](#a-cheaper-role-for-mechanical-work).
+
+The provider choice weighs speed now: every project with `[providers].auto` or a `providers
+apply` ranks by score -- the orchestrator at weight 1, every other role at 0.5, the `[llm]` models
+at 0 -- and an endpoint under 95 % uptime leaves the order while a healthier one is left. Back to
+the price alone:
+
+    [providers]
+    speed_weight = { orchestrator = 0.0, default = 0.0 }
+
+`providers apply` answers `switched`, `reordered`, `repriced` or `unchanged`; `written` is gone,
+so a script that reads its JSON reads the new reasons.
 
 ## Bootstrap
 

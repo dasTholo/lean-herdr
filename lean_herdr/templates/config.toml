@@ -121,7 +121,8 @@
 # auth.json). It ranks the OpenRouter endpoints of every opencode role with an
 # `openrouter/` model, and of both [llm] models, by what your own recent
 # requests would cost there, and pins that order (fallbacks stay allowed).
-# OpenRouter itself demotes an endpoint under 95 % uptime. Off by default --
+# An endpoint under 95 % uptime leaves the order while a healthier one is
+# left, and tok/s count per `speed_weight` below. Off by default --
 # without `auto = true` neither a start nor `workspace up` fetches anything.
 # `lean-herdr providers list | check | apply` run either way.
 

@@ -1,6 +1,6 @@
-# lean-herdr: Anbieterwahl und opencode-Server — Teilprojekt „Anbieterwahl“ — Design v1.7
+# lean-herdr: Anbieterwahl und opencode-Server — Teilprojekt „Anbieterwahl“ — Design v1.8
 
-**Stand:** 2026-09-15, v1.2 2026-09-18, v1.3 2026-09-18, v1.4 2026-09-19, v1.5 2026-09-19, v1.6 2026-09-19, v1.7 2026-09-19 · **Status:** beschlossen; Teile A und B implementiert (Plan AB, `main` `741ae0a`), C implementiert (Plan C, `main` `570209f`), D implementiert (Plan D, `main` `5a042d5`)
+**Stand:** 2026-09-15, v1.2 2026-09-18, v1.3 2026-09-18, v1.4 2026-09-19, v1.5 2026-09-19, v1.6 2026-09-19, v1.7 2026-09-19, v1.8 2026-09-24 · **Status:** beschlossen; Teile A und B implementiert (Plan AB, `main` `741ae0a`), C implementiert (Plan C, `main` `570209f`), D implementiert (Plan D, `main` `5a042d5`)
 **Anlass:** Welcher OpenRouter-Anbieter ein Modell bedient, entscheidet heute OpenRouter allein.
 Das Teilprojekt fragt die Endpoints je Modell ab, bildet eine Rangliste aus Preis nach Rabatt,
 Durchsatz, Latenz und Uptime und richtet sie mit Fallback für opencode-Agents und `llm.py` ein.
@@ -76,6 +76,14 @@ liest; eine Bindung, die nach 200 ms aufgibt, ginge in einem parallelen Plan-Lau
 `await_task` liegt nicht im Commit-Pfad, und `bind` legt die Datenbank weiter nie an und wirft nie
 (§7.2). Ob `/activity` kurz nach Mitternacht den Vortag schon vollständig liefert, ist nicht
 gemessen (§15).
+**Änderung v1.8** (`2026-09-24-lean-herdr-lauf-befunde-b-design.md`, nach dem FastAPI-Lauf): Die
+Rangliste sortiert nach `score = effektiver Mischpreis / tps^w` statt nach dem Preis allein; `w`
+kommt je Verbraucher aus `[providers].speed_weight` (eingebaut `orchestrator = 1.0`,
+`default = 0.5`, `llm = 0.0`), `w = 0` ergibt die bisherige Reihenfolge (D33, D34). Ein Endpoint
+unter 95 % Uptime fällt als `degraded` aus der Order, solange ein gesunder übrig bleibt (D35,
+§6.3 Schritt 7). Bei `w > 0` wechselt die Spitze über eine Score-Hysterese (§6.4). `refresh`
+meldet `switched`, `reordered`, `repriced` oder `unchanged` statt `written`; `repriced` schreibt
+`predicted_price` und `mix_json` ab 1 % Abweichung (§6.4, §8). D23 bleibt.
 **Bezug:** `2026-09-14-lean-herdr-plan-design.md` (§1.1, §13, §16: Teilprojekt Anbieterwahl; §5.5
 `PATH`; §7 Plan-Modus); `2026-09-15-lean-herdr-abnahme-haerten-design.md` (`agent_blocked`, Dialoge);
 `2026-09-04-lean-herdr-rollenmodelle-und-katalog-design.md` (`openrouter.py`, Katalog, Overlay);
@@ -124,11 +132,11 @@ opencode.config_path(role))` direkt; C ersetzt das durch `hooks.launch`. Bis D g
 | D2 | Verbraucher sind `[llm]` (Commit-Generator, Pre-Review-Judge) und opencode-Rollen mit einem Modell `openrouter/<slug>`. `kind = "claude"` bleibt unberührt. |
 | D3 | Der OpenRouter-Key ist Voraussetzung. Ohne Key: Grund `no_key`, nichts wird geschrieben, kein Start wird blockiert. |
 | D4 | Zugelassen sind die Quantisierungen `fp8`, `mxfp8`, `fp16`, `bf16`, `fp32`, `unknown`; die Liste ist konfigurierbar. |
-| D5 | Rangregel: erst Pflichtfilter und Schwellen, dann aufsteigend nach effektivem Mischpreis (Mischpreis, in Teil D um gemessene Ist-Kosten korrigiert). |
+| D5 | Rangregel: erst Pflichtfilter und Schwellen, dann aufsteigend nach effektivem Mischpreis (Mischpreis, in Teil D um gemessene Ist-Kosten korrigiert). Seit v1.8 nach Score (D33). |
 | D6 | Mischpreis = die letzten Requests des Verbrauchers, nachgerechnet mit dem Preis, der für jeden Request gilt (Basispreis plus zutreffende `pricing.overrides`), geteilt durch ihre Tokens; die Requests stammen aus `opencode.db` (nur lesend) bzw. aus Teil D, sonst gilt ein Default-Request. |
 | D7 | `provider.order` wird festgeschrieben, für Agents und `llm.py`, mit `allow_fallbacks: true`. Auto Exacto ist für diese Requests damit bewusst aus. |
 | D8 | Neu gerankt wird beim Start eines opencode-Panes über `dispatch` oder `workspace up`, bei seiner Wiederverwendung, bei `workspace up` für die `llm:`-Verbraucher und über `lean-herdr providers apply` — außer bei `apply` nur mit `[providers].auto = true`. Der **Abruf** der Endpoints geschieht je Modell frühestens nach `max_age_min`; die Rangliste selbst entsteht bei jedem Anlass aus dem Bestand. Kein Neu-Ranken bei `no_reply`, `agent_error` oder dem Tastendruck. |
-| D9 | Die Soll-Rangfolge wechselt nur, wenn die bisherige Spitze eine Schwelle verfehlt oder der Kandidat billiger und höchstens `switch_tolerance` langsamer ist. |
+| D9 | Die Soll-Rangfolge wechselt nur, wenn die bisherige Spitze eine Schwelle verfehlt oder der Kandidat billiger und höchstens `switch_tolerance` langsamer ist. Bei `w > 0` seit v1.8 nach Score (§6.4). |
 | D10 | Soll und Ist sind getrennt: `consumer_provider` hält die Soll-Rangfolge je (Rolle, Modell), die offene `load_log`-Zeile eines Agents die Spitze, die sein laufender Server geladen hat. Weichen sie bei einer Wiederverwendung ab, lädt der Server über `POST /api/location/reload` nach (D31) — unabhängig von `auto`. Kein Neustart. |
 | D11 | Jeder opencode-Pane bekommt ein zufälliges Passwort je Pane und einen Port je Server. Das Passwort liegt in einer Datei mit Modus 0600 und erreicht die Shell über `pane_run`, nie über `argv`; Server und Oberfläche lesen es aus der Umgebung. `dispatch`, `workspace up` und der Tastendruck nutzen denselben Startweg (`opencode.start`). |
 | D12 | Teil B erfasst die Session-ID eines Auftrags beim Pane-Server und sucht einen Fehler über die Session-API; ohne Server gilt `opencode.db`. `/clear`, Klingel und Inject bleiben Tastendruck (H4): 2.0 kann die Oberfläche nicht fernsteuern, und nach `/clear` gibt es bis zum ersten Prompt keine Session, in die ein Server-Prompt gehen könnte. |
@@ -142,7 +150,7 @@ opencode.config_path(role))` direkt; C ersetzt das durch `hooks.launch`. Bis D g
 | D20 | Ist-Werte eines opencode-Agents zählen für die Spitze, die sein Pane beim Request geladen hatte (Soll-Zuordnung); die Session eines Auftrags wird am Ende von `await_task` an den Agent gebunden, mit der ID aus D30. `opencode.db` kennt weder den bedienenden Anbieter noch echte Kosten (§2.4, §2.6). |
 | D21 | Ist-Kosten kommen exakt aus der OpenRouter-Antwort in `llm.py` und, nur mit `$OPENROUTER_MANAGEMENT_KEY`, tageweise aus `GET /activity` an sauberen Tagen (§7.4). |
 | D22 | Die Rückkopplung korrigiert nur Endpoints, die Spitze waren: effektiver Mischpreis = Mischpreis × gekappter Kostenfaktor; eigene tok/s ersetzen den OpenRouter-p50 ab `min_samples`. Ausweichen steckt im Faktor, einen eigenen Aufschlag gibt es nicht. |
-| D23 | Warnungen (`cost_drift`, `tps_drift`, `fallback_share`, `discount_ended`) stehen nur in `providers list` und `check` und ändern weder Rangfolge noch `ok`. |
+| D23 | Warnungen (`cost_drift`, `tps_drift`, `fallback_share`, `discount_ended`) stehen nur in `providers list` und `check` und ändern weder Rangfolge noch `ok`. Bestätigt in `2026-09-24-lean-herdr-lauf-befunde-b-design.md` (B6): kein Warnwert wirkt auf den Score. |
 | D24 | Eine Soll-Rangfolge gilt je (Verbraucher, Modell), Verbraucher = opencode-Rolle oder `llm:<slug>`. Plan-Worker heißen je Plan anders (`<rolle>-plan-<slug>`), und dieselbe Rolle kann in zwei Projekten verschiedene Modelle fahren; der Mix wird ohnehin je Rolle nachgerechnet (§6.2). |
 | D25 | Keine Tabelle `server`: Pane und Port kommen aus `agent list` und dem `argv` der Oberfläche (`--server`), das Passwort aus der Passwort-Datei, die Session aus `<agent>.session` (§4.3); der geladene Stand ist die offene `load_log`-Zeile des Agents. |
 | D26 | Paketschnitt (§1.3): `opencode.py` ist ein flacher Adapter ohne Datenbank und importiert nie `providers`; die Anbieterwahl liegt im Unterpaket `lean_herdr/providers/`; Top-Level-Module importieren es nur im Aufruf, `llm.py` nur `providers.store`. Bestehende Module ziehen nicht um. |
@@ -152,6 +160,9 @@ opencode.config_path(role))` direkt; C ersetzt das durch `hooks.launch`. Bis D g
 | D30 | Die Session-ID eines Auftrags: beim Start aus der Antwort von `POST /api/session`, nach einem `/clear` aus `GET /api/session/active` des Pane-Servers, solange der Auftrag läuft (`capture_session`, §4.4); festgehalten in `<agent>.session` (0600). Herdrs `agent_session` wird für opencode nicht mehr gelesen. |
 | D31 | Nachladen einer neuen Soll-Rangfolge über `POST /api/location/reload` des Pane-Servers, dem Nachfolger von `dispose`; Oberfläche, Server und Pane bleiben. Liest der Reload `OPENCODE_CONFIG` nicht neu (§10, Mess-Task 16), plant ein Nachtrag stattdessen einen neuen Server auf neuem Port. |
 | D32 | Der Hänger beim ersten Bootstrap eines Projekts mit Projekt-Plugin (`2026-09-04-lean-herdr-orchestrator-erststart-design.md`: abgebrochener erster Start wärmt, zweiter Versuch trägt) wird unter 2.0 neu gemessen (§10, Mess-Task 17); der zweite Versuch gehört an die Stelle, an der der Hänger jetzt auftritt. |
+| D33 | Die Rangfolge geht nach `score = effektiver Mischpreis / tps^w` mit `tps` = effektiver Durchsatz (§7.3). Ein fehlender oder nicht positiver tps-Wert zählt als der niedrigste bekannte unter den Kandidaten; hat keiner einen, gilt `w = 0`. `w = 0` ergibt die Sortierung nach Preis bitgenau. |
+| D34 | `w` kommt je Verbraucher aus `[providers].speed_weight`: sein Rollenname, dann `llm` für jeden `llm:`-Verbraucher, dann `default`. Eingebaut `orchestrator = 1.0`, `default = 0.5`, `llm = 0.0`; Einträge des Nutzers ersetzen einzelne Werte. |
+| D35 | Weicher Gesundheitsfilter: Ein Kandidat, dessen kleinerer vorhandener Wert von `uptime_30m` und `uptime_1d` unter 95 liegt, fällt als `degraded` heraus, solange ein nicht degradierter übrig bleibt; sonst bleiben alle. Die Schwelle ist fest eingebaut, `status` bleibt reiner Tie-Break. |
 
 ### 1.3 Paketschnitt
 
@@ -666,7 +677,11 @@ anderer Projekte bleiben unberührt. `model` ist in `consumer_provider`, `endpoi
    `input·prompt + cache_read·cache_read_preis + cache_write·cache_write_preis + output·completion`;
    fehlt ein Cache-Preis, gilt der Prompt-Preis. Mischpreis = Σ Kosten / Σ Tokens, in $/M.
 6. **Effektiver Mischpreis:** Mischpreis × Kostenfaktor des Endpoints (§7.3; ohne genug Messungen 1).
-7. **Ergebnis:** aufsteigend nach effektivem Mischpreis, gleicher Preis nach `status` absteigend
+7. **Ergebnis:** Ein Kandidat, der Schritt 2 und 3 besteht, fällt als `degraded` heraus, wenn der
+   kleinere vorhandene Wert von `uptime_30m` und `uptime_1d` unter 95 liegt, solange ein nicht
+   degradierter übrig bleibt; sonst bleiben alle (nie `no_candidate`, D35). Für die übrigen gilt
+   `score = effektiver Mischpreis / tps^w` (D33, D34). Aufsteigend nach Score, gleicher Score
+   nach `status` absteigend
    (0 vor −2 vor −5, ohne `status` zuletzt), dann nach `tag`. Das
    `provider`-Objekt ist `{"order": [tags…], "allow_fallbacks": true, "quantizations": […]}`, dazu
    `"preferred_min_throughput": {"p50": x}` in tok/s und `"preferred_max_latency": {"p50": y}` in
@@ -680,13 +695,15 @@ anderer Projekte bleiben unberührt. `model` ist in `consumer_provider`, `endpoi
 `should_switch(soll, kandidat) -> bool` mit `soll` = Zeile (`consumer`, Modell) in `consumer_provider`:
 
 - keine Zeile → schreiben, ohne Vergleich;
-- `soll.top_tag` besteht Filter oder Schwellen nicht mehr → wechseln;
+- `soll.top_tag` besteht Filter oder Schwellen nicht mehr oder ist `degraded` → wechseln;
 - `kandidat == soll.top_tag` → nicht wechseln;
-- sonst wechseln, wenn effektiver Mischpreis(kandidat) < effektiver Mischpreis(soll.top_tag) **und**
+- sonst bei `w = 0` wechseln, wenn effektiver Mischpreis(kandidat) < effektiver Mischpreis(soll.top_tag) **und**
   `durchsatz(kandidat) ≥ (1 − t)·durchsatz(soll.top_tag)` **und**
   `latency_p50(kandidat) ≤ (1 + t)·latency_p50(soll.top_tag)` mit `t = switch_tolerance` und
   `durchsatz` als effektivem Durchsatz (§7.3); fehlt einer der vier Messwerte, zählt die Bedingung
-  als erfüllt (beide haben die Schwellen aus §6.3 schon bestanden).
+  als erfüllt (beide haben die Schwellen aus §6.3 schon bestanden);
+- sonst bei `w > 0` wechseln, wenn `score(kandidat) ≤ (1 − t)·score(soll.top_tag)`; die Latenz
+  zählt dann nicht, tps steckt schon im Score.
 
 Ohne Wechsel bleibt die Spitze, auch wenn sich die Plätze dahinter verschoben haben. `refresh`
 bildet das `provider`-Objekt dann mit ihr vorn und den übrigen Kandidaten in Rangfolge dahinter und
@@ -694,6 +711,13 @@ schreibt Zeile und `<role>.json` nur, wenn es vom gespeicherten abweicht (geänd
 `[providers]`-Block, ausgefallener Tag, verschobene Plätze): neues `provider_json`, `mix_json` und
 `predicted_price`, `top_tag` und `written_at` bleiben. Laufende Worker lädt `hooks.reuse` weiter nur
 bei geänderter Spitze nach (§6.5); ein `llm:`-Verbraucher behält dabei seine `load_log`-Zeile.
+
+`refresh` meldet in dieser Reihenfolge, was es getan hat: `switched` (keine Zeile oder Wechsel),
+`reordered` (Spitze gleich, `provider`-Objekt anders), `repriced` (beides gleich, aber
+`predicted_price` der Spitze weicht um mindestens 1 % ab oder fehlte: nur die Zeile mit
+`predicted_price` und `mix_json`, keine Datei, keine `load_log`-Zeile, `written_at` bleibt) oder
+`unchanged`. Die Schwelle von 1 % hält eine neue Session, die den Mix nur wenig verschiebt, vom
+Schreiben ab.
 
 ### 6.5 Abläufe
 
@@ -943,7 +967,9 @@ letzten `history_days` aus den `load_log`-Zeilen seiner Lader (bei einer Rolle: 
 | `llm.py`: Datenbank fehlt, gesperrt, fremde Version | — | kein `provider`-Objekt, keine Aufzeichnung, keine Ausnahme |
 | `auto = false` (außer `apply`) | `auto_off` | kein `refresh` |
 | Soll unverändert | `unchanged` | nichts geschrieben |
-| Soll gewechselt oder neu | `written` | Zeile und Config-Datei geschrieben |
+| Soll gewechselt oder neu | `switched` | Zeile und Config-Datei geschrieben; bei `llm:` die `load_log`-Zeile |
+| Spitze gleich, `provider`-Objekt anders | `reordered` | Zeile und Config-Datei geschrieben, `written_at` bleibt |
+| Spitze und Objekt gleich, Preis um ≥ 1 % bewegt | `repriced` | nur die Zeile (`predicted_price`, `mix_json`) |
 | kein Key | `no_key` | nichts geschrieben |
 | Netz-, HTTP- oder Parsefehler beim Abruf | `no_endpoints` | Bestand bleibt; Rangliste aus dem Bestand, falls vorhanden |
 | kein Endpoint besteht | `no_candidate` | Soll bleibt |
