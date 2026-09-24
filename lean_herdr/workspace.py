@@ -133,6 +133,19 @@ def create_workspace(
     return str(workspace) if workspace else None
 
 
+def _bind(kind: str) -> bool | None:
+    """`orch`'s session bound to it, so its requests reach the cost store (spec B 5).
+
+    `hooks.bind`'s answer, or None for a claude orchestrator: it has no session to bind.
+    """
+    if kind != "opencode":
+        return None
+    # On the call (spec 1.3): the keystroke imports this module for every press.
+    from lean_herdr.providers import hooks
+
+    return hooks.bind(ORCHESTRATOR_AGENT)
+
+
 def start_orchestrator(
     *,
     herdr: Herdr,
@@ -173,6 +186,11 @@ def start_orchestrator(
     `providers_cfg` and `refresh_providers` reach the provider choice (spec 6.5): an
     opencode orchestrator on an `openrouter/` model loads its role's target order, and
     `up` may re-rank it first -- the keystroke never does.
+
+    Every `ok` result carries `bound` (spec B 5): an opencode orchestrator's session is
+    bound to `orch` once it runs -- also one that ran already, started before this bind
+    existed -- or `observe.collect` would never read its requests. True, bound; False, tried
+    and failed; None, nothing to bind. `ok` never depends on it.
     """
     # FIRST, ahead of every other precondition: this is one stat and no
     # subprocess at all, and a run that cannot possibly work must cost
@@ -215,6 +233,7 @@ def start_orchestrator(
             "already_running": True,
             "agent": ORCHESTRATOR_AGENT,
             "pane": str(running.get("pane_id") or "") or None,
+            "bound": _bind(kind),
         }
 
     env = {"LEAN_CTX_TOOL_PROFILE": profile, "LEAN_CTX_ROLE": "orchestrator"}
@@ -321,6 +340,7 @@ def start_orchestrator(
         "pane": pane,
         "agent": ORCHESTRATOR_AGENT,
         "agent_id": agent_id,
+        "bound": _bind(kind),
         **extra,
     }
 

@@ -22,6 +22,7 @@ from lean_herdr.opencode import (
     secret_path,
     serve_line,
 )
+from lean_herdr.providers import store
 from lean_herdr.settings import (
     OVERLAY_PATH,
     SETTINGS_PATH,
@@ -365,13 +366,19 @@ def test_the_success_path_carries_all_four_names(monkeypatch, opencode_server):
         ("pane", "split"): SPLIT,
     }
     herdr, proc = herdr_with(monkeypatch, replies)
+    store.connect().close()  # the cost store exists, so the bind lands (spec B 5)
     assert core(herdr) == {
         "ok": True,
         "workspace": "w3",
         "pane": "w3:p9",
         "agent": "orch",
         "agent_id": "mcp-42",
+        "bound": True,
     }
+    con = store.connect()
+    bound = [(row["session_id"], row["agent"]) for row in store.bound_sessions(con)]
+    con.close()
+    assert bound == [(STUB_SESSION, "orch")]
     assert proc.called_with("agent", "start", "orch", "--kind", "opencode")
     url = f"http://127.0.0.1:{opencode_server.port}"
     assert proc.called_with("--", "--server", url, "--session", STUB_SESSION)
@@ -1144,3 +1151,59 @@ def test_no_agent_id_still_carries_the_provider_feedback(monkeypatch):
     hooked(monkeypatch)
     answer = core(herdr, model="openrouter/z-ai/glm-4.6", waiter=lambda *a, **k: None)
     assert (answer["error"], answer["providers"]) == ("no_agent_id", FEEDBACK)
+
+
+# -- the orchestrator's costs (spec B 5) -------------------------------------
+
+
+def bound_as(monkeypatch, answer: bool | None) -> list[str]:
+    """`hooks.bind` answering `answer` -- the agents it was asked to bind."""
+    asked: list[str] = []
+    monkeypatch.setattr(
+        "lean_herdr.providers.hooks.bind", lambda agent: (asked.append(agent), answer)[1]
+    )
+    return asked
+
+
+def test_up_binds_an_opencode_orchestrator_and_says_so(monkeypatch):
+    herdr, _ = herdr_with(monkeypatch, FOUND)
+    asked = bound_as(monkeypatch, True)
+    answer = core(herdr)
+    assert (answer["ok"], answer["bound"]) == (True, True)
+    assert asked == ["orch"]
+
+
+def test_an_orchestrator_that_runs_already_is_bound_as_well(monkeypatch):
+    """One started before this bind existed: `bind_session` is an upsert."""
+    replies = {
+        ("workspace", "list"): BY_WORKTREE,
+        ("agent", "list"): {"result": {"agents": [{"name": "orch", "pane_id": "w3:p2"}]}},
+    }
+    herdr, _ = herdr_with(monkeypatch, replies)
+    asked = bound_as(monkeypatch, True)
+    answer = core(herdr)
+    assert (answer["already_running"], answer["bound"]) == (True, True)
+    assert asked == ["orch"]
+
+
+def test_a_claude_orchestrator_binds_nothing(monkeypatch):
+    herdr, _ = herdr_with(monkeypatch, FOUND)
+    asked = bound_as(monkeypatch, True)
+    answer = core(herdr, kind="claude", model="opus")
+    assert (answer["ok"], answer["bound"]) == (True, None)
+    assert asked == []
+
+
+def test_a_start_that_is_not_ok_carries_no_bound(monkeypatch):
+    herdr, _ = herdr_with(monkeypatch, FOUND)
+    asked = bound_as(monkeypatch, True)
+    answer = core(herdr, waiter=lambda *a, **k: None)
+    assert answer["error"] == "no_agent_id" and "bound" not in answer
+    assert asked == []
+
+
+def test_a_failed_binding_leaves_the_start_ok(monkeypatch):
+    herdr, _ = herdr_with(monkeypatch, FOUND)
+    bound_as(monkeypatch, False)
+    answer = core(herdr)
+    assert (answer["ok"], answer["bound"]) == (True, False)
