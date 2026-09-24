@@ -594,7 +594,7 @@ def _gate_grant_warning(root: Path, role: str) -> str | None:
     grants = (f"Bash({_lint_command(root)}:*)", FORMAT_GRANT)
     try:
         data = json.loads(claude_settings_path(root, role).read_text(encoding="utf-8"))
-    except OSError, ValueError:
+    except OSError, ValueError, RecursionError:  # RecursionError: nested past the decoder
         return None
     permissions = data.get("permissions") if isinstance(data, dict) else None
     allowed = permissions.get("allow") if isinstance(permissions, dict) else None

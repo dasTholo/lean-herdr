@@ -452,6 +452,10 @@ def take_hint(cwd: Any = None, *, runner: Any = subprocess.run, now: Any = time.
         return None
     except (OSError, ValueError) as exc:
         print(f"lean-herdr llm: ignoring the commit hint: {exc}", file=sys.stderr)
+        try:  # an unreadable hint must not outlive this commit and trip every later one
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
         return None
     if age > HINT_MAX_AGE_S:
         print(f"lean-herdr llm: dropped a commit hint {age:.0f} s old", file=sys.stderr)

@@ -558,7 +558,8 @@ def await_task(
         except OrderLogError as exc:
             return (result := order_result(False, req.task_id, error=str(exc)))
         deadline = now() + req.timeout_ms / 1000.0
-        has_rung, captured, rang_at = False, False, 0.0
+        # `rang_at` floors `last_error`'s store search; a wait that rings nobody keeps its start.
+        has_rung, captured, rang_at = False, False, time.time()
         state = ""
         while True:
             try:

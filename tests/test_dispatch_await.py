@@ -1175,8 +1175,10 @@ def test_the_deadline_binds_the_session_captured_while_waiting(served, tmp_path)
     h, proc, server = served
     store.connect().close()  # the store the provider choice made; a binding never makes it
     server.routes[("GET", "/api/session/active")] = (200, {"data": {"ses_order": {}}})
-    assert open_order(h, proc, tmp_path)["error"] == "no_reply"
+    result = open_order(h, proc, tmp_path)
+    assert result["error"] == "no_reply"
     assert bound() == [("ses_order", WORKER)]
+    assert result["bound"] is True, "the real hooks.bind's answer rides on the result"
 
 
 def test_a_blocked_opencode_worker_is_bound_and_otherwise_left_alone(served, tmp_path):
@@ -1245,6 +1247,33 @@ def test_a_follow_up_wait_on_a_started_order_rings_nobody(herdr, tmp_path):
     )
     assert result["error"] == "no_reply"
     assert not proc.called_with("agent", "prompt"), proc.flat()
+
+
+def test_a_follow_up_wait_on_a_started_opencode_order_rings_nobody_and_keeps_a_floor(
+    served, tmp_path, monkeypatch
+):
+    """No bell, so no `rang_at` of its own -- the store search still gets a time floor.
+
+    Without one, `find_session` would take any older session of the role in the worktree,
+    and an earlier order's error would come back as this one's `agent_error`.
+    """
+    h, proc, _server = served
+    since: list[float] = []
+    monkeypatch.setattr(opencode_module, "find_session", lambda _role, _root, at: since.append(at))
+    started = time.time()
+    clock = iter([0.0, 0.0, 99.0])
+    result = wait(
+        (h, proc),
+        tmp_path,
+        created(),
+        ("working", WORKER, {}),
+        timeout_ms=1_000,
+        kind="opencode",
+        now=lambda: next(clock),
+    )
+    assert result["error"] == "no_reply"
+    assert not proc.called_with("agent", "prompt"), proc.flat()
+    assert len(since) == 1 and since[0] >= started, since
 
 
 def test_a_wait_after_an_answer_rings_the_worker(herdr, tmp_path):

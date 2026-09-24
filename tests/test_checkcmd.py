@@ -873,6 +873,19 @@ def test_a_copy_of_the_shipped_builder_file_is_not_named(monkeypatch, repo, snap
     assert GATE_LACK not in warnings, warnings
 
 
+def test_a_role_file_nested_past_the_decoder_never_breaks_check(monkeypatch, repo, snapshot):
+    """RecursionError out of json.loads is one more unreadable file, not a crash of `check`."""
+    initialised(monkeypatch, repo)
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    _builder_plus(repo, {})
+    depth = 100_000
+    claude_settings_path(repo, "builder-plus").write_text(
+        "[" * depth + "]" * depth, encoding="utf-8"
+    )
+    warnings = workspace_check(root=repo)["warnings"]
+    assert GATE_LACK not in warnings, warnings
+
+
 def test_a_claude_role_that_reviews_needs_no_gate_grants(monkeypatch, repo, snapshot):
     initialised(monkeypatch, repo)
     monkeypatch.setattr("shutil.which", which_stub(False))

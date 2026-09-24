@@ -1495,6 +1495,16 @@ def test_a_stale_hint_is_deleted_and_not_used(tmp_path, capsys):
     assert "commit hint" in capsys.readouterr().err
 
 
+def test_an_unreadable_hint_is_deleted_and_not_used(tmp_path, capsys):
+    """Not UTF-8: the read fails, the file goes all the same -- no later commit trips on it."""
+    git(tmp_path, "init", "-q")
+    path = hint_file(tmp_path, "")
+    path.write_bytes(b"feat: \xff\xfe broken\n")
+    assert llm.take_hint(tmp_path) is None
+    assert not path.exists()
+    assert "commit hint" in capsys.readouterr().err
+
+
 def test_take_hint_outside_a_repository_is_none_and_says_why(tmp_path, capsys):
     assert llm.take_hint(tmp_path) is None
     assert "commit hint" in capsys.readouterr().err
