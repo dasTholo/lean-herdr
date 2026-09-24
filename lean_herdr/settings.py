@@ -552,6 +552,16 @@ def models_settings(data: dict[str, Any] | None = None) -> ModelsSettings:
 QUANTIZATIONS = ("int4", "int8", "fp4", "fp6", "fp8", "mxfp8", "fp16", "bf16", "fp32", "unknown")
 
 
+#: `[providers].speed_weight` built in: how much tok/s count against the price, per consumer
+#: (spec B 2). A key is a role name, `llm` for every `[llm]` model, or `default`. Sorted by key;
+#: the operator's table is laid over it key by key.
+SPEED_WEIGHTS: tuple[tuple[str, float], ...] = (
+    ("default", 0.5),
+    ("llm", 0.0),
+    ("orchestrator", 1.0),
+)
+
+
 @dataclass(frozen=True)
 class ProvidersSettings:
     """`[providers]` -- which OpenRouter endpoint serves each opencode role and `[llm]` model.
@@ -570,6 +580,7 @@ class ProvidersSettings:
     max_latency_p50_s: float = 0.0
     quantizations: tuple[str, ...] = ("fp8", "mxfp8", "fp16", "bf16", "fp32", "unknown")
     switch_tolerance: float = 0.25
+    speed_weight: tuple[tuple[str, float], ...] = SPEED_WEIGHTS
     mix_sessions: int = 20
     mix_input: float = 0.30
     mix_cache_read: float = 0.69
@@ -619,6 +630,26 @@ _PROVIDER_INTS: dict[str, tuple[Callable[[int], bool], str]] = {
     "history_days": (lambda n: n >= 1, ">= 1"),
     "min_samples": (lambda n: n >= 1, ">= 1"),
 }
+
+
+def _speed_weights(table: Any) -> tuple[tuple[str, float], ...]:
+    """`[providers].speed_weight` laid over `SPEED_WEIGHTS`, sorted by key (spec B 2)."""
+    if not isinstance(table, dict):
+        raise SettingsError(f"providers.speed_weight={table!r} is not a table")
+    merged = dict(SPEED_WEIGHTS)
+    for key, number in table.items():
+        # `default` and `llm` are spelled like a role, so the one pattern covers all three.
+        if not ROLE_RE.fullmatch(key):
+            raise SettingsError(
+                f"providers.speed_weight: {key!r} is not `default`, `llm` or a role name"
+            )
+        # `inf` and `nan` fail `< inf`; a bool never passes for a number.
+        if isinstance(number, bool) or not isinstance(number, (int, float)):
+            raise SettingsError(f"providers.speed_weight.{key}={number!r} is not a number")
+        if not 0 <= number < float("inf"):
+            raise SettingsError(f"providers.speed_weight.{key}={number!r} is not >= 0")
+        merged[key] = float(number)
+    return tuple(sorted(merged.items()))
 
 
 def providers_settings(data: dict[str, Any] | None = None) -> ProvidersSettings:
@@ -679,6 +710,8 @@ def providers_settings(data: dict[str, Any] | None = None) -> ProvidersSettings:
                 f"providers.quantizations: unknown {strange}; allowed: {list(QUANTIZATIONS)}"
             )
         values["quantizations"] = tuple(wanted)
+    if "speed_weight" in values:
+        values["speed_weight"] = _speed_weights(values["speed_weight"])
     result = ProvidersSettings(**values)
     if result.mix_input + result.mix_cache_read + result.mix_cache_write <= 0:
         raise SettingsError(

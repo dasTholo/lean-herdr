@@ -130,7 +130,13 @@
 # min_throughput_p50 = 0.0     # tokens per second; 0 = no floor
 # max_latency_p50_s = 0.0      # seconds to the first token; 0 = no ceiling
 # quantizations = ["fp8", "mxfp8", "fp16", "bf16", "fp32", "unknown"]
-# switch_tolerance = 0.25      # a cheaper endpoint may be this much slower
+# switch_tolerance = 0.25      # weight 0: a cheaper endpoint may be this much
+#                              # slower; above 0: a new leader must score
+#                              # this much better
+# speed_weight = { orchestrator = 1.0, default = 0.5, llm = 0.0 }
+#                              # score = price / tok/s ^ weight, per consumer:
+#                              # a role's name, `llm` or `default`; a key you
+#                              # set replaces that one value; 0 = price alone
 # mix_sessions = 20            # a role's last sessions set its token mix
 # mix_input = 0.30             # a role without sessions: prompt shares,
 # mix_cache_read = 0.69        #   their sum above 0 ...

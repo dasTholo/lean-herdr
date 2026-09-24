@@ -876,6 +876,12 @@ def test_a_valid_providers_block_arrives_typed():
         {"drift_warn": 0},
         {"drift_warn": 1},
         {"fallback_warn": 1.5},
+        {"speed_weight": 1.0},
+        {"speed_weight": {"builder": True}},
+        {"speed_weight": {"builder": -0.5}},
+        {"speed_weight": {"builder": "1"}},
+        {"speed_weight": {"builder": float("inf")}},
+        {"speed_weight": {"Builder": 1.0}},
         {"strict": True},
     ],
     ids=[
@@ -908,6 +914,12 @@ def test_a_valid_providers_block_arrives_typed():
         "drift_warn-zero",
         "drift_warn-one",
         "fallback_warn-over-one",
+        "speed_weight-not-a-table",
+        "speed_weight-bool",
+        "speed_weight-negative",
+        "speed_weight-string",
+        "speed_weight-infinite",
+        "speed_weight-no-role-name",
         "unknown-key",
     ],
 )
@@ -916,6 +928,29 @@ def test_a_wrong_providers_value_is_loud(block):
 
     with pytest.raises(SettingsError, match="providers"):
         providers_settings({"providers": block})
+
+
+def test_speed_weight_defaults_to_the_built_in_table():
+    """No key and an empty block give the same table as `ProvidersSettings()` (spec B 2)."""
+    from lean_herdr.settings import SPEED_WEIGHTS, ProvidersSettings, providers_settings
+
+    assert dict(SPEED_WEIGHTS) == {"orchestrator": 1.0, "default": 0.5, "llm": 0.0}
+    assert ProvidersSettings().speed_weight == SPEED_WEIGHTS
+    assert providers_settings({"providers": {}}).speed_weight == SPEED_WEIGHTS
+
+
+def test_a_speed_weight_entry_replaces_one_value_and_keeps_the_rest():
+    """The operator's table is laid over the built-in one key by key, sorted by key."""
+    from lean_herdr.settings import providers_settings
+
+    values = providers_settings({"providers": {"speed_weight": {"reviewer": 1, "default": 0}}})
+    assert values.speed_weight == (
+        ("default", 0.0),
+        ("llm", 0.0),
+        ("orchestrator", 1.0),
+        ("reviewer", 1.0),
+    )
+    assert all(isinstance(weight, float) for _key, weight in values.speed_weight)
 
 
 def test_the_prompt_shares_must_not_all_be_zero():
