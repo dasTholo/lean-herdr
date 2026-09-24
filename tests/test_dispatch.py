@@ -1741,7 +1741,7 @@ def test_a_blocked_opencode_worker_keeps_its_session_file_and_gets_no_clear(worl
 # -- the provider choice (plan C) ------------------------------------------
 
 OR_MODEL = "openrouter/deepseek/deepseek-v3.2"
-FEEDBACK = {"refresh": "written", "reload": None, "top": "gmicloud/fp8"}
+FEEDBACK = {"refresh": "switched", "reload": None, "top": "gmicloud/fp8"}
 EXISTING = {"name": "builder", "pane_id": "w1:p6", "agent_status": "idle"}
 HOOK_CONFIG = Path("/data/opencode/builder.json")
 
@@ -1851,7 +1851,7 @@ def test_the_reload_comes_before_the_clear_and_the_waiter_passes_over_the_old_id
     world, monkeypatch
 ):
     """`location/reload` answers once the server rebuilt its locations; /clear only then."""
-    answer = Reuse({"refresh": "written", "reload": "reloaded", "top": "b/fp8"}, "mcp-old")
+    answer = Reuse({"refresh": "switched", "reload": "reloaded", "top": "b/fp8"}, "mcp-old")
     seen = reusing(world, monkeypatch, answer)
     waited: list[dict] = []
     result = run_dispatch(

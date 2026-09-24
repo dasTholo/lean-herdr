@@ -36,6 +36,11 @@ LLM_PREFIX = "llm:"
 HEALTHY_UPTIME = 95.0
 
 
+#: A kept top's price moved at least this share: its row is `repriced` (spec B 7). Every new
+#: session shifts the mix a little -- without a floor nearly every `auto` dispatch would write.
+REPRICE_SHARE = 0.01
+
+
 @dataclass(frozen=True)
 class Candidate:
     """One endpoint as ranked for one consumer. Prices in dollars per million tokens."""
@@ -490,6 +495,24 @@ def write_config(role: str, rows: Sequence[Mapping[str, Any]]) -> None:
         raise
 
 
+def _moved(old: float | None, new: float | None) -> bool:
+    """Whether a stored `predicted_price` is stale -- it never divides by 0."""
+    if not old:
+        return new != old
+    return new is not None and abs(new - old) / old >= REPRICE_SHARE
+
+
+def _change(target: Mapping[str, Any] | None, top: Candidate, provider: str) -> str:
+    """What a refresh does to the row, checked in this order (spec B 7)."""
+    if target is None or target["top_tag"] != top.tag:
+        return "switched"
+    if target["provider_json"] != provider:
+        return "reordered"
+    if _moved(target["predicted_price"], top.effective_price):
+        return "repriced"
+    return "unchanged"
+
+
 def refresh(
     consumer: str,
     model: str,
@@ -502,17 +525,19 @@ def refresh(
     now: Callable[[], float] = time.time,
     db_path: Path | None = None,
 ) -> str:
-    """Rank, compare, and write what changed -- one reason, never a raise (spec 6.4, 6.5, 8).
+    """Rank, compare, and write what changed -- one reason, never a raise (spec 6.4, 6.5, 8, B 7).
 
-    The top changes only by the switch rule. Without a switch the target top stays first, and
-    the provider object is still rewritten when it differs from the stored one -- a changed
-    `[providers]` block, a tag that dropped out, the places behind the top -- with the row's
-    `written_at` kept. The row and, for a role, `<role>.json` out of ALL its rows land in ONE
-    write transaction: two refreshes at once lose no block. An `llm:` consumer has no file; its
-    switch moves its `load_log` row instead, because nothing else reloads `llm.py`. No running
-    instance is touched. A store or a config file that cannot be used, or a row of the role
-    that is no JSON, is `store_error` -- `providers apply` calls this directly and must get a
-    reason.
+    `switched`: no row yet, or the switch rule moved the top. Without a switch the target top
+    stays first, and the provider object is still rewritten when it differs from the stored one
+    -- a changed `[providers]` block, a tag that dropped out, the places behind the top --
+    `reordered`, with the row's `written_at` kept. Order and top as stored, but the top's price
+    moved by `REPRICE_SHARE` or more: `repriced`, the row's price and mix alone, no file.
+    Else `unchanged`, and nothing is written. The row and, for a role, `<role>.json` out of
+    ALL its rows land in ONE write transaction: two refreshes at once lose no block. An `llm:`
+    consumer has no file; its switch moves its `load_log` row instead, because nothing else
+    reloads `llm.py`. No running instance is touched. A store or a config file that cannot be
+    used, or a row of the role that is no JSON, is `store_error` -- `providers apply` calls
+    this directly and must get a reason.
     """
     try:
         con = store.connect(busy_ms=store.WRITER_BUSY_MS)
@@ -542,17 +567,17 @@ def refresh(
             target = store.consumer_row(con, consumer, model)
             stamp = now()
             if target is None or should_switch(target, ranking, cfg):
-                top, since, switched = ranking.candidates[0], stamp, True
+                top, since = ranking.candidates[0], stamp
             else:
                 # No switch: the target top stays first -- it passed every filter, or
                 # `should_switch` had said switch -- and keeps the moment it became the target.
                 top = next(c for c in ranking.candidates if c.tag == target["top_tag"])
-                since, switched = target["written_at"], False
+                since = target["written_at"]
             rest = [c for c in ranking.candidates if c.excluded is None and c is not top]
             provider = json.dumps(_provider([top, *rest], cfg), sort_keys=True)
-            written = (top.tag, provider)
-            if target is not None and (target["top_tag"], target["provider_json"]) == written:
-                return "unchanged"
+            reason = _change(target, top, provider)
+            if reason == "unchanged":
+                return reason
             store.upsert_consumer(
                 con,
                 {
@@ -565,11 +590,13 @@ def refresh(
                     "written_at": since,
                 },
             )
+            if reason == "repriced":
+                return reason  # the order stands: no file, no load row
             if not consumer.startswith(LLM_PREFIX):
                 write_config(consumer, store.consumer_rows(con, consumer))
-            elif switched:
+            elif reason == "switched":
                 store.open_load(con, consumer, None, model, top.tag, at=stamp)
-        return "written"
+        return reason
     except store.StoreBusy:
         return "store_busy"
     except store.StoreError, OSError, ValueError:

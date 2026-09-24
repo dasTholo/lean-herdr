@@ -62,6 +62,10 @@ ENDPOINT_FIELDS = (
 )
 
 
+#: The reasons of a refresh that did its job -- anything else makes `apply` not `ok` (spec B 7).
+APPLIED = ("switched", "reordered", "repriced", "unchanged")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = _Parser(
         prog="lean-herdr providers",
@@ -204,6 +208,36 @@ def _check_view(
     return view
 
 
+def _stored(consumer: Consumer) -> dict[str, Any] | None:
+    """The consumer's target order as stored now -- on a connection of its own."""
+    con = store.connect()
+    try:
+        return store.consumer_row(con, consumer.consumer, consumer.model)
+    finally:
+        con.close()
+
+
+def _applied(consumer: Consumer, cfg: ProvidersSettings, **seams: Any) -> dict[str, Any]:
+    """One consumer refreshed with a forced fetch, and what that did (spec B 7).
+
+    Both reads sit outside `refresh`'s transaction: enough for the operator's view, and a
+    refresh that runs at the same time may show through.
+    """
+    before = _stored(consumer)
+    reason = rank.refresh(consumer.consumer, consumer.model, cfg, force_fetch=True, **seams)
+    after = _stored(consumer)
+    entry = {
+        "consumer": consumer.consumer,
+        "model": consumer.model,
+        "reason": reason,
+        "predicted_price": None if after is None else after["predicted_price"],
+    }
+    if reason == "switched":
+        entry["from"] = None if before is None else before["top_tag"]
+        entry["to"] = None if after is None else after["top_tag"]
+    return entry
+
+
 def _running(herdr: Herdr | None) -> set[str] | None:
     """The agent names Herdr lists now -- None when no Herdr answers: then every open row counts.
 
@@ -236,26 +270,10 @@ def run(
     found = hooks.consumers(root, data)
     activity = _collect(cfg, request=request, env=env, now=now, db_path=db_path)
     if command == "apply":
-        reasons = [
-            {
-                "consumer": c.consumer,
-                "model": c.model,
-                "reason": rank.refresh(
-                    c.consumer,
-                    c.model,
-                    cfg,
-                    force_fetch=True,
-                    request=request,
-                    env=env,
-                    auth_path=auth_path,
-                    now=now,
-                    db_path=db_path,
-                ),
-            }
-            for c in found
-        ]
-        ok = all(r["reason"] in ("written", "unchanged") for r in reasons)
-        return {"ok": ok, "command": command, "consumers": reasons}
+        seams = {"request": request, "env": env, "auth_path": auth_path, "now": now}
+        applied = [_applied(c, cfg, db_path=db_path, **seams) for c in found]
+        ok = all(entry["reason"] in APPLIED for entry in applied)
+        return {"ok": ok, "command": command, "consumers": applied}
     running = _running(herdr) if command == "check" else None
     con = store.connect()
     try:

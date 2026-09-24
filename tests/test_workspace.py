@@ -1074,10 +1074,10 @@ def test_up_with_providers_auto_ranks_the_llm_models_even_without_models_auto(
     monkeypatch.setattr("lean_herdr.catalog.check", boom)
     monkeypatch.setattr(
         "lean_herdr.providers.hooks.refresh_llm",
-        lambda root, cfg: (asked.append((root, cfg)), {"llm:a/m": "written"})[1],
+        lambda root, cfg: (asked.append((root, cfg)), {"llm:a/m": "switched"})[1],
     )
     answer = workspace.workspace_up(root=tmp_path, herdr=herdr)
-    assert answer == {"ok": True, "providers_llm": {"llm:a/m": "written"}}
+    assert answer == {"ok": True, "providers_llm": {"llm:a/m": "switched"}}
     assert seen["providers_cfg"] == ProvidersSettings(auto=True)
     assert asked == [(tmp_path, ProvidersSettings(auto=True))]
 

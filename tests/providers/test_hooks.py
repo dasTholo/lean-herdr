@@ -51,7 +51,7 @@ def refreshes(monkeypatch):
 
     def refresh(consumer, model, cfg, **_kwargs):
         seen.append((consumer, model))
-        return "written"
+        return "switched"
 
     monkeypatch.setattr(rank, "refresh", refresh)
     return seen
@@ -144,7 +144,7 @@ def test_launch_with_auto_refreshes_the_role_and_model_first(
 ):
     _, feedback = hooks.launch(tmp_path, AGENT, "builder", MODEL, AUTO)
     assert feedback is not None
-    assert feedback["refresh"] == "written"
+    assert feedback["refresh"] == "switched"
     assert refreshes == [("builder", SLUG)]
 
 
@@ -188,7 +188,7 @@ def test_a_variant_model_ranks_and_loads_under_the_plain_slug(
     data = {"roles": {"builder": {"kind": "opencode", "model": MODEL + "#high"}}}
     assert hooks.consumers(tmp_path, data)[0] == Consumer("builder", SLUG, "builder")
     _, feedback = hooks.launch(tmp_path, AGENT, "builder", MODEL + "#high", AUTO)
-    assert feedback == {"refresh": "written", "reload": None, "top": "novita/fp8"}
+    assert feedback == {"refresh": "switched", "reload": None, "top": "novita/fp8"}
     assert refreshes == [("builder", SLUG)]
     assert loaded()["model"] == SLUG
 
@@ -300,7 +300,7 @@ def test_a_reload_whose_record_fails_still_passes_over_the_old_agent_id(
 
 
 def test_reuse_with_auto_refreshes_first(data_dir, pane, refreshes):
-    assert feedback_of(reused(pane, AUTO))["refresh"] == "written"
+    assert feedback_of(reused(pane, AUTO))["refresh"] == "switched"
     assert refreshes == [("builder", SLUG)]
 
 
@@ -379,7 +379,7 @@ def test_refresh_llm_ranks_the_llm_consumers_only(data_dir, refreshes, tmp_path)
         f'[roles.builder]\nkind = "opencode"\nmodel = "{MODEL}"\n\n[llm]\nmodel = "a/generator"\n',
         encoding="utf-8",
     )
-    assert hooks.refresh_llm(tmp_path, AUTO) == {"llm:a/generator": "written"}
+    assert hooks.refresh_llm(tmp_path, AUTO) == {"llm:a/generator": "switched"}
     assert refreshes == [("llm:a/generator", "a/generator")]
 
 
@@ -550,7 +550,7 @@ def test_refresh_llm_collects_with_activity_after_ranking(
         "collect",
         lambda con, cfg, **kwargs: seen.append((len(refreshes), kwargs["with_activity"])),
     )
-    assert hooks.refresh_llm(tmp_path, AUTO) == {"llm:a/generator": "written"}
+    assert hooks.refresh_llm(tmp_path, AUTO) == {"llm:a/generator": "switched"}
     assert seen == [(1, True)]
 
 
@@ -561,4 +561,4 @@ def test_a_failed_collection_changes_no_answer(data_dir, refreshes, tmp_path, mo
         raise RuntimeError("opencode.db vanished")
 
     monkeypatch.setattr(observe, "collect", boom)
-    assert hooks.refresh_llm(tmp_path, AUTO) == {"llm:a/generator": "written"}
+    assert hooks.refresh_llm(tmp_path, AUTO) == {"llm:a/generator": "switched"}

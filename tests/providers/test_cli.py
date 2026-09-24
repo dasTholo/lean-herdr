@@ -87,15 +87,32 @@ def test_list_ranks_every_consumer_of_this_project_and_writes_no_target(
 
 def test_apply_writes_every_target_whatever_auto_says(data_dir, tmp_path, no_auth, no_opencode_db):
     answer = run("apply", tmp_path, no_auth, no_opencode_db)
-    assert answer == {
-        "ok": True,
-        "command": "apply",
-        "consumers": [
-            {"consumer": "builder", "model": DEEPSEEK, "reason": "written"},
-            {"consumer": "llm:" + GEMINI, "model": GEMINI, "reason": "written"},
-        ],
-    }
+    assert (answer["ok"], answer["command"]) == (True, "apply")
+    assert [
+        (c["consumer"], c["model"], c["reason"], c["from"], c["to"]) for c in answer["consumers"]
+    ] == [
+        ("builder", DEEPSEEK, "switched", None, "gmicloud/fp8"),
+        ("llm:" + GEMINI, GEMINI, "switched", None, "google-ai-studio"),
+    ]
+    con = store.connect()
+    stored = [store.consumer_row(con, c["consumer"], c["model"]) for c in answer["consumers"]]
+    con.close()
+    assert [c["predicted_price"] for c in answer["consumers"]] == [
+        row["predicted_price"] for row in stored if row is not None
+    ]
     assert opencode.config_path("builder").exists()
+
+
+def test_apply_names_the_top_it_switched_from(data_dir, tmp_path, no_auth, no_opencode_db):
+    """Only novita/fp8 clears 99.5 % over both windows: gmicloud/fp8 has to go (spec B 7)."""
+    run("apply", tmp_path, no_auth, no_opencode_db)
+    answer = run("apply", tmp_path, no_auth, no_opencode_db, cfg=ProvidersSettings(min_uptime=99.5))
+    builder = answer["consumers"][0]
+    assert (builder["reason"], builder["from"], builder["to"]) == (
+        "switched",
+        "gmicloud/fp8",
+        "novita/fp8",
+    )
 
 
 def test_apply_fetches_even_a_fresh_stock(data_dir, tmp_path, no_auth, no_opencode_db):
@@ -304,6 +321,7 @@ def test_a_second_apply_is_unchanged_and_still_ok(data_dir, tmp_path, no_auth, n
     answer = run("apply", tmp_path, no_auth, no_opencode_db)
     assert answer["ok"] is True
     assert {c["reason"] for c in answer["consumers"]} == {"unchanged"}
+    assert all("from" not in c and c["predicted_price"] for c in answer["consumers"])
 
 
 def test_check_prices_the_target_top_as_it_ranks_now(

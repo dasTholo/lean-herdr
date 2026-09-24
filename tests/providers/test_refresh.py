@@ -153,7 +153,7 @@ def target_row(consumer: str, model: str) -> dict[str, Any]:
 
 
 def test_a_first_refresh_writes_the_row_and_the_roles_config(data_dir, no_auth, no_opencode_db):
-    assert refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db) == "written"
+    assert refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db) == "switched"
     row = target_row("builder", DEEPSEEK)
     assert row["top_tag"] == "gmicloud/fp8"
     assert row["written_at"] == 1_000.0
@@ -180,7 +180,7 @@ def test_the_same_ranking_twice_writes_nothing(data_dir, no_auth, no_opencode_db
 
 
 def test_a_model_with_a_tag_served_twice_is_written(data_dir, no_auth, no_opencode_db):
-    assert refreshed("builder", GLM5, no_auth=no_auth, db=no_opencode_db) == "written"
+    assert refreshed("builder", GLM5, no_auth=no_auth, db=no_opencode_db) == "switched"
     order = json.loads(target_row("builder", GLM5)["provider_json"])["order"]
     assert len(order) == len(set(order))
 
@@ -193,7 +193,7 @@ def test_a_changed_block_that_keeps_the_top_rewrites_its_provider_object(
     strict = price_only(quantizations=("unknown",))
     assert (
         refreshed("builder", GEMINI, no_auth=no_auth, db=no_opencode_db, cfg=strict, now=2_000.0)
-        == "written"
+        == "reordered"
     )
     row = target_row("builder", GEMINI)
     assert (row["top_tag"], row["written_at"]) == ("google-vertex/global", 1_000.0), (
@@ -241,14 +241,14 @@ def test_a_rewrite_under_another_leader_carries_the_kept_tops_price(
     """`predicted_price` is the target top's, not the price of whoever leads the ranking."""
     refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
     capped = price_only(max_price_factor=1.5)
-    assert undercut(capped, no_auth=no_auth, db=no_opencode_db) == "written"
+    assert undercut(capped, no_auth=no_auth, db=no_opencode_db) == "reordered"
     row = target_row("builder", DEEPSEEK)
     assert (row["top_tag"], row["written_at"]) == ("gmicloud/fp8", 1_000.0)
     assert row["predicted_price"] == pytest.approx(GMICLOUD_PRICE)
 
 
 def test_a_new_mix_alone_writes_nothing(data_dir, no_auth, no_opencode_db, tmp_path):
-    """The role's own requests replace the default mix, the order stays: `unchanged`."""
+    """The role's own requests move gmicloud's price by 0.75 %, under 1 %: `unchanged`."""
     refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
     own = Step(at_ms=1, input=6000, cache_read=14000, output=200)
     db = make_opencode_db(
@@ -260,6 +260,56 @@ def test_a_new_mix_alone_writes_nothing(data_dir, no_auth, no_opencode_db, tmp_p
     assert row["predicted_price"] == pytest.approx(GMICLOUD_PRICE)
 
 
+def test_a_new_mix_that_moves_the_price_is_repriced(data_dir, no_auth, no_opencode_db, tmp_path):
+    """The plan reviewer's row kept 0.419 while 0.323 held in the FastAPI run -- no more (B 7)."""
+    refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
+    before = opencode.config_path("builder").read_bytes()
+    own = Step(at_ms=1, input=8000, cache_read=11800, output=200)
+    db = make_opencode_db(
+        tmp_path / "opencode.db", [Session("ses_1", "builder", DEEPSEEK, updated_ms=1, steps=[own])]
+    )
+    assert refreshed("builder", DEEPSEEK, no_auth=no_auth, db=db, now=2_000.0) == "repriced"
+    row = target_row("builder", DEEPSEEK)
+    assert (row["top_tag"], row["written_at"]) == ("gmicloud/fp8", 1_000.0)
+    assert json.loads(row["mix_json"])["source"] == "opencode"
+    price = (8000 * 0.2088e-6 + 11800 * 0.022e-6 + 200 * 0.2952e-6) / 20000 * 1_000_000
+    assert row["predicted_price"] == pytest.approx(price)
+    assert opencode.config_path("builder").read_bytes() == before, "the order stands"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "moved"),
+    [
+        (None, 0.3, True),
+        (0.0, 0.3, True),
+        (0.0, 0.0, False),
+        (0.419, 0.323, True),
+        (1.0, 1.009, False),
+        (1.0, 0.99, True),
+    ],
+    ids=[
+        "no-price-yet",
+        "a-price-of-zero",
+        "zero-stays-zero",
+        "the-fastapi-run",
+        "under-one-percent",
+        "one-percent",
+    ],
+)
+def test_a_price_has_moved_from_one_percent_on(old, new, moved):
+    assert rank._moved(old, new) is moved
+
+
+def test_a_degraded_target_top_is_switched_away_from(data_dir, no_auth, no_opencode_db):
+    """venice/fp8 stands at 92.0 % over 30 minutes: the stored top leaves (spec B 5)."""
+    con = store.connect()
+    with store.transaction(con):
+        store.upsert_consumer(con, consumer_row("builder", DEEPSEEK, "venice/fp8"))
+    con.close()
+    assert refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db) == "switched"
+    assert target_row("builder", DEEPSEEK)["top_tag"] == "gmicloud/fp8"
+
+
 def test_an_llm_consumers_rewrite_without_a_new_top_keeps_its_load_row(
     data_dir, no_auth, no_opencode_db
 ):
@@ -269,7 +319,7 @@ def test_an_llm_consumers_rewrite_without_a_new_top_keeps_its_load_row(
     capped = price_only(max_price_factor=1.5)
     assert (
         refreshed(consumer, GEMINI, no_auth=no_auth, db=no_opencode_db, cfg=capped, now=2_000.0)
-        == "written"
+        == "reordered"
     )
     assert "max_price" in json.loads(target_row(consumer, GEMINI)["provider_json"])
     con = store.connect()
@@ -311,7 +361,7 @@ def test_the_orchestrator_leaves_a_slow_top_for_a_fast_one(data_dir, no_auth, no
         now=lambda: 1_000.0,
         db_path=no_opencode_db,
     )
-    assert reason == "written"
+    assert reason == "switched"
     assert target_row("orchestrator", model)["top_tag"] == "deepinfra/fp8"
 
 
@@ -331,7 +381,7 @@ def test_a_switch_rewrites_the_file_out_of_every_row_of_the_role(data_dir, no_au
     refreshed("builder", GLM, no_auth=no_auth, db=no_opencode_db)
     strict = price_only(min_uptime=99.5)
     assert (
-        refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db, cfg=strict) == "written"
+        refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db, cfg=strict) == "switched"
     )
     models = config("builder")["provider"]["openrouter"]["models"]
     assert models[DEEPSEEK]["options"]["provider"]["order"] == ["novita/fp8"]
@@ -342,7 +392,7 @@ def test_an_llm_consumer_writes_no_file_and_switches_its_load_row(
     data_dir, no_auth, no_opencode_db
 ):
     consumer = "llm:" + GEMINI
-    assert refreshed(consumer, GEMINI, no_auth=no_auth, db=no_opencode_db) == "written"
+    assert refreshed(consumer, GEMINI, no_auth=no_auth, db=no_opencode_db) == "switched"
     assert not opencode.config_path(consumer).exists()
     con = store.connect()
     loaded = store.current_load(con, consumer)
@@ -437,5 +487,5 @@ def test_refresh_collects_without_activity_first(data_dir, no_auth, no_opencode_
     monkeypatch.setattr(
         observe, "collect", lambda con, cfg, **kwargs: seen.append(kwargs["with_activity"])
     )
-    assert refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db) == "written"
+    assert refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db) == "switched"
     assert seen == [False]
