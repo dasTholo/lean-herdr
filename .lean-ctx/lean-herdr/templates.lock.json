@@ -12,7 +12,7 @@
     ".lean-ctx/lean-herdr/claude/plan-reviewer.json": "eac46afa13c29e9a257bbe0a15ac535853458071d3bc7305b2881476cc5a2651",
     ".lean-ctx/lean-herdr/claude/plan-writer.json": "4cdf17417318c7f1e22ec78c954fe3e9bbb21b8bb790da1ba37e9d95ab46d9fa",
     ".lean-ctx/lean-herdr/claude/reviewer.json": "6911e48adaaf5967b9304555d9227bf017a2ddf29c0a820d7e43c5767f73e21f",
-    ".lean-ctx/lean-herdr/config.toml": "43573c201f81c0d0e1b114c5bf6477f7ea2313409fc0b3c8c1884b7fe99e06a3",
+    ".lean-ctx/lean-herdr/config.toml": "23afa702e4c8a8a16d387ae03202af51922ca911f2eee5911f1e09888bdb4714",
     ".lean-ctx/lean-herdr/roles/builder.md": "628cf8886f8003a1d8ede1d173145565830ceefc868068f5b7f2bd038e0c2c1a",
     ".lean-ctx/lean-herdr/roles/orchestrator.md": "3d8e0861dbc3bc6930721ef10a31f4cc505d8f643ef1c8c2a9468b56564d3dbe",
     ".lean-ctx/lean-herdr/roles/plan-reviewer.md": "5a56fbbb505fe973e52f57757e7a9a5721cf2cadfe7a91fe4a4087ac97f2c990",

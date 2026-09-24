@@ -623,23 +623,25 @@ The model belongs to the role. A reused worker keeps it -- `/clear` does not cha
 (`uv init`, copying files) is therefore a role of its own behind a work of its own:
 
     [routing]
-    setup = "controller-lite"
+    setup = "lite"
 
-    [roles.controller-lite]
+    [roles.lite]
     kind  = "claude"
     model = "sonnet"
 
-- `.lean-ctx/lean-herdr/roles/controller-lite.md`: a copy of `roles/builder.md`, its order narrowed
-  to the mechanical work;
-- `.lean-ctx/lean-herdr/claude/controller-lite.json`: a copy of `claude/builder.json`, the two gate
+- `.lean-ctx/lean-herdr/roles/lite.md`: a copy of `roles/builder.md`, its order narrowed to the
+  mechanical work;
+- `.lean-ctx/lean-herdr/claude/lite.json`: a copy of `claude/builder.json`, the two gate
   lines of its `allow` included.
 
-`lean-herdr dispatch --work setup --worktree <branch>` then builds `controller-lite-<branch>`, and
-`lean-herdr dispatch order --to controller-lite-<branch> --step implement --message "…"` hands it the
-step. `lean-herdr workspace check` names what such a role lacks: an unset `kind` or `model`, a
-missing prompt or claude file, a sentence the worker cannot run without, and a prompt that trusts
-another sender than `orch` -- then every order to it needs `--from <name>`. Behind a work whose name
-starts with `implement` it also names a claude file without the gate's writing forms.
+`lean-herdr dispatch --work setup --worktree <branch>` then builds `lite-<branch>`, and
+`lean-herdr dispatch order --to lite-<branch> --step implement --message "…"` hands it the step.
+Keep the role's name short: herdr takes 32 characters for `<role>-<branch>`, and a plan's branch
+`plan/<slug>` alone spends up to 17 of them. `lean-herdr workspace check` names what such a role
+lacks: an unset `kind` or `model`, a missing prompt or claude file, a sentence the worker cannot
+run without, and a prompt that trusts another sender than `orch` -- then every order to it needs
+`--from <name>`. Behind a work whose name starts with `implement` it also names a claude file
+without the gate's writing forms.
 
 The price: every role is an agent of its own, in a pane of its own. Two roles in the same worktree
 see the same files, not the same conversation.

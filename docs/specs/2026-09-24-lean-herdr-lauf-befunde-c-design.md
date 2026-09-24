@@ -351,11 +351,13 @@ nur wenige Zeilen hinzu. Das Auslagern von `await_task` gehört zu Teil A.
   - Das Modell hängt an der Rolle. Ein wiederverwendeter Worker behält es, `/clear` wechselt es nicht.
     `--model` gilt nur beim Bau.
   - Vollständiges Beispiel:
-    - `[routing] setup = "controller-lite"`
-    - `[roles.controller-lite] kind = "claude"`, `model = "sonnet"`
-    - `.lean-ctx/lean-herdr/roles/controller-lite.md` (Kopie der Rolle, Auftrag enger gefasst)
-    - `.lean-ctx/lean-herdr/claude/controller-lite.json`
-    - `lean-herdr dispatch --work setup …`, danach `dispatch order --to controller-lite-<branch>`
+    - `[routing] setup = "lite"`
+    - `[roles.lite] kind = "claude"`, `model = "sonnet"`
+    - `.lean-ctx/lean-herdr/roles/lite.md` (Kopie der Rolle, Auftrag enger gefasst)
+    - `.lean-ctx/lean-herdr/claude/lite.json`
+    - `lean-herdr dispatch --work setup …`, danach `dispatch order --to lite-<branch>`
+    - Der Rollenname bleibt kurz: herdr nimmt für `<role>-<branch>` höchstens 32 Zeichen, und
+      `controller-lite-plan-<Slug mit 12 Zeichen>` sprengt das (Befund des Final-Reviews).
   - Was `workspace check` dazu meldet: fehlendes `kind` oder `model`, eine fehlende Rolle oder
     claude-Datei, der Absender nach §5.
   - Kosten des Wegs: Jede Rolle ist ein eigener Agent mit eigenem Pane. Zwei Rollen im selben
