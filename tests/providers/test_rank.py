@@ -14,7 +14,7 @@ from lean_herdr.providers import observe, rank, store
 from lean_herdr.providers.observe import Measures
 from lean_herdr.providers.rank import Ranking
 from lean_herdr.settings import ProvidersSettings
-from tests.providers.helpers import KEY_ENV, Endpoints, fixture
+from tests.providers.helpers import KEY_ENV, Endpoints, endpoint_row, fixture
 from tests.providers.opencode_db import Session, Step, make_opencode_db
 
 DEEPSEEK = "deepseek/deepseek-v3.2"
@@ -171,15 +171,11 @@ def test_the_cache_price_decides_a_roles_default_mix(con, no_auth, no_opencode_d
         db=no_opencode_db,
     )
     assert ranking.reason is None
-    assert tags(ranking) == [
-        "gmicloud/fp8",
-        "streamlake/fp8",
-        "novita/fp8",
-        "venice/fp8",
-        "atlas-cloud/fp8",
-    ]
+    assert tags(ranking) == ["gmicloud/fp8", "streamlake/fp8", "novita/fp8", "atlas-cloud/fp8"]
+    # venice/fp8: 92.0 % over 30 minutes, under HEALTHY_UPTIME (spec B 5)
     assert [(c.tag, c.excluded) for c in ranking.candidates if c.excluded] == [
-        ("deepinfra/fp4", "quantization")
+        ("deepinfra/fp4", "quantization"),
+        ("venice/fp8", "degraded"),
     ]
     top = ranking.candidates[0]
     expected = (6061 * 0.2088e-6 + 13939 * 0.022e-6 + 202 * 0.2952e-6) / 20202 * 1_000_000
@@ -358,7 +354,10 @@ def test_status_is_shown_not_filtered_and_breaks_a_price_tie_before_tag(
 
 
 def test_price_alone_is_not_enough(con, no_auth, no_opencode_db):
-    """gemini's cheapest tier has 84 % uptime over a day and a 16 s median latency (spec 2.1)."""
+    """gemini's cheapest tier has 84 % uptime over a day and a 16 s median latency (spec 2.1).
+
+    It leaves the order as `degraded` by default (spec B 5), and as `uptime` under a floor.
+    """
     cheap = ranked(
         con,
         "llm:" + GEMINI,
@@ -367,8 +366,9 @@ def test_price_alone_is_not_enough(con, no_auth, no_opencode_db):
         no_auth=no_auth,
         db=no_opencode_db,
     )
-    assert tags(cheap)[0] == "google-vertex/global/flex"
-    assert next(c.excluded for c in cheap.candidates if c.tag == "deepinfra/fp8") == "no_reasoning"
+    assert tags(cheap) == ["google-ai-studio", "google-vertex/global"]
+    excluded = {c.tag: c.excluded for c in cheap.candidates if c.excluded}
+    assert excluded == {"deepinfra/fp8": "no_reasoning", "google-vertex/global/flex": "degraded"}
     sound = ranked(
         con,
         "llm:" + GEMINI,
@@ -379,6 +379,9 @@ def test_price_alone_is_not_enough(con, no_auth, no_opencode_db):
         cfg=ProvidersSettings(min_uptime=95.0),
     )
     assert tags(sound) == ["google-ai-studio", "google-vertex/global"]
+    assert next(c.excluded for c in sound.candidates if c.tag == "google-vertex/global/flex") == (
+        "uptime"
+    ), "a floor that is set excludes outright"
     assert sound.mix["source"] == "default"
     assert sound.mix["cache_read"] == 0.0
 
@@ -409,7 +412,7 @@ def test_the_provider_object_carries_order_fallbacks_and_the_set_thresholds(
         cfg=cfg,
     )
     assert ranking.provider == {
-        "order": ["gmicloud/fp8", "novita/fp8", "venice/fp8", "atlas-cloud/fp8"],
+        "order": ["gmicloud/fp8", "novita/fp8", "atlas-cloud/fp8"],
         "allow_fallbacks": True,
         "quantizations": ["fp8", "mxfp8", "fp16", "bf16", "fp32", "unknown"],
         "preferred_min_throughput": {"p50": 30.0},
@@ -540,6 +543,63 @@ def test_the_worse_uptime_window_decides(con, no_auth, no_opencode_db, min_uptim
         cfg=ProvidersSettings(min_uptime=min_uptime),
     )
     assert next(c.excluded for c in ranking.candidates if c.tag == out) == "uptime"
+
+
+def stocked(con, rows, *, no_auth, db, cfg=None):
+    """`rank.rank` for `builder` over `rows` as a stock fetched at this moment -- no fetch."""
+    with store.transaction(con):
+        store.replace_endpoints(con, "x/model", rows, fetched_at=1_000.0)
+    return ranked(
+        con, "builder", "x/model", "", no_auth=no_auth, db=db, cfg=cfg, request=Endpoints({})
+    )
+
+
+def test_an_endpoint_under_95_percent_uptime_leaves_the_order(con, no_auth, no_opencode_db):
+    """openai/flex led the plan reviewer at 73 % uptime in the FastAPI run (spec B 5)."""
+    rows = [endpoint_row("flex/fp8", prompt=1e-8, uptime_30m=73.0), endpoint_row("sound/fp8")]
+    ranking = stocked(con, rows, no_auth=no_auth, db=no_opencode_db)
+    assert [(c.tag, c.excluded) for c in ranking.candidates] == [
+        ("sound/fp8", None),
+        ("flex/fp8", "degraded"),
+    ]
+    assert provider_of(ranking)["order"] == ["sound/fp8"]
+
+
+def test_status_is_no_health_measure(con, no_auth, no_opencode_db):
+    """Status -5 at 99 % uptime stays in the order; it only loses a price tie (spec B 5)."""
+    rows = [endpoint_row("low/fp8", status=-5), endpoint_row("high/fp8")]
+    assert tags(stocked(con, rows, no_auth=no_auth, db=no_opencode_db)) == ["high/fp8", "low/fp8"]
+
+
+def test_when_every_endpoint_is_degraded_every_one_stays(con, no_auth, no_opencode_db):
+    """The soft filter never makes `no_candidate`."""
+    rows = [
+        endpoint_row("a/fp8", uptime_1d=80.0),
+        endpoint_row("b/fp8", uptime_30m=90.0, prompt=2e-7),
+    ]
+    ranking = stocked(con, rows, no_auth=no_auth, db=no_opencode_db)
+    assert ranking.reason is None
+    assert tags(ranking) == ["a/fp8", "b/fp8"]
+
+
+@pytest.mark.parametrize(
+    ("uptimes", "expected"),
+    [((None, None), None), ((None, 93.9), "degraded"), ((95.0, None), None)],
+    ids=["none-is-healthy", "the-known-window-decides", "95-is-healthy"],
+)
+def test_a_missing_uptime_is_no_evidence(con, no_auth, no_opencode_db, uptimes, expected):
+    half_hour, day = uptimes
+    rows = [endpoint_row("new/fp8", uptime_30m=half_hour, uptime_1d=day), endpoint_row("old/fp8")]
+    ranking = stocked(con, rows, no_auth=no_auth, db=no_opencode_db)
+    assert next(c.excluded for c in ranking.candidates if c.tag == "new/fp8") == expected
+
+
+def test_a_threshold_keeps_its_own_reason_before_degraded(con, no_auth, no_opencode_db):
+    """The hard filters run first: an endpoint they exclude is never also `degraded`."""
+    rows = [endpoint_row("slow/fp8", uptime_30m=73.0, throughput_p50=5.0), endpoint_row("ok/fp8")]
+    cfg = ProvidersSettings(min_throughput_p50=10.0)
+    ranking = stocked(con, rows, no_auth=no_auth, db=no_opencode_db, cfg=cfg)
+    assert next(c.excluded for c in ranking.candidates if c.tag == "slow/fp8") == "throughput"
 
 
 def test_rank_hands_its_clock_and_opencode_db_to_the_measures(

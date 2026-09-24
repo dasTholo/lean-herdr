@@ -72,7 +72,10 @@ def test_list_ranks_every_consumer_of_this_project_and_writes_no_target(
         None,
         0,
     )
-    assert builder["endpoints"][-1]["excluded"] == "quantization"
+    assert [(e["tag"], e["excluded"]) for e in builder["endpoints"] if e["excluded"]] == [
+        ("deepinfra/fp4", "quantization"),
+        ("venice/fp8", "degraded"),
+    ]
     con = store.connect()
     assert store.consumer_rows(con, "builder") == []
     con.close()

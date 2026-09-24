@@ -16,7 +16,7 @@ import tempfile
 import time
 import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +30,10 @@ FETCH_TIMEOUT_S = 3.0
 
 #: The consumer name of an `[llm]` model: `llm:<slug>` (spec 6.2).
 LLM_PREFIX = "llm:"
+
+#: Under this uptime in percent -- the worse of the two windows -- an endpoint is `degraded`
+#: and leaves the order while a healthier one is left (spec B 5). Deliberately no setting.
+HEALTHY_UPTIME = 95.0
 
 
 @dataclass(frozen=True)
@@ -262,6 +266,14 @@ def _excluded(
     return None
 
 
+def _degraded(row: Mapping[str, Any]) -> bool:
+    """The worse known uptime is under `HEALTHY_UPTIME` -- no uptime at all is no evidence."""
+    uptimes = [
+        float(value) for value in (row.get("uptime_30m"), row.get("uptime_1d")) if value is not None
+    ]
+    return bool(uptimes) and min(uptimes) < HEALTHY_UPTIME
+
+
 def _candidate(
     con: sqlite3.Connection,
     row: Mapping[str, Any],
@@ -348,6 +360,13 @@ def rank(
         _candidate(con, row, model, requests, cfg, required, now=lambda: stamp, db_path=db_path)
         for row in stock
     ]
+    # The soft health filter (spec B 5): a degraded endpoint leaves the order only while a
+    # healthy one is left, so it never makes `no_candidate`; OpenRouter may still fall back to it.
+    if any(c.excluded is None and not _degraded(c.endpoint) for c in candidates):
+        candidates = [
+            replace(c, excluded="degraded") if c.excluded is None and _degraded(c.endpoint) else c
+            for c in candidates
+        ]
     # An equal price goes by OpenRouter's `status`, higher first and a missing one last -- only
     # its order counts, its meaning is undocumented (spec 2.1) -- then by tag (spec 6.3 step 7).
     passing = sorted(

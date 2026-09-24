@@ -59,6 +59,7 @@ CFG = ProvidersSettings(switch_tolerance=0.25)
     [
         (None, ranking_of(cand("b/fp8", 0.1)), True),
         (TARGET, ranking_of(cand("b/fp8", 0.3), cand("a/fp8", 0.2, excluded="uptime")), True),
+        (TARGET, ranking_of(cand("b/fp8", 0.3), cand("a/fp8", 0.2, excluded="degraded")), True),
         (TARGET, ranking_of(cand("b/fp8", 0.3)), True),
         (TARGET, ranking_of(cand("a/fp8", 0.2), cand("b/fp8", 0.3)), False),
         (TARGET, ranking_of(cand("b/fp8", 0.1, tps=40.0, lat=1.2), cand("a/fp8", 0.2)), True),
@@ -71,6 +72,7 @@ CFG = ProvidersSettings(switch_tolerance=0.25)
     ids=[
         "no-row-is-written",
         "the-target-top-fails-a-threshold",
+        "the-target-top-is-degraded",
         "the-target-top-is-gone",
         "the-target-top-still-leads",
         "cheaper-and-within-tolerance",
@@ -166,11 +168,8 @@ def test_a_changed_block_that_keeps_the_top_rewrites_its_provider_object(
         "the top is the target since the first write"
     )
     provider = json.loads(row["provider_json"])
-    assert provider["order"] == [
-        "google-vertex/global",
-        "google-vertex/global/flex",
-        "google-ai-studio",
-    ]
+    # google-vertex/global/flex: 84 % over a day, degraded (spec B 5)
+    assert provider["order"] == ["google-vertex/global", "google-ai-studio"]
     assert provider["quantizations"] == ["unknown"]
     assert config("builder")["provider"]["openrouter"]["models"][GEMINI]["options"] == {
         "provider": provider
@@ -245,7 +244,8 @@ def test_an_llm_consumers_rewrite_without_a_new_top_keeps_its_load_row(
     loaded = store.current_load(con, consumer)
     con.close()
     assert loaded is not None
-    assert (loaded["top_tag"], loaded["loaded_at"]) == ("google-vertex/global/flex", 1_000.0)
+    # the cheaper google-vertex/global/flex is degraded (spec B 5)
+    assert (loaded["top_tag"], loaded["loaded_at"]) == ("google-ai-studio", 1_000.0)
 
 
 def test_one_role_on_two_models_keeps_two_rows_and_one_file_with_both(
@@ -281,7 +281,7 @@ def test_an_llm_consumer_writes_no_file_and_switches_its_load_row(
     loaded = store.current_load(con, consumer)
     con.close()
     assert loaded is not None
-    assert loaded["top_tag"] == "google-vertex/global/flex"
+    assert loaded["top_tag"] == "google-ai-studio", "google-vertex/global/flex is degraded"
     assert loaded["role"] is None and loaded["model"] == GEMINI
 
 
