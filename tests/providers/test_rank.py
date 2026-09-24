@@ -14,7 +14,7 @@ from lean_herdr.providers import observe, rank, store
 from lean_herdr.providers.observe import Measures
 from lean_herdr.providers.rank import Ranking
 from lean_herdr.settings import ProvidersSettings
-from tests.providers.helpers import KEY_ENV, Endpoints, endpoint_row, fixture
+from tests.providers.helpers import KEY_ENV, Endpoints, endpoint_row, fixture, price_only
 from tests.providers.opencode_db import Session, Step, make_opencode_db
 
 DEEPSEEK = "deepseek/deepseek-v3.2"
@@ -38,7 +38,7 @@ def ranked(con, consumer, model, name, *, no_auth, db, cfg=None, now=1_000.0, **
         con,
         consumer,
         model,
-        cfg or ProvidersSettings(),
+        cfg or price_only(),
         request=request,
         env=kwargs.pop("env", KEY_ENV),
         auth_path=no_auth,
@@ -195,7 +195,7 @@ def test_the_cache_price_decides_a_roles_default_mix(con, no_auth, no_opencode_d
 
 def test_the_fetch_runs_only_when_the_stock_is_older_than_max_age(con, no_auth, no_opencode_db):
     seen = Endpoints({DEEPSEEK: fixture("deepseek-v3.2-key-2026-09-15.json")})
-    cfg = ProvidersSettings(max_age_min=10.0)
+    cfg = price_only(max_age_min=10.0)
     for now in (1_000.0, 1_599.0):
         ranked(
             con,
@@ -288,9 +288,9 @@ def test_no_stock_and_a_failed_fetch_is_no_endpoints(con, no_auth, no_opencode_d
 @pytest.mark.parametrize(
     ("cfg", "out", "why"),
     [
-        (ProvidersSettings(min_uptime=95.0), "venice/fp8", "uptime"),
-        (ProvidersSettings(max_latency_p50_s=2.0), "streamlake/fp8", "latency"),
-        (ProvidersSettings(min_throughput_p50=30.0), "streamlake/fp8", "throughput"),
+        (price_only(min_uptime=95.0), "venice/fp8", "uptime"),
+        (price_only(max_latency_p50_s=2.0), "streamlake/fp8", "latency"),
+        (price_only(min_throughput_p50=30.0), "streamlake/fp8", "throughput"),
     ],
     ids=["uptime", "latency-in-seconds", "throughput"],
 )
@@ -316,7 +316,7 @@ def test_a_threshold_without_a_measurement_is_not_passed(con, no_auth, no_openco
         "deepseek-v3.2-nokey-2026-09-15.json",
         no_auth=no_auth,
         db=no_opencode_db,
-        cfg=ProvidersSettings(min_throughput_p50=10.0),
+        cfg=price_only(min_throughput_p50=10.0),
     )
     assert ranking.reason == "no_candidate"
     assert ranking.provider is None
@@ -376,7 +376,7 @@ def test_price_alone_is_not_enough(con, no_auth, no_opencode_db):
         "gemini-3.8-flash-2026-09-15.json",
         no_auth=no_auth,
         db=no_opencode_db,
-        cfg=ProvidersSettings(min_uptime=95.0),
+        cfg=price_only(min_uptime=95.0),
     )
     assert tags(sound) == ["google-ai-studio", "google-vertex/global"]
     assert next(c.excluded for c in sound.candidates if c.tag == "google-vertex/global/flex") == (
@@ -401,7 +401,7 @@ def test_an_opencode_role_needs_tools_not_reasoning(con, no_auth, no_opencode_db
 def test_the_provider_object_carries_order_fallbacks_and_the_set_thresholds(
     con, no_auth, no_opencode_db
 ):
-    cfg = ProvidersSettings(min_throughput_p50=30.0, max_latency_p50_s=2.0)
+    cfg = price_only(min_throughput_p50=30.0, max_latency_p50_s=2.0)
     ranking = ranked(
         con,
         "builder",
@@ -436,7 +436,7 @@ def test_max_price_is_off_by_default_and_takes_the_dearest_price_with_overrides(
         "qwen3-coder-2026-09-15.json",
         no_auth=no_auth,
         db=no_opencode_db,
-        cfg=ProvidersSettings(max_price_factor=1.5),
+        cfg=price_only(max_price_factor=1.5),
     )
     assert provider_of(capped)["max_price"] == {
         "prompt": pytest.approx(2.925 * 1.5),
@@ -521,7 +521,7 @@ def test_the_throughput_threshold_takes_own_samples_once_there_are_enough(
         "deepseek-v3.2-key-2026-09-15.json",
         no_auth=no_auth,
         db=no_opencode_db,
-        cfg=ProvidersSettings(min_throughput_p50=30.0),
+        cfg=price_only(min_throughput_p50=30.0),
     )
     assert "streamlake/fp8" in tags(ranking)
     assert next(c.throughput for c in ranking.candidates if c.tag == "streamlake/fp8") == 35.0
@@ -541,7 +541,7 @@ def test_the_worse_uptime_window_decides(con, no_auth, no_opencode_db, min_uptim
         "deepseek-v3.2-key-2026-09-15.json",
         no_auth=no_auth,
         db=no_opencode_db,
-        cfg=ProvidersSettings(min_uptime=min_uptime),
+        cfg=price_only(min_uptime=min_uptime),
     )
     assert next(c.excluded for c in ranking.candidates if c.tag == out) == "uptime"
 
@@ -598,9 +598,84 @@ def test_a_missing_uptime_is_no_evidence(con, no_auth, no_opencode_db, uptimes, 
 def test_a_threshold_keeps_its_own_reason_before_degraded(con, no_auth, no_opencode_db):
     """The hard filters run first: an endpoint they exclude is never also `degraded`."""
     rows = [endpoint_row("slow/fp8", uptime_30m=73.0, throughput_p50=5.0), endpoint_row("ok/fp8")]
-    cfg = ProvidersSettings(min_throughput_p50=10.0)
+    cfg = price_only(min_throughput_p50=10.0)
     ranking = stocked(con, rows, no_auth=no_auth, db=no_opencode_db, cfg=cfg)
     assert next(c.excluded for c in ranking.candidates if c.tag == "slow/fp8") == "throughput"
+
+
+#: tok/s count fully for every consumer.
+SPEED_FIRST = ProvidersSettings(speed_weight=(("default", 1.0), ("llm", 1.0)))
+
+
+def test_a_weight_of_zero_ranks_by_price_bit_for_bit(con, no_auth, no_opencode_db):
+    ranking = ranked(
+        con,
+        "builder",
+        DEEPSEEK,
+        "deepseek-v3.2-key-2026-09-15.json",
+        no_auth=no_auth,
+        db=no_opencode_db,
+    )
+    assert ranking.weight == 0.0
+    passing = [c for c in ranking.candidates if c.excluded is None]
+    assert [c.score for c in passing] == [c.effective_price for c in passing]
+    assert all(c.score is None for c in ranking.candidates if c.excluded is not None)
+
+
+def test_the_faster_endpoint_leads_although_it_costs_a_little_more(con, no_auth, no_opencode_db):
+    """The orchestrator of the FastAPI run: 4.8 tok/s led, 1.11 times the price bought 47."""
+    rows = [
+        endpoint_row("morph/fp8", throughput_p50=4.8),
+        endpoint_row("deepinfra/fp8", prompt=1.11e-7, completion=2.22e-7, throughput_p50=47.0),
+    ]
+    ranking = stocked(con, rows, no_auth=no_auth, db=no_opencode_db, cfg=SPEED_FIRST)
+    assert ranking.weight == 1.0
+    assert tags(ranking) == ["deepinfra/fp8", "morph/fp8"]
+    fast, slow = ranking.candidates
+    assert fast.effective_price is not None and slow.effective_price is not None
+    assert fast.score == pytest.approx(fast.effective_price / 47.0)
+    assert fast.effective_price > slow.effective_price, "the price stays a price"
+
+
+def test_a_missing_or_zero_throughput_counts_as_the_lowest_known(con, no_auth, no_opencode_db):
+    rows = [
+        endpoint_row("none/fp8", throughput_p50=None),
+        endpoint_row("zero/fp8", throughput_p50=0.0),
+        endpoint_row("slow/fp8", throughput_p50=20.0),
+        endpoint_row("fast/fp8", throughput_p50=80.0),
+    ]
+    ranking = stocked(con, rows, no_auth=no_auth, db=no_opencode_db, cfg=SPEED_FIRST)
+    scores = {c.tag: c.score for c in ranking.candidates}
+    assert scores["none/fp8"] == scores["zero/fp8"] == scores["slow/fp8"]
+    assert tags(ranking) == ["fast/fp8", "none/fp8", "slow/fp8", "zero/fp8"]
+
+
+def test_without_any_throughput_the_price_decides_alone(con, no_auth, no_opencode_db):
+    rows = [
+        endpoint_row("dear/fp8", prompt=2e-7, throughput_p50=None),
+        endpoint_row("cheap/fp8", throughput_p50=None),
+    ]
+    ranking = stocked(con, rows, no_auth=no_auth, db=no_opencode_db, cfg=SPEED_FIRST)
+    assert ranking.weight == 0.0
+    assert tags(ranking) == ["cheap/fp8", "dear/fp8"]
+    assert [c.score for c in ranking.candidates] == [c.effective_price for c in ranking.candidates]
+
+
+@pytest.mark.parametrize(
+    ("consumer", "expected"),
+    [
+        ("orchestrator", 1.0),
+        ("reviewer", 1.0),
+        ("builder", 0.5),
+        ("llm:z-ai/glm-5.3", 0.25),
+    ],
+    ids=["built-in-role", "own-role", "default", "llm"],
+)
+def test_the_speed_weight_goes_by_role_then_llm_then_default(consumer, expected):
+    from lean_herdr.settings import providers_settings
+
+    cfg = providers_settings({"providers": {"speed_weight": {"reviewer": 1.0, "llm": 0.25}}})
+    assert rank.speed_weight(consumer, cfg) == expected
 
 
 def test_rank_hands_its_clock_and_opencode_db_to_the_measures(
@@ -641,7 +716,7 @@ def test_every_measure_of_one_ranking_sees_its_one_moment(
         con,
         "builder",
         DEEPSEEK,
-        ProvidersSettings(),
+        price_only(),
         request=Endpoints({DEEPSEEK: fixture("deepseek-v3.2-key-2026-09-15.json")}),
         env=KEY_ENV,
         auth_path=no_auth,

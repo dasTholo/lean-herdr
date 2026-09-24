@@ -63,6 +63,7 @@ def test_list_ranks_every_consumer_of_this_project_and_writes_no_target(
     ]
     builder = answer["consumers"][0]
     assert builder["top"] == "gmicloud/fp8" and builder["target"] is None
+    assert (builder["speed_weight"], answer["consumers"][1]["speed_weight"]) == (0.5, 0.0)
     assert builder["warnings"] == [] and builder["activity"] == "no_management_key"
     first = builder["endpoints"][0]
     assert set(first) == set(providers_cli.ENDPOINT_FIELDS)
@@ -72,6 +73,7 @@ def test_list_ranks_every_consumer_of_this_project_and_writes_no_target(
         None,
         0,
     )
+    assert first["score"] == pytest.approx(first["effective_price"] / 38.0**0.5)
     # venice/fp8: 92.0 % over 30 minutes, under HEALTHY_UPTIME (spec B 5)
     assert [(e["tag"], e["excluded"]) for e in builder["endpoints"] if e["excluded"]] == [
         ("deepinfra/fp4", "quantization"),
@@ -136,6 +138,8 @@ def test_check_names_a_running_pane_whose_loaded_order_differs(
         False,
     )
     assert builder["predicted_price"] == pytest.approx(builder["price_now"])
+    assert builder["score_target"] is not None
+    assert builder["score_target"] == builder["score_candidate"]
     assert builder["reload_pending"] == [
         {"agent": "builder-feat", "loaded": "novita/fp8", "target": "gmicloud/fp8"}
     ]
@@ -230,6 +234,7 @@ SPEC_FIELDS = (
     "excluded",
     "mix_price",
     "effective_price",
+    "score",
     "cost_factor",
     "n_cost",
     "tps_openrouter",
@@ -315,6 +320,8 @@ def test_check_prices_the_target_top_as_it_ranks_now(
     builder = checked["consumers"][0]
     assert (builder["target"], builder["predicted_price"]) == ("novita/fp8", 0.1)
     assert builder["price_now"] == pytest.approx(novita["effective_price"])
+    assert builder["score_target"] == pytest.approx(novita["score"])
+    assert builder["score_candidate"] == pytest.approx(listed["endpoints"][0]["score"])
 
 
 def test_main_turns_a_newer_store_into_one_store_version_line(monkeypatch, tmp_path, capsys):

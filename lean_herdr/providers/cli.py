@@ -44,6 +44,7 @@ ENDPOINT_FIELDS = (
     "excluded",
     "mix_price",
     "effective_price",
+    "score",
     "cost_factor",
     "n_cost",
     "tps_openrouter",
@@ -80,6 +81,7 @@ def _endpoint(candidate: Candidate) -> dict[str, Any]:
         "excluded": candidate.excluded,
         "mix_price": candidate.mix_price,
         "effective_price": candidate.effective_price,
+        "score": candidate.score,
         "cost_factor": measured.cost_factor,
         "n_cost": measured.n_cost,
         "tps_openrouter": row.get("throughput_p50"),
@@ -145,6 +147,7 @@ def _list_view(
         "reason": ranking.reason,
         "top": _top(ranking),
         "target": None if target is None else target["top_tag"],
+        "speed_weight": ranking.weight,
         "mix": ranking.mix,
         "endpoints": [_endpoint(candidate) for candidate in ranking.candidates],
         "warnings": [],
@@ -164,11 +167,11 @@ def _check_view(
 ) -> dict[str, Any]:
     target = store.consumer_row(con, consumer.consumer, consumer.model)
     pending: list[dict[str, Any]] = []
-    price_now = None
+    price_now = score_target = None
     if target is not None:
-        price_now = next(
-            (c.effective_price for c in ranking.candidates if c.tag == target["top_tag"]), None
-        )
+        current = next((c for c in ranking.candidates if c.tag == target["top_tag"]), None)
+        if current is not None:
+            price_now, score_target = current.effective_price, current.score
         if consumer.role is not None:
             for row in store.open_loads(con, consumer.role, consumer.model):
                 if running is not None and row["loader"] not in running:
@@ -190,6 +193,9 @@ def _check_view(
         "would_switch": rank.should_switch(target, ranking, cfg),
         "predicted_price": None if target is None else target["predicted_price"],
         "price_now": price_now,
+        # `would_switch` follows the score once the speed weight is above 0 (spec B 4).
+        "score_target": score_target,
+        "score_candidate": ranking.candidates[0].score if ranking.provider is not None else None,
         "reload_pending": pending,
         "warnings": [],
         "activity": None,

@@ -7,6 +7,15 @@ from pathlib import Path
 from typing import Any
 
 from lean_herdr import openrouter
+from lean_herdr.settings import ProvidersSettings
+
+#: `[providers].speed_weight` at 0 for every consumer: the ranking by price alone (spec B 1).
+PRICE_ONLY = (("default", 0.0), ("llm", 0.0), ("orchestrator", 0.0))
+
+
+def price_only(**settings: Any) -> ProvidersSettings:
+    """`ProvidersSettings` that rank by price alone, as before tok/s counted (spec B 8)."""
+    return ProvidersSettings(speed_weight=PRICE_ONLY, **settings)
 
 
 def endpoint_row(tag: str, **rest: Any) -> dict[str, Any]:

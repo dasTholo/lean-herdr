@@ -52,21 +52,36 @@ class Candidate:
     unknown_override: bool
     measures: Measures
     endpoint: dict[str, Any]
+    #: `effective_price / throughput ** weight` -- a passing candidate's only (spec B 1).
+    score: float | None = None
 
 
 @dataclass(frozen=True)
 class Ranking:
-    """The passing candidates in rank order, then the excluded ones by tag."""
+    """The passing candidates in rank order, then the excluded ones by tag.
+
+    `weight` is the speed weight the scores were built with: the consumer's, or 0 when no
+    passing candidate has a throughput (spec B 3).
+    """
 
     reason: str | None
     candidates: list[Candidate]
     provider: dict[str, Any] | None
     mix: dict[str, Any]
+    weight: float = 0.0
 
 
 def required_parameter(consumer: str) -> str:
     """`reasoning` for an `llm:` consumer, `tools` for an opencode role (spec 6.2)."""
     return "reasoning" if consumer.startswith(LLM_PREFIX) else "tools"
+
+
+def speed_weight(consumer: str, cfg: ProvidersSettings) -> float:
+    """How much tok/s count in `consumer`'s score: its role's weight, `llm` for an `llm:`
+    consumer, else `default` (spec B 2)."""
+    table = dict(cfg.speed_weight)
+    key = "llm" if consumer.startswith(LLM_PREFIX) else consumer
+    return table.get(key, table.get("default", 0.0))
 
 
 def _number(value: Any) -> float | None:
@@ -307,6 +322,24 @@ def _candidate(
     )
 
 
+def _scored(passing: Sequence[Candidate], weight: float) -> tuple[list[Candidate], float]:
+    """The passing candidates with their score, and the weight it was built with (spec B 1, B 3).
+
+    A missing or non-positive throughput counts as the lowest one known among them. With none
+    known, or a weight of 0, the score is the price itself, bit for bit, and the weight 0.
+    """
+    known = [c.throughput for c in passing if c.throughput is not None and c.throughput > 0]
+    if not known or weight == 0:
+        return [replace(c, score=c.effective_price) for c in passing], 0.0
+    floor = min(known)
+
+    def score(c: Candidate) -> float | None:
+        tps = c.throughput if c.throughput is not None and c.throughput > 0 else floor
+        return None if c.effective_price is None else c.effective_price / tps**weight
+
+    return [replace(c, score=score(c)) for c in passing], weight
+
+
 def _provider(passing: Sequence[Candidate], cfg: ProvidersSettings) -> dict[str, Any]:
     """The `provider` object as sent (spec 6.3 step 7). Latency in SECONDS, prices in $/M."""
     provider: dict[str, Any] = {
@@ -367,11 +400,14 @@ def rank(
             replace(c, excluded="degraded") if c.excluded is None and _degraded(c.endpoint) else c
             for c in candidates
         ]
-    # An equal price goes by OpenRouter's `status`, higher first and a missing one last -- only
+    scored, weight = _scored(
+        [c for c in candidates if c.excluded is None], speed_weight(consumer, cfg)
+    )
+    # An equal score goes by OpenRouter's `status`, higher first and a missing one last -- only
     # its order counts, its meaning is undocumented (spec 2.1) -- then by tag (spec 6.3 step 7).
     passing = sorted(
-        (c for c in candidates if c.excluded is None),
-        key=lambda c: (c.effective_price, float("inf") if c.status is None else -c.status, c.tag),
+        scored,
+        key=lambda c: (c.score, float("inf") if c.status is None else -c.status, c.tag),
     )
     excluded = sorted((c for c in candidates if c.excluded is not None), key=lambda c: c.tag)
     if key is None:
@@ -383,17 +419,19 @@ def rank(
     else:
         reason = None
     provider = _provider(passing, cfg) if passing else None
-    return Ranking(reason, [*passing, *excluded], provider, mix)
+    return Ranking(reason, [*passing, *excluded], provider, mix, weight)
 
 
 def should_switch(
     target: Mapping[str, Any] | None, ranking: Ranking, cfg: ProvidersSettings
 ) -> bool:
-    """Whether the ranking's top replaces the target order (spec 6.4, D9).
+    """Whether the ranking's top replaces the target order (spec 6.4, D9, B 4).
 
-    No row: write. The target top failing a filter or threshold, or gone: switch. Else only a
-    candidate that is cheaper AND at most `switch_tolerance` slower in throughput and in latency
-    -- a missing measurement counts as met, both passed the thresholds already.
+    No row: write. The target top failing a filter or threshold, degraded, or gone: switch.
+    Else, with a speed weight above 0, only a candidate whose score is at least
+    `switch_tolerance` better -- tok/s are in the score, latency does not count. With a weight
+    of 0, only a candidate that is cheaper AND at most `switch_tolerance` slower in throughput
+    and in latency -- a missing measurement counts as met, both passed the thresholds already.
     """
     if ranking.reason is not None or not ranking.candidates:
         return False
@@ -407,9 +445,13 @@ def should_switch(
         return True
     if current.tag == top.tag:
         return False
+    t = cfg.switch_tolerance
+    if ranking.weight > 0:
+        if top.score is None or current.score is None:
+            return False
+        return top.score <= (1 - t) * current.score
     if top.effective_price is None or current.effective_price is None:
         return False
-    t = cfg.switch_tolerance
     fast = (
         top.throughput is None
         or current.throughput is None

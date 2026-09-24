@@ -11,7 +11,14 @@ from lean_herdr.providers import observe, rank, store
 from lean_herdr.providers.observe import Measures
 from lean_herdr.providers.rank import Candidate, Ranking, should_switch
 from lean_herdr.settings import ProvidersSettings
-from tests.providers.helpers import KEY_ENV, Endpoints, consumer_row, fixture
+from tests.providers.helpers import (
+    KEY_ENV,
+    Endpoints,
+    consumer_row,
+    endpoint_row,
+    fixture,
+    price_only,
+)
 from tests.providers.opencode_db import Session, Step, make_opencode_db
 
 DEEPSEEK = "deepseek/deepseek-v3.2"
@@ -29,7 +36,7 @@ FIXTURES = {
 GMICLOUD_PRICE = (6061 * 0.2088e-6 + 13939 * 0.022e-6 + 202 * 0.2952e-6) / 20202 * 1_000_000
 
 
-def cand(tag, price, *, tps=50.0, lat=1.0, excluded=None) -> Candidate:
+def cand(tag, price, *, tps=50.0, lat=1.0, excluded=None, score=None) -> Candidate:
     return Candidate(
         tag=tag,
         provider_name=None,
@@ -43,6 +50,7 @@ def cand(tag, price, *, tps=50.0, lat=1.0, excluded=None) -> Candidate:
         unknown_override=False,
         measures=Measures(),
         endpoint={},
+        score=score,
     )
 
 
@@ -51,7 +59,7 @@ def ranking_of(*candidates, reason=None) -> Ranking:
 
 
 TARGET = {"top_tag": "a/fp8"}
-CFG = ProvidersSettings(switch_tolerance=0.25)
+CFG = price_only(switch_tolerance=0.25)
 
 
 @pytest.mark.parametrize(
@@ -87,11 +95,35 @@ def test_the_switch_rule(target, ranking, expected):
     assert should_switch(target, ranking, CFG) is expected
 
 
+@pytest.mark.parametrize(
+    ("top", "expected"),
+    [
+        (cand("b/fp8", 0.2, score=0.7), True),
+        (cand("b/fp8", 0.2, score=0.75), True),
+        (cand("b/fp8", 0.2, score=0.9), False),
+        (cand("b/fp8", 0.3, score=0.5, tps=10.0, lat=3.0), True),
+        (cand("b/fp8", 0.2), False),
+    ],
+    ids=[
+        "30-percent-better",
+        "exactly-the-tolerance-better",
+        "10-percent-better",
+        "a-better-score-although-dearer-and-later",
+        "no-score",
+    ],
+)
+def test_above_a_weight_of_zero_the_score_decides_the_switch(top, expected):
+    """`score_new <= (1 - switch_tolerance) * score_current`, latency aside (spec B 4)."""
+    current = cand("a/fp8", 0.2, score=1.0)
+    ranking = Ranking(None, [top, current], {"order": [top.tag, current.tag]}, {}, 1.0)
+    assert should_switch(TARGET, ranking, CFG) is expected
+
+
 def refreshed(consumer, model, *, no_auth, db, cfg=None, env=KEY_ENV, now=1_000.0):
     return rank.refresh(
         consumer,
         model,
-        cfg or ProvidersSettings(),
+        cfg or price_only(),
         request=Endpoints({model: fixture(FIXTURES[model])}),
         env=env,
         auth_path=no_auth,
@@ -158,7 +190,7 @@ def test_a_changed_block_that_keeps_the_top_rewrites_its_provider_object(
 ):
     """Stricter quantizations, same top: the order drops the tag, the file follows (spec 6.4)."""
     refreshed("builder", GEMINI, no_auth=no_auth, db=no_opencode_db)
-    strict = ProvidersSettings(quantizations=("unknown",))
+    strict = price_only(quantizations=("unknown",))
     assert (
         refreshed("builder", GEMINI, no_auth=no_auth, db=no_opencode_db, cfg=strict, now=2_000.0)
         == "written"
@@ -197,7 +229,7 @@ def undercut(cfg: ProvidersSettings, *, no_auth, db) -> str:
 def test_a_cheaper_but_slower_endpoint_keeps_the_top_first(data_dir, no_auth, no_opencode_db):
     """No flapping (spec 6.4): the ranking leads with streamlake, the target keeps gmicloud."""
     refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
-    assert undercut(ProvidersSettings(), no_auth=no_auth, db=no_opencode_db) == "unchanged"
+    assert undercut(price_only(), no_auth=no_auth, db=no_opencode_db) == "unchanged"
     row = target_row("builder", DEEPSEEK)
     assert row["top_tag"] == "gmicloud/fp8"
     assert json.loads(row["provider_json"])["order"][:2] == ["gmicloud/fp8", "streamlake/fp8"]
@@ -208,7 +240,7 @@ def test_a_rewrite_under_another_leader_carries_the_kept_tops_price(
 ):
     """`predicted_price` is the target top's, not the price of whoever leads the ranking."""
     refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
-    capped = ProvidersSettings(max_price_factor=1.5)
+    capped = price_only(max_price_factor=1.5)
     assert undercut(capped, no_auth=no_auth, db=no_opencode_db) == "written"
     row = target_row("builder", DEEPSEEK)
     assert (row["top_tag"], row["written_at"]) == ("gmicloud/fp8", 1_000.0)
@@ -234,7 +266,7 @@ def test_an_llm_consumers_rewrite_without_a_new_top_keeps_its_load_row(
     """`llm.py` reads the row on every call; its load row moves only with the top."""
     consumer = "llm:" + GEMINI
     refreshed(consumer, GEMINI, no_auth=no_auth, db=no_opencode_db)
-    capped = ProvidersSettings(max_price_factor=1.5)
+    capped = price_only(max_price_factor=1.5)
     assert (
         refreshed(consumer, GEMINI, no_auth=no_auth, db=no_opencode_db, cfg=capped, now=2_000.0)
         == "written"
@@ -246,6 +278,41 @@ def test_an_llm_consumers_rewrite_without_a_new_top_keeps_its_load_row(
     assert loaded is not None
     # the cheaper google-vertex/global/flex is degraded (spec B 5)
     assert (loaded["top_tag"], loaded["loaded_at"]) == ("google-ai-studio", 1_000.0)
+
+
+def test_the_orchestrator_leaves_a_slow_top_for_a_fast_one(data_dir, no_auth, no_opencode_db):
+    """The FastAPI run: `orch` sat on 4.8 tok/s beside 47 at 1.11 times the price (spec B 4).
+
+    A weight of 1 is the orchestrator's built-in one; the latency is worse and does not count.
+    """
+    model = "x/model"
+    rows = [
+        endpoint_row("morph/fp8", throughput_p50=4.8, latency_p50_ms=500.0),
+        endpoint_row(
+            "deepinfra/fp8",
+            prompt=1.11e-7,
+            completion=2.22e-7,
+            throughput_p50=47.0,
+            latency_p50_ms=1500.0,
+        ),
+    ]
+    con = store.connect()
+    with store.transaction(con):
+        store.replace_endpoints(con, model, rows, fetched_at=1_000.0)
+        store.upsert_consumer(con, consumer_row("orchestrator", model, "morph/fp8"))
+    con.close()
+    reason = rank.refresh(
+        "orchestrator",
+        model,
+        ProvidersSettings(),
+        request=Endpoints({}),
+        env=KEY_ENV,
+        auth_path=no_auth,
+        now=lambda: 1_000.0,
+        db_path=no_opencode_db,
+    )
+    assert reason == "written"
+    assert target_row("orchestrator", model)["top_tag"] == "deepinfra/fp8"
 
 
 def test_one_role_on_two_models_keeps_two_rows_and_one_file_with_both(
@@ -262,7 +329,7 @@ def test_one_role_on_two_models_keeps_two_rows_and_one_file_with_both(
 def test_a_switch_rewrites_the_file_out_of_every_row_of_the_role(data_dir, no_auth, no_opencode_db):
     refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
     refreshed("builder", GLM, no_auth=no_auth, db=no_opencode_db)
-    strict = ProvidersSettings(min_uptime=99.5)
+    strict = price_only(min_uptime=99.5)
     assert (
         refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db, cfg=strict) == "written"
     )
@@ -293,7 +360,7 @@ def test_without_a_key_nothing_is_written(data_dir, no_auth, no_opencode_db):
 
 def test_no_candidate_keeps_the_target(data_dir, no_auth, no_opencode_db):
     refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
-    impossible = ProvidersSettings(min_throughput_p50=1_000.0)
+    impossible = price_only(min_throughput_p50=1_000.0)
     assert (
         refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db, cfg=impossible)
         == "no_candidate"
@@ -306,7 +373,7 @@ def test_zero_default_prompt_tokens_price_nothing_and_raise_nothing(
     data_dir, no_auth, no_opencode_db, consumer
 ):
     """`default_prompt_tokens = 0` (spec 6.1): an empty default request prices no endpoint."""
-    empty = ProvidersSettings(default_prompt_tokens=0)
+    empty = price_only(default_prompt_tokens=0)
     assert (
         refreshed(consumer, DEEPSEEK, no_auth=no_auth, db=no_opencode_db, cfg=empty)
         == "no_candidate"
