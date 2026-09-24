@@ -248,7 +248,7 @@ def test_a_rewrite_under_another_leader_carries_the_kept_tops_price(
 
 
 def test_a_new_mix_alone_writes_nothing(data_dir, no_auth, no_opencode_db, tmp_path):
-    """The role's own requests move gmicloud's price by 0.75 %, under 1 %: `unchanged`."""
+    """The role's own requests move gmicloud's price by 0.72 %, under 1 %: `unchanged`."""
     refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
     own = Step(at_ms=1, input=6000, cache_read=14000, output=200)
     db = make_opencode_db(
@@ -330,6 +330,39 @@ def test_an_llm_consumers_rewrite_without_a_new_top_keeps_its_load_row(
     assert (loaded["top_tag"], loaded["loaded_at"]) == ("google-ai-studio", 1_000.0)
 
 
+def test_a_repriced_llm_consumer_keeps_its_load_row(data_dir, no_auth, no_opencode_db):
+    """A recorded answer moves the top's price alone: `llm.py`'s load row is not reopened."""
+    consumer = "llm:" + GEMINI
+    refreshed(consumer, GEMINI, no_auth=no_auth, db=no_opencode_db)
+    con = store.connect()
+    before = store.current_load(con, consumer)
+    con.close()
+    assert before is not None
+    # Same prompt/completion rates on google-ai-studio and google-vertex/global (only their
+    # cache-read price differs): an output-heavy mix without cache reads moves both by the
+    # same amount, so the tie -- and with it the top -- stands.
+    answer = json.dumps(
+        {
+            "id": "gen-repriced-test",
+            "provider": "Google AI Studio",
+            "model": GEMINI,
+            "usage": {"prompt_tokens": 20000, "completion_tokens": 1200},
+        }
+    )
+    store.record_llm_request(GEMINI, answer, at=1_000.0)
+    assert (
+        refreshed(consumer, GEMINI, no_auth=no_auth, db=no_opencode_db, now=2_000.0) == "repriced"
+    )
+    row = target_row(consumer, GEMINI)
+    assert row["top_tag"] == before["top_tag"] == "google-ai-studio"
+    assert json.loads(row["mix_json"])["source"] == "llm"
+    con = store.connect()
+    after = store.current_load(con, consumer)
+    con.close()
+    assert after is not None
+    assert (after["top_tag"], after["loaded_at"]) == (before["top_tag"], before["loaded_at"])
+
+
 def test_the_orchestrator_leaves_a_slow_top_for_a_fast_one(data_dir, no_auth, no_opencode_db):
     """The FastAPI run: `orch` sat on 4.8 tok/s beside 47 at 1.11 times the price (spec B 4).
 
@@ -363,6 +396,38 @@ def test_the_orchestrator_leaves_a_slow_top_for_a_fast_one(data_dir, no_auth, no
     )
     assert reason == "switched"
     assert target_row("orchestrator", model)["top_tag"] == "deepinfra/fp8"
+
+
+def test_a_better_but_not_tolerant_score_keeps_the_top(data_dir, no_auth, no_opencode_db):
+    """A faster candidate scores 0.9 of the target's -- inside `switch_tolerance`: no switch (B 4).
+
+    Default weights, not `price_only()`: `orchestrator`'s built-in speed weight is 1.
+    """
+    model = "x/model"
+    rows = [
+        endpoint_row("morph/fp8", throughput_p50=90.0),
+        endpoint_row("deepinfra/fp8", throughput_p50=100.0),
+    ]
+    con = store.connect()
+    with store.transaction(con):
+        store.replace_endpoints(con, model, rows, fetched_at=1_000.0)
+        store.upsert_consumer(
+            con, consumer_row("orchestrator", model, "morph/fp8", written_at=1_000.0)
+        )
+    con.close()
+    reason = rank.refresh(
+        "orchestrator",
+        model,
+        ProvidersSettings(),
+        request=Endpoints({}),
+        env=KEY_ENV,
+        auth_path=no_auth,
+        now=lambda: 2_000.0,
+        db_path=no_opencode_db,
+    )
+    assert reason == "reordered"
+    row = target_row("orchestrator", model)
+    assert (row["top_tag"], row["written_at"]) == ("morph/fp8", 1_000.0)
 
 
 def test_one_role_on_two_models_keeps_two_rows_and_one_file_with_both(
