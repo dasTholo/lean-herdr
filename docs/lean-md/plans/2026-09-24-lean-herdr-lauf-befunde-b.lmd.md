@@ -302,11 +302,24 @@ worktree, Task 9's `git status` included.
 
 ## Measurements (Task 1 fills them in)
 
-- M1 (both mimo slugs have endpoints with `tools` and `reasoning`; `opencode models` lists the pro model): open
-- M2 (`generate` with mimo-flash at the built-in effort `minimal` writes a message): open
-- M3 (the judge with mimo-flash at `low`: no false alarm on the clean diff, 3 runs): open
-- M4 (status, uptime, tps and latency of today's mimo endpoints give a sensible order under B1–B5): open
-- Production LOC before the code: open
+- M1 (both mimo slugs have endpoints with `tools` and `reasoning`; `opencode models` lists the pro model):
+  **yes** (operator's call on the OpenRouter evidence). flash: `xiaomi/fp8` (mix price 0.1442),
+  `deepinfra/fp8`; pro: `xiaomi/fp8` (0.1417), `deepinfra/fp8` — all fp8, `tools=1 reasoning=1`. The
+  `opencode models` check did not run as written: opencode 2.0.14 takes no provider argument,
+  `opencode models --standalone` prints nothing, and its models.dev cache (2026-09-15) knows no v2.6 yet.
+  `rank.write_config` writes `provider.openrouter.models.<slug>` into the role's config itself.
+- M2 (`generate` with mimo-flash at the built-in effort `minimal` writes a message): **yes** — "Add report
+  module for loading sales and computing totals", in 395 / out 18 tokens, $0.00006, effort `minimal`.
+- M3 (the judge with mimo-flash at `low`: no false alarm on the clean diff, 3 runs): **yes** — clean: 0 of 3
+  `reject`; bad: 3 of 3 `reject`, each run named all three faults (path, print, no test); $0.00003–$0.00011
+  per call (in 374–511, out 85–198 tokens).
+- M4 (status, uptime, tps and latency of today's mimo endpoints give a sensible order under B1–B5): **yes** —
+  `deepinfra/fp8` degraded on both slugs (flash: 96.6 % / 87.9 %, 16 tps, 1.98 s; pro: status −2,
+  93.2 % / 90.4 %, 27 tps, 2.39 s) and left out; top everywhere `xiaomi/fp8` (flash: 97.9 % / 99.0 %,
+  39 tps, 3.28 s; pro: 99.9 % / 99.8 %, 37 tps, 3.17 s). orchestrator (w 1.0) score 0.003830, reviewer
+  (w 0.5) 0.023294, llm (w 0) 0.144203.
+- Production LOC before the code: `providers/rank` 411, `settings` 443, `workspace` 300, `llm` 477,
+  `providers/cli` 256 — as measured while planning.
 
 ## Goal
 
