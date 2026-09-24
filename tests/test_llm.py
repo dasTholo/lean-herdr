@@ -11,8 +11,10 @@ seams, two doubles -- that is the shape of the module now.
 """
 
 import json
+import os
 import subprocess
 import sys
+import time
 import urllib.error
 from pathlib import Path
 
@@ -453,6 +455,7 @@ def test_generate_passes_the_measured_effort_by_default(no_store):
 
 
 def test_generate_writes_the_message_and_exits_zero(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(llm, "take_hint", lambda *a, **kw: None)
     store = tmp_path / "auth.json"
     store.write_text(json.dumps({"openrouter": {"key": "k"}}))
     monkeypatch.setattr(openrouter, "AUTH_PATH", store)
@@ -469,6 +472,7 @@ def test_generate_writes_the_message_and_exits_zero(monkeypatch, capsys, tmp_pat
 
 def test_the_flags_reach_generate(monkeypatch, tmp_path):
     """The whole job of this CLI: three flags onto three keyword arguments."""
+    monkeypatch.setattr(llm, "take_hint", lambda *a, **kw: None)
     monkeypatch.setattr(openrouter, "AUTH_PATH", tmp_path / "absent.json")
     monkeypatch.setattr(llm.os, "environ", {openrouter.KEY_ENV: "k"})
     monkeypatch.setattr(llm.sys, "stdin", _Stdin(DIFFSTAT_PROMPT))
@@ -487,11 +491,13 @@ def test_the_flags_reach_generate(monkeypatch, tmp_path):
         "model": "vendor/m",
         "effort": "high",
         "timeout_s": 5.0,
+        "hint": None,
     }
 
 
 def test_the_absent_flags_stay_none_so_generate_owns_the_precedence(monkeypatch, tmp_path):
     """A constant passed from here would put the CLI's silence above the file."""
+    monkeypatch.setattr(llm, "take_hint", lambda *a, **kw: None)
     monkeypatch.setattr(openrouter, "AUTH_PATH", tmp_path / "absent.json")
     monkeypatch.setattr(llm.os, "environ", {openrouter.KEY_ENV: "k"})
     monkeypatch.setattr(llm.sys, "stdin", _Stdin(DIFFSTAT_PROMPT))
@@ -533,6 +539,7 @@ def test_a_timeout_that_is_not_positive_is_a_usage_error(capsys):
 
 def test_generate_exits_zero_even_when_everything_breaks(monkeypatch, capsys, tmp_path):
     """The contract worktrunk forces on us: text out, exit 0, always."""
+    monkeypatch.setattr(llm, "take_hint", lambda *a, **kw: None)
     monkeypatch.setattr(openrouter, "AUTH_PATH", tmp_path / "absent.json")
     monkeypatch.setattr(llm.sys, "stdin", _Stdin(DIFFSTAT_PROMPT))
 
@@ -547,6 +554,7 @@ def test_generate_exits_zero_even_when_everything_breaks(monkeypatch, capsys, tm
 
 
 def test_a_missing_key_says_so_on_stderr(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(llm, "take_hint", lambda *a, **kw: None)
     monkeypatch.setattr(openrouter, "AUTH_PATH", tmp_path / "absent.json")
     monkeypatch.setattr(llm.os, "environ", {})
     monkeypatch.setattr(llm.sys, "stdin", _Stdin(DIFFSTAT_PROMPT))
@@ -1364,3 +1372,161 @@ def test_without_a_store_the_record_creates_nothing(no_store):
 
     assert served(no_store, SpyRequest(SERVED_2026_09_18)) == "feat(x): y"
     assert not store.path().exists(), "the commit path never creates the store"
+
+
+# -- the plan's commit message as a hint (spec C 6) ------------------------------------
+
+SUBJECT = "feat(shop): add the cart model"
+
+
+def git(cwd: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+
+
+def hint_file(top: Path, text: str, *, age_s: float = 0.0) -> Path:
+    """The hint as a builder leaves it -- `age_s` seconds old."""
+    path = top / llm.HINT_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    if age_s:
+        stamp = time.time() - age_s
+        os.utime(path, (stamp, stamp))
+    return path
+
+
+def hinted(no_store, reply=None, raises=None) -> tuple[str, SpyRequest]:
+    spy = SpyRequest(reply, raises=raises)
+    message = llm.generate(
+        DIFFSTAT_PROMPT,
+        request=spy,
+        env={openrouter.KEY_ENV: "k"},
+        auth_path=no_store,
+        settings=NO_FILE,
+        hint=SUBJECT,
+    )
+    return message, spy
+
+
+def test_a_hint_is_the_subject_and_the_model_writes_the_body(no_store):
+    message, spy = hinted(no_store, answer("Adds Cart with its tests."))
+    assert message == f"{SUBJECT}\n\nAdds Cart with its tests."
+    system = spy.json_body()["messages"][0]["content"]
+    assert system == f"{llm.GENERATE_SYSTEM} {llm.HINT_SYSTEM.replace('{hint}', SUBJECT)}"
+
+
+def test_a_hint_with_an_empty_answer_is_the_whole_message(no_store):
+    message, _spy = hinted(no_store, answer(""))
+    assert message == SUBJECT
+
+
+def test_a_hint_survives_a_model_that_fails(no_store):
+    message, _spy = hinted(no_store, raises=OSError("down"))
+    assert message == SUBJECT
+
+
+def test_a_subject_the_model_repeats_is_dropped_from_the_body(no_store):
+    message, _spy = hinted(no_store, answer(f"{SUBJECT}\n\nAdds Cart with its tests."))
+    assert message == f"{SUBJECT}\n\nAdds Cart with its tests."
+
+
+def test_a_hint_with_braces_goes_into_the_system_message_as_it_stands(no_store):
+    spy = SpyRequest(answer(""))
+    llm.generate(
+        DIFFSTAT_PROMPT,
+        request=spy,
+        env={openrouter.KEY_ENV: "k"},
+        auth_path=no_store,
+        settings=NO_FILE,
+        hint="fix: keep {x} literal",
+    )
+    assert "`fix: keep {x} literal`" in spy.json_body()["messages"][0]["content"]
+
+
+def test_without_a_hint_the_system_message_is_unchanged(no_store):
+    spy = SpyRequest(answer("feat(x): y"))
+    llm.generate(
+        DIFFSTAT_PROMPT,
+        request=spy,
+        env={openrouter.KEY_ENV: "k"},
+        auth_path=no_store,
+        settings=NO_FILE,
+    )
+    assert spy.json_body()["messages"][0]["content"] == llm.GENERATE_SYSTEM
+
+
+def test_take_hint_returns_the_first_line_and_deletes_the_file(tmp_path, capsys):
+    git(tmp_path, "init", "-q")
+    path = hint_file(tmp_path, f"\n  {SUBJECT}  \nsecond line\n")
+    assert llm.take_hint(tmp_path) == SUBJECT
+    assert not path.exists()
+    assert capsys.readouterr().err == ""
+
+
+def test_without_a_hint_file_take_hint_is_none_and_silent(tmp_path, capsys):
+    git(tmp_path, "init", "-q")
+    assert llm.take_hint(tmp_path) is None
+    assert capsys.readouterr().err == ""
+
+
+def test_each_worktree_reads_its_own_hint(tmp_path):
+    """The worktree's own top, never the main checkout: parallel builders keep one file each."""
+    main = tmp_path / "main"
+    main.mkdir()
+    git(main, "init", "-q")
+    git(main, "commit", "-q", "--allow-empty", "-m", "init")
+    git(main, "worktree", "add", "-q", "-b", "feat-a", str(tmp_path / "a"))
+    hint_file(main, "feat: the main checkout's")
+    hint_file(tmp_path / "a", "feat: worktree a's")
+    assert llm.take_hint(tmp_path / "a") == "feat: worktree a's"
+    assert llm.take_hint(main) == "feat: the main checkout's"
+
+
+def test_a_stale_hint_is_deleted_and_not_used(tmp_path, capsys):
+    git(tmp_path, "init", "-q")
+    path = hint_file(tmp_path, SUBJECT, age_s=llm.HINT_MAX_AGE_S + 60)
+    assert llm.take_hint(tmp_path) is None
+    assert not path.exists()
+    assert "commit hint" in capsys.readouterr().err
+
+
+def test_take_hint_outside_a_repository_is_none_and_says_why(tmp_path, capsys):
+    assert llm.take_hint(tmp_path) is None
+    assert "commit hint" in capsys.readouterr().err
+
+
+def test_take_hint_without_git_is_none_and_says_why(tmp_path, capsys):
+    def no_git(*_a, **_kw):
+        raise FileNotFoundError("git")
+
+    assert llm.take_hint(tmp_path, runner=no_git) is None
+    assert "commit hint" in capsys.readouterr().err
+
+
+def test_main_hands_the_hint_to_generate(monkeypatch, tmp_path):
+    monkeypatch.setattr(openrouter, "AUTH_PATH", tmp_path / "absent.json")
+    monkeypatch.setattr(llm.os, "environ", {openrouter.KEY_ENV: "k"})
+    monkeypatch.setattr(llm.sys, "stdin", _Stdin(DIFFSTAT_PROMPT))
+    monkeypatch.setattr(llm, "take_hint", lambda *a, **kw: SUBJECT)
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(llm, "generate", lambda prompt, **kw: (seen.update(kw), "x")[1])
+    assert llm.main(["generate"]) == 0
+    assert seen["hint"] == SUBJECT
+
+
+def test_a_breaking_generator_leaves_the_hint_as_the_message(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(openrouter, "AUTH_PATH", tmp_path / "absent.json")
+    monkeypatch.setattr(llm.sys, "stdin", _Stdin(DIFFSTAT_PROMPT))
+    monkeypatch.setattr(llm, "take_hint", lambda *a, **kw: SUBJECT)
+
+    def boom(*_a, **_kw):
+        raise RuntimeError("the network is on fire")
+
+    monkeypatch.setattr(llm, "generate", boom)
+    assert llm.main(["generate"]) == 0
+    assert capsys.readouterr().out == f"{SUBJECT}\n"

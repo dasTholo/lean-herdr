@@ -26,11 +26,12 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
 from lean_herdr import openrouter
-from lean_herdr.bus import BusError, canonical_root
+from lean_herdr.bus import GIT_TIMEOUT_S, BusError, canonical_root
 from lean_herdr.openrouter import ENDPOINT, api_key
 from lean_herdr.orders import COMMIT_RE
 from lean_herdr.settings import (
@@ -108,6 +109,22 @@ GENERATE_SYSTEM = (
     "You write git commit messages. Reply with the commit message only: a subject line, "
     "then optionally a blank line and a body. No preface, no questions, no quotes, "
     "no code fences."
+)
+
+#: Where a builder leaves the plan's commit message for the generator (spec C 6), under the
+#: top of its own worktree -- parallel builders keep one file each. `.tmp-*` is the ignore rule
+#: every lean-herdr project carries already, so `git add` never takes the file along.
+HINT_PATH = Path(".lean-ctx") / "lean-herdr" / ".tmp-commit-hint"
+
+#: A hint older than this belongs to a commit that never reached the generator -- nothing was
+#: staged, say -- and would become the subject of the next message, a squash's included.
+HINT_MAX_AGE_S = 600
+
+#: The generator's second order when a hint fixes the subject. `{hint}` is set with
+#: `str.replace`, never `format`: a subject line may carry braces.
+HINT_SYSTEM = (
+    "The subject line is fixed: `{hint}`. Write only the body, from the diff. Answer with "
+    "the body alone, or with nothing when the subject says it all."
 )
 
 #: worktrunk's prompt carries the diffstat in this block. The fallback
@@ -398,6 +415,50 @@ def fallback_message(prompt: str) -> str:
     return f"Changes to {shown}" + (f" and {rest} more" if rest > 0 else "")
 
 
+def take_hint(cwd: Any = None, *, runner: Any = subprocess.run, now: Any = time.time) -> str | None:
+    """The plan's subject line out of the worktree's hint file, or None. Never raises.
+
+    The file is HINT_PATH under the top of the worktree `cwd` lies in -- `git rev-parse
+    --show-toplevel`, never `canonical_root()`: that is the main checkout, and parallel
+    builders each write their own. Read once and deleted, whatever it held; one older than
+    HINT_MAX_AGE_S is deleted unread. No file is the normal case and says nothing, as a
+    missing settings file does; every other failure costs the hint, never the commit, and
+    says why on stderr (spec C 6).
+    """
+    try:
+        done = runner(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=GIT_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        # A missing `git` raises FileNotFoundError HERE -- a failure, not the normal case.
+        print(f"lean-herdr llm: ignoring the commit hint: {exc}", file=sys.stderr)
+        return None
+    top = done.stdout.strip()
+    if done.returncode != 0 or not top:
+        print("lean-herdr llm: no commit hint outside a git worktree", file=sys.stderr)
+        return None
+    path = Path(top) / HINT_PATH
+    try:
+        age = now() - path.stat().st_mtime
+        text = path.read_text(encoding="utf-8")
+        path.unlink()
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        print(f"lean-herdr llm: ignoring the commit hint: {exc}", file=sys.stderr)
+        return None
+    if age > HINT_MAX_AGE_S:
+        print(f"lean-herdr llm: dropped a commit hint {age:.0f} s old", file=sys.stderr)
+        return None
+    return next((line.strip() for line in text.splitlines() if line.strip()), None)
+
+
 def _first(*candidates: str | None, fallback: str) -> str:
     """The first non-empty candidate -- the ONE precedence rule.
 
@@ -466,6 +527,7 @@ def generate(
     env: Any = None,
     auth_path: Any = None,
     settings: LlmSettings | None = None,
+    hint: str | None = None,
 ) -> str:
     """A commit message, always. Never empty, never an exception.
 
@@ -479,9 +541,15 @@ def generate(
     top of this module -- the authority, and the only description of the
     order in here. A copy in this docstring had already lost the overlay
     level once (M3).
+
+    With a `hint` the subject line is fixed: the model writes the body alone, a subject it
+    repeats anyway is dropped, and without an answer the hint is the whole message (spec C 6).
     """
     environ = os.environ if env is None else env
     cfg = file_settings() if settings is None else settings
+    system = GENERATE_SYSTEM
+    if hint is not None:
+        system = f"{GENERATE_SYSTEM} {HINT_SYSTEM.replace('{hint}', hint)}"
     answer = complete(
         prompt,
         effort=_first(effort, cfg.effort, fallback=GENERATE_EFFORT),
@@ -490,9 +558,15 @@ def generate(
         request=request,
         env=env,
         auth_path=auth_path,
-        system=GENERATE_SYSTEM,
+        system=system,
     )
-    return answer or fallback_message(prompt)
+    if hint is None:
+        return answer or fallback_message(prompt)
+    lines = (answer or "").strip().splitlines()
+    if lines and lines[0].strip() == hint:
+        lines = lines[1:]
+    body = "\n".join(lines).strip()
+    return f"{hint}\n\n{body}" if body else hint
 
 
 def _skip(reason: str) -> dict[str, str]:
@@ -767,11 +841,15 @@ def main(argv: list[str] | None = None) -> int:
     `prereview` is the manual entry point and MAY end with 1: there the
     exit code carries the ruling -- 1 on `reject`, 0 on `pass` and on
     `skipped` -- so the mode is usable in a shell chain.
+
+    A plan's hint (take_hint) is read before the prompt and outlives every failure after it.
     """
     args = build_parser().parse_args(argv)
     if args.mode == "generate":
         prompt = ""
+        hint: str | None = None
         try:
+            hint = take_hint()
             if not api_key():
                 print(
                     f"lean-herdr llm: no ${openrouter.KEY_ENV} and no opencode key "
@@ -788,10 +866,11 @@ def main(argv: list[str] | None = None) -> int:
                 model=args.model,
                 effort=args.effort,
                 timeout_s=args.timeout or GENERATE_TIMEOUT_S,  # 0 is refused
+                hint=hint,
             )
         except Exception as exc:  # noqa: BLE001 -- a failure would abort the commit
             print(f"lean-herdr llm: {exc}", file=sys.stderr)
-            message = fallback_message(prompt)
+            message = hint or fallback_message(prompt)
         sys.stdout.write(message.rstrip("\n") + "\n")
         return 0
     if args.base is not None and not COMMIT_RE.fullmatch(args.base):
