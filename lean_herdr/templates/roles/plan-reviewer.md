@@ -49,6 +49,8 @@ carry someone else's name, and nothing stops you.
 
        lean-herdr plan check <slug>
 
+   The shell has no `ls`, `cat` or `grep`: use `ctx_tree`, `ctx_read` and `ctx_search`.
+
 5. Finish — **the verdict is on the FIRST line, not in your prose**:
 
        lean-herdr report done --task o-… \

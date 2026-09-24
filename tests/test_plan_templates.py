@@ -46,6 +46,22 @@ def test_every_brief_is_a_lean_md_document_with_the_hard_rules(step):
         ("review", "Produce TWO verdicts from this one diff read."),
         ("review", "Any Critical or Important finding: `VERDIKT: reject`."),
         ("review", "You write nothing: no file, no commit, not through `ctx_shell` either."),
+        (
+            "review",
+            (
+                "Run the done-bar yourself: `uv run pytest`, `uv run ruff check`, "
+                "`uv run ruff format --check`, `uv run ty check`."
+            ),
+        ),
+        ("review", "Never `--fix`, never `ruff format` without `--check`."),
+        (
+            "review",
+            "The shell has no `ls`, `cat` or `grep`: use `ctx_tree`, `ctx_read` and `ctx_search`.",
+        ),
+        (
+            "plan-review",
+            "The shell has no `ls`, `cat` or `grep`: use `ctx_tree`, `ctx_read` and `ctx_search`.",
+        ),
         ("plan", ".lean-ctx/lean-md/herdr-plan-template.lmd.md"),
         ("plan", "lean-herdr plan check <slug>"),
         ("plan", "Only once `ok` is true:"),

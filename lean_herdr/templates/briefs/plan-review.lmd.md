@@ -9,6 +9,8 @@ You review ONE plan before any task of it runs. Below this brief: the plan's pat
 findings of `lean-herdr plan check` on its committed state. Read the plan and the spec it names.
 You write nothing: no file, no commit, not through `ctx_shell` either.
 
+The shell has no `ls`, `cat` or `grep`: use `ctx_tree`, `ctx_read` and `ctx_search`.
+
 Every report message, question, verdict and commit is written in English, whatever language
 the operator's own settings use.
 

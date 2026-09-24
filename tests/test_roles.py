@@ -112,3 +112,41 @@ def test_orchestrator_knows_plan_mode():
     assert "## Plan mode" in text
     for part in ("lean-herdr plan next", "lean-herdr plan show", "--plan <slug> --step <step>"):
         assert part in text, part
+
+
+#: The reviewers' shell refuses these, and the lean-ctx policy with it (spec C, L2).
+CTX_TOOLS = "The shell has no `ls`, `cat` or `grep`: use `ctx_tree`, `ctx_read` and `ctx_search`."
+
+
+def _text(name: str) -> str:
+    return " ".join((ROLES / f"{name}.md").read_text(encoding="utf-8").split())
+
+
+def test_the_reviewer_runs_the_done_bar_in_its_reading_forms():
+    text = _text("reviewer")
+    for part in (
+        (
+            "Run the done-bar yourself: `{{lean-herdr:test}}`, `{{lean-herdr:lint}}`, "
+            "`uv run ruff format --check`, `uv run ty check`."
+        ),
+        "Never `--fix`, never `ruff format` without `--check`.",
+        CTX_TOOLS,
+    ):
+        assert part in text, part
+
+
+def test_the_plan_reviewer_knows_the_ctx_tools_and_runs_no_gate():
+    text = _text("plan-reviewer")
+    assert CTX_TOOLS in text
+    assert "Run the done-bar yourself" not in text
+
+
+def test_orchestrator_gives_every_wait_a_shell_timeout():
+    """opencode's bash tool stops at 120 s whatever `--timeout-ms` says (spec C 4)."""
+    text = _text("orchestrator")
+    for part in (
+        "passes the shell tool a `timeout` of N + 60000 milliseconds",
+        "Without it the shell tool stops the wait after 120 s.",
+        "keep N at most the cap minus 60000 and repeat the wait with the same task id until it ends.",
+    ):
+        assert part in text, part

@@ -44,6 +44,12 @@ The same `--work` as in step 1: that is how this call finds the worker it
 rings. It rings the worker and then waits inside the script, not inside you.
 It costs you one model step, however long the work takes.
 
+Every `lean-herdr dispatch --await … --timeout-ms N` call passes the shell
+tool a `timeout` of N + 60000 milliseconds (the default N is 300000, so
+360000). Without it the shell tool stops the wait after 120 s. If your shell
+tool caps its timeout (Claude Code's Bash tool: 600000), keep N at most the
+cap minus 60000 and repeat the wait with the same task id until it ends.
+
 ## Model and runtime — not your choice
 
 `.lean-ctx/lean-herdr/config.toml` decides who does a work: `[routing]`
