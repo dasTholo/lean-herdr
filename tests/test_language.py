@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from lean_herdr.templating import LAYOUT, TEMPLATES
+
 ROOT = Path(__file__).resolve().parents[1]
 
 #: A CURATED list of unambiguous German words -- function words plus the stems
@@ -178,3 +180,17 @@ def test_a_protocol_token_is_not_prose():
 def test_the_scan_still_catches_german_on_the_same_line():
     """Removing the token must not blank out the rest of the line."""
     assert german_hits("# VERDIKT ist der Schluessel") >= {"ist", "der", "schluessel"}
+
+
+#: What every shipped role and brief says about its own output language (spec C 3): the
+#: operator's `language` setting reaches a claude worker, and a prompt is opencode's only lever.
+ENGLISH_ONLY = (
+    "Every report message, question, verdict and commit is written in English, whatever "
+    "language the operator's own settings use."
+)
+
+
+@pytest.mark.parametrize("name", sorted(n for n in LAYOUT if n.startswith(("roles/", "briefs/"))))
+def test_every_role_and_brief_answers_in_english(name):
+    text = " ".join((TEMPLATES / name).read_text(encoding="utf-8").split())
+    assert ENGLISH_ONLY in text, f"{name} does not ask for English"

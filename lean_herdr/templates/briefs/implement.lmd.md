@@ -9,6 +9,9 @@ You implement exactly ONE task. The task below this brief is the authoritative s
 precisely what it specifies, nothing more (YAGNI). `## Order` at the end says which round this
 is, and carries the findings a later round answers.
 
+Every report message, question, verdict and commit is written in English, whatever language
+the operator's own settings use.
+
 ## Before you start
 
 - Something is ambiguous, or the task leaves an interface undefined: do not guess. Ask with

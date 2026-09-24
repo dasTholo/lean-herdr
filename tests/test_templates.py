@@ -15,11 +15,13 @@ lock -- and a stale entry turns a later hand edit into `diverged` instead of
 `uv run lean-herdr workspace init`.
 """
 
+import json
 from pathlib import Path
 
 import pytest
 
 from lean_herdr.templating import (
+    DEFAULT_VALUES,
     LAYOUT,
     LOCK_PATH,
     TEMPLATES,
@@ -58,3 +60,9 @@ def test_no_template_without_a_pair_and_no_pair_without_a_template():
     """Both directions: a stray file ships to strangers unannounced."""
     on_disk = {p.relative_to(TEMPLATES).as_posix() for p in TEMPLATES.rglob("*") if p.is_file()}
     assert on_disk == set(LAYOUT), f"unpaired: {sorted(on_disk ^ set(LAYOUT))}"
+
+
+@pytest.mark.parametrize("name", sorted(n for n in LAYOUT if n.startswith("claude/")))
+def test_every_claude_role_file_asks_for_english(name):
+    """`--settings` beats the operator's own `language` (spec C 3, measurement M2)."""
+    assert json.loads(render(name, DEFAULT_VALUES))["language"] == "English"

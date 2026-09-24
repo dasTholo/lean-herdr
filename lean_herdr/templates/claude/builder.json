@@ -1,4 +1,5 @@
 {
+  "language": "English",
   "permissions": {
     "allow": [
       "Bash({{lean-herdr:lint}}:*)",

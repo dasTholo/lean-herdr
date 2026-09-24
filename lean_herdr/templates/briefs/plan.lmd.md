@@ -9,6 +9,9 @@ You write ONE implementation plan for the spec named below, on the branch this w
 Below this brief: the plan's path and branch, the spec, the works a task may route to, and
 `## Order` — after a round before, it carries that round's findings; work through every one.
 
+Every report message, question, verdict and commit is written in English, whatever language
+the operator's own settings use.
+
 ## How you write it
 
 - Use the skill `lmd-writing-plans`, with `.lean-ctx/lean-md/herdr-plan-template.lmd.md` as the

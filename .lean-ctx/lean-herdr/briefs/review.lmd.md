@@ -11,6 +11,9 @@ commits it holds and the untracked files. Run that command yourself and do not t
 — verify every claim against the diff. You write nothing: no file, no commit, not through
 `ctx_shell` either.
 
+Every report message, question, verdict and commit is written in English, whatever language
+the operator's own settings use.
+
 Produce TWO verdicts from this one diff read.
 
 ## Part 1 — Spec compliance
