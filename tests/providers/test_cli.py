@@ -324,6 +324,29 @@ def test_a_second_apply_is_unchanged_and_still_ok(data_dir, tmp_path, no_auth, n
     assert all("from" not in c and c["predicted_price"] for c in answer["consumers"])
 
 
+def test_apply_keeps_each_reason_when_the_stored_read_fails(
+    data_dir, tmp_path, no_auth, no_opencode_db, monkeypatch
+):
+    """`_stored`'s own read failing loses `from`/`to`/`predicted_price`, not the whole apply (finding 8)."""
+    run("apply", tmp_path, no_auth, no_opencode_db)
+    real_connect = store.connect
+    calls = {"n": 0}
+
+    def flaky(*args, **kwargs):
+        if not kwargs:
+            calls["n"] += 1
+            if calls["n"] > 1:
+                raise store.StoreError("stored read failed")
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(providers_cli.store, "connect", flaky)
+    answer = run("apply", tmp_path, no_auth, no_opencode_db, cfg=ProvidersSettings(min_uptime=99.5))
+    assert answer["ok"] is True
+    builder = answer["consumers"][0]
+    assert (builder["reason"], builder["from"], builder["to"]) == ("switched", None, None)
+    assert all(c["predicted_price"] is None for c in answer["consumers"])
+
+
 def test_check_prices_the_target_top_as_it_ranks_now(
     data_dir, tmp_path, no_auth, no_opencode_db, herdr_down
 ):

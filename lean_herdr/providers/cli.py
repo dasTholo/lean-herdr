@@ -209,10 +209,20 @@ def _check_view(
 
 
 def _stored(consumer: Consumer) -> dict[str, Any] | None:
-    """The consumer's target order as stored now -- on a connection of its own."""
-    con = store.connect()
+    """The consumer's target order as stored now -- on a connection of its own.
+
+    None both when there is no row yet and when the read itself fails: a busy or otherwise
+    unusable store must not abort the whole `apply` over a read that only feeds `from`, `to`
+    and `predicted_price` -- `refresh` already has its own reason for this consumer.
+    """
+    try:
+        con = store.connect()
+    except store.StoreError:
+        return None
     try:
         return store.consumer_row(con, consumer.consumer, consumer.model)
+    except store.StoreError:
+        return None
     finally:
         con.close()
 
@@ -221,7 +231,9 @@ def _applied(consumer: Consumer, cfg: ProvidersSettings, **seams: Any) -> dict[s
     """One consumer refreshed with a forced fetch, and what that did (spec B 7).
 
     Both reads sit outside `refresh`'s transaction: enough for the operator's view, and a
-    refresh that runs at the same time may show through.
+    refresh that runs at the same time may show through. Either can fail on its own (a busy
+    or unusable store) without losing `refresh`'s own reason: `from`, `to` and
+    `predicted_price` just go null.
     """
     before = _stored(consumer)
     reason = rank.refresh(consumer.consumer, consumer.model, cfg, force_fetch=True, **seams)
