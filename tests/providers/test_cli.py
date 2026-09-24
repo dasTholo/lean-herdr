@@ -72,6 +72,7 @@ def test_list_ranks_every_consumer_of_this_project_and_writes_no_target(
         None,
         0,
     )
+    # venice/fp8: 92.0 % over 30 minutes, under HEALTHY_UPTIME (spec B 5)
     assert [(e["tag"], e["excluded"]) for e in builder["endpoints"] if e["excluded"]] == [
         ("deepinfra/fp4", "quantization"),
         ("venice/fp8", "degraded"),

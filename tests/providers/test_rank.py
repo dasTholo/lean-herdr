@@ -411,6 +411,7 @@ def test_the_provider_object_carries_order_fallbacks_and_the_set_thresholds(
         db=no_opencode_db,
         cfg=cfg,
     )
+    # venice/fp8: 92.0 % over 30 minutes, under HEALTHY_UPTIME (spec B 5)
     assert ranking.provider == {
         "order": ["gmicloud/fp8", "novita/fp8", "atlas-cloud/fp8"],
         "allow_fallbacks": True,
