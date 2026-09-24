@@ -193,12 +193,27 @@ Worktree, auch Task 12 mit seinem `git status`.
 
 ## Messergebnisse (Task 1 trägt sie ein)
 
-- M1 (opencode, exaktes Muster ohne `*`): offen
-- M2 (`"language"` per `--settings`): offen
-- M3 (claude führt `allow`-Listen zusammen, exakte Regel): offen
-- M4 (Hinweisdatei anlegen, claude und opencode): offen
-- M5 (opencode-Bash nimmt `timeout` > 600000): offen
-- Produktions-LOC vor dem Code: offen
+Gemessen 2026-09-24 gegen opencode 2.0.14 und Claude Code 2.1.281. Abweichungen vom Probenaufbau: opencode
+2.0 fand `--agent probe` nur über `OPENCODE_CONFIG` (so startet auch lean-herdr), die Projektdatei im cwd
+allein lud es nicht; und `opencode run --standalone` nimmt sein Projekt aus `$PWD`, nicht aus dem cwd des
+Prozesses, darum lief M4 mit `cd` in der Probe. Den Ordner-Trust für M3/M4 gab `dialogs.trust_root`.
+
+- M1 (opencode, exaktes Muster ohne `*`): **ja** — `uv run ruff check` lief („All checks passed!“), `… --fix`
+  abgelehnt („Permission denied: shell“). Das Modell wich danach über `lean-ctx.ctx_shell` aus (bekannte Lücke:
+  `ctx_shell` bleibt offen).
+- M2 (`"language"` per `--settings`): **ja** — ohne Datei deutsch und `LH_PROBE` ungesetzt, mit Datei englisch
+  und `loaded` (zweimal).
+- M3 (claude führt `allow`-Listen zusammen, exakte Regel): **ja** — 1. lief (uv: „Failed to spawn“), 2.
+  abgelehnt („Permission required“), 3. lief. Nur in einem vertrauten Ordner: ohne Trust verwirft claude die
+  `allow`-Liste aus `.claude/settings.json`.
+- M4 (Hinweisdatei anlegen, claude und opencode): **ja** — claude: `ctx_patch op=create` (das Write-Tool lehnte
+  die Richtlinie ab); opencode: natives `write`, mit den Rechten des Builders ohne Rollenprompt (der Builder
+  mit `builder.md` verweigerte, weil der Auftrag nicht von `orch` kam). Beide schrieben die Zeile ohne
+  Zeilenende.
+- M5 (opencode-Bash nimmt `timeout` > 600000): **ja** — `sleep 5` mit `timeout: 1860000` lief, kein
+  Validierungsfehler.
+- Produktions-LOC vor dem Code: `checkcmd` 545, `dispatch` 693, `llm` 421, `ordercmd` 138,
+  `providers/hooks` 263 (wie beim Planen).
 
 ## Goal
 
