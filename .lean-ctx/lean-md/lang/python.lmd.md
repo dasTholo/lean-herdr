@@ -2,7 +2,7 @@
 
 - Tests: `uv run pytest -q <test files> -k <name>` — always name the files; a bare name is
   read as a path.
-- Lint `uv run ruff check .`, format `uv run ruff format <paths>`, types `uv run ty check`.
+- Lint `uv run ruff check`, format `uv run ruff format <paths>`, types `uv run ty check`.
 
 ## Plan-content rule: how a task edits code
 

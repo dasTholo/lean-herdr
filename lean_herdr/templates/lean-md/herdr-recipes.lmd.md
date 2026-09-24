@@ -28,7 +28,9 @@ Write exactly this one line to `.lean-ctx/lean-herdr/.tmp-commit-hint` in your w
     {{ msg }}
 Run:
     wt step commit --stage none --yes
-If the commit fails, write the hint again before you retry.
+If the commit fails, write the hint again before you retry. If no retry follows (`✗ Nothing to
+commit`), delete the hint file, or overwrite it empty: a stale hint would become the subject of
+a later commit or squash.
 @define-end
 
 @define gate(paths)

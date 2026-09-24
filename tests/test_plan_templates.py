@@ -15,6 +15,12 @@ from lean_herdr.templating import DEFAULT_VALUES, EXECUTABLE, render
 ROOT = Path(__file__).resolve().parents[1]
 BRIEFS = ("implement", "review", "plan", "plan-review")
 
+#: A commit that fails for good leaves no hint behind for the next commit or squash.
+STALE_HINT = (
+    "If no retry follows (`✗ Nothing to commit`), delete the hint file, or overwrite it empty: "
+    "a stale hint would become the subject of a later commit or squash."
+)
+
 #: An `@define` line and the first line of its body.
 DEFINE_RE = re.compile(r"^@define (\w+)\((.*)\)$\n(.*)$", re.MULTILINE)
 
@@ -67,6 +73,14 @@ def test_every_brief_is_a_lean_md_document_with_the_hard_rules(step):
         ("plan", ".lean-ctx/lean-md/herdr-plan-template.lmd.md"),
         ("plan", "lean-herdr plan check <slug>"),
         ("plan", "Only once `ok` is true:"),
+        (
+            "plan",
+            (
+                "The `msg` of `@call commit(paths, msg)` becomes the commit's subject line "
+                "verbatim: Conventional Commits form, under 72 characters."
+            ),
+        ),
+        ("implement", STALE_HINT),
         ("plan-review", "Every `errors` entry of `plan check` is a reason to reject."),
         ("plan-review", "You write nothing: no file, no commit, not through `ctx_shell` either."),
     ],
@@ -119,6 +133,8 @@ def test_the_python_pack_names_the_test_files_and_no_rename_refactor():
     text = " ".join(rendered("lean-md/lang/python.lmd.md").split())
     assert "always name the files" in text
     assert "No `@refactor` for rename or move" in text
+    # The reviewer's permission is the bare lint command: a dotted `ruff check .` would stop at it.
+    assert f"Lint `{DEFAULT_VALUES['lint']}`," in text
 
 
 def test_pylsp_hands_the_language_server_to_ty():
@@ -140,6 +156,15 @@ def test_the_commit_recipe_hands_the_plans_message_over_as_the_hint():
         "Write exactly this one line to `.lean-ctx/lean-herdr/.tmp-commit-hint` in your worktree",
         "wt step commit --stage none --yes",
         "If the commit fails, write the hint again before you retry.",
+        STALE_HINT,
     ):
         assert part in text, part
     assert "The commit is about:" not in text
+
+
+def test_the_commit_recipe_writes_the_hint_after_staging_and_before_the_commit():
+    body = rendered("lean-md/herdr-recipes.lmd.md").split("@define commit(", 1)[1]
+    body = body.split("@define-end", 1)[0]
+    staged = body.index("git add {{ paths }}")
+    hinted = body.index("`.lean-ctx/lean-herdr/.tmp-commit-hint`")
+    assert staged < hinted < body.index("wt step commit --stage none --yes")

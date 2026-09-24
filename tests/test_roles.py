@@ -147,7 +147,12 @@ def test_orchestrator_gives_every_wait_a_shell_timeout():
     for part in (
         "passes the shell tool a `timeout` of N + 60000 milliseconds",
         "Without it the shell tool stops the wait after 120 s.",
+        "If your shell tool caps its timeout (Claude Code's Bash tool: 600000),",
         "keep N at most the cap minus 60000 and repeat the wait with the same task id until it ends.",
+        (
+            "A repeated wait rings nobody once the worker has started the order, "
+            "unless the newest event is your answer to its question,"
+        ),
         "only a `no_reply` after the whole time you meant to wait counts for the escalation below.",
     ):
         assert part in text, part
@@ -162,4 +167,8 @@ def test_the_builder_hands_the_orders_commit_message_over_as_a_hint():
     text = " ".join((ROLES / "builder.md").read_text(encoding="utf-8").split())
     assert "`.lean-ctx/lean-herdr/.tmp-commit-hint`" in text
     assert "After a failed commit, write the hint again before you retry." in text
+    assert (
+        "If no retry follows (`✗ Nothing to commit`), delete the hint file, or overwrite it "
+        "empty: a stale hint would become the subject of a later commit or squash."
+    ) in text
     assert "You do not pass `-m`" in text

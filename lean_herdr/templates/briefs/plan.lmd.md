@@ -21,6 +21,8 @@ the operator's own settings use.
 - The FIRST line of every task phase is `@call route(work, lane, "files")`: a work from the list
   below — never a stage (plan, plan-review, review, integrate) —, a declared lane, and every
   file the task touches.
+- The `msg` of `@call commit(paths, msg)` becomes the commit's subject line verbatim:
+  Conventional Commits form, under 72 characters.
 - Python: read `.lean-ctx/lean-md/lang/python.lmd.md` first and follow it.
 
 ## Check, commit, finish

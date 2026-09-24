@@ -150,8 +150,9 @@ the worker does, and no plan counts it. `--plan-task` and `--spec` need `--plan`
 Every answer of a wait call carries `bound`: `true` when the opencode worker's session was bound
 to its agent for the provider choice, `false` when that was tried and failed, `null` when there
 was nothing to bind -- a claude worker, or no session file. A second wait on an order its worker
-already started rings nobody: the bell would queue a second turn behind the running one. Split a
-long wait into pieces this way when the shell tool caps its timeout.
+already started rings nobody, unless the newest event is the orchestrator's `dispatch answer`: the
+bell would queue a second turn behind the running one. Split a long wait into pieces this way when
+the shell tool caps its timeout.
 
 A task's commit message reaches the commit through `.lean-ctx/lean-herdr/.tmp-commit-hint`: the
 builder writes it right before `wt step commit`, and `lean-herdr llm generate` takes it as the

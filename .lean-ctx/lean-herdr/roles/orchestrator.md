@@ -45,7 +45,8 @@ it, it appears in every further step.
       --task-id o-… [--worktree <branch>] [--timeout-ms 300000]
 
 The same `--work` as in step 1: that is how this call finds the worker it
-rings. It rings the worker and then waits inside the script, not inside you.
+rings. It rings the worker -- a repeated wait only as below -- and then
+waits inside the script, not inside you.
 It costs you one model step, however long the work takes.
 
 Every `lean-herdr dispatch --await … --timeout-ms N` call passes the shell
@@ -54,9 +55,10 @@ tool a `timeout` of N + 60000 milliseconds (the default N is 300000, so
 tool caps its timeout (Claude Code's Bash tool: 600000), keep N at most the
 cap minus 60000 and repeat the wait with the same task id until it ends.
 
-A repeated wait rings nobody once the worker has started the order, and
-each piece that runs out answers `no_reply`: only a `no_reply` after the
-whole time you meant to wait counts for the escalation below.
+A repeated wait rings nobody once the worker has started the order, unless
+the newest event is your answer to its question, and each piece that runs
+out answers `no_reply`: only a `no_reply` after the whole time you meant to
+wait counts for the escalation below.
 
 ## Model and runtime — not your choice
 

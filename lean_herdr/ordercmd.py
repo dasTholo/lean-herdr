@@ -85,7 +85,7 @@ def plan_flag_problem(
             return None
         if step in PLAN_STEPS:
             return f"--step {step} needs --plan"
-        return f"--step {step!r} is none of {', '.join(PLAN_STEPS)}"
+        return f"--step {step!r} is none of {', '.join(SOLO_STEPS)}"
     if step is None:
         return "--plan and --step go together"
     if not PLAN_SLUG_RE.fullmatch(plan):

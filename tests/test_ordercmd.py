@@ -28,7 +28,7 @@ SLUG = r"(?=.{1,12}\Z)[a-z][a-z0-9]*(?:-[a-z0-9]+)*"
         ((None, None, None, "s.md"), "--spec needs --plan"),
         (
             (None, "merge", None, None),
-            "--step 'merge' is none of plan, plan-review, implement, review",
+            "--step 'merge' is none of implement, review",
         ),
         (("Shop", "plan", None, "s.md"), f"--plan 'Shop' is no plan slug ({SLUG})"),
         (

@@ -82,6 +82,9 @@ guarantee, same as the sender check above.
    file-writing tool, or with `ctx_patch` and `op=create` where the policy
    refuses it. The generator takes it as the subject line and writes only
    the body. After a failed commit, write the hint again before you retry.
+   If no retry follows (`✗ Nothing to commit`), delete the hint file, or
+   overwrite it empty: a stale hint would become the subject of a later
+   commit or squash.
 
 5. Finish:
 
