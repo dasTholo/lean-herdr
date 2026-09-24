@@ -54,6 +54,10 @@ tool a `timeout` of N + 60000 milliseconds (the default N is 300000, so
 tool caps its timeout (Claude Code's Bash tool: 600000), keep N at most the
 cap minus 60000 and repeat the wait with the same task id until it ends.
 
+A repeated wait rings nobody once the worker has started the order, and
+each piece that runs out answers `no_reply`: only a `no_reply` after the
+whole time you meant to wait counts for the escalation below.
+
 ## Model and runtime — not your choice
 
 `.lean-ctx/lean-herdr/config.toml` decides who does a work: `[routing]`

@@ -148,6 +148,7 @@ def test_orchestrator_gives_every_wait_a_shell_timeout():
         "passes the shell tool a `timeout` of N + 60000 milliseconds",
         "Without it the shell tool stops the wait after 120 s.",
         "keep N at most the cap minus 60000 and repeat the wait with the same task id until it ends.",
+        "only a `no_reply` after the whole time you meant to wait counts for the escalation below.",
     ):
         assert part in text, part
 

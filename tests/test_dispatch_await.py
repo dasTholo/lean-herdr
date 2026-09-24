@@ -165,12 +165,11 @@ def test_an_open_state_rings_once_and_runs_into_the_timeout(herdr, tmp_path):
         herdr,
         tmp_path,
         created(),
-        ("working", WORKER, {}),
         timeout_ms=10_000,
         now=lambda: next(clock),
     )
     assert result["error"] == "no_reply"
-    assert result["state"] == "working"
+    assert result["state"] == "created"
     rings = [c for c in proc.calls if c[1:3] == ["agent", "prompt"]]
     assert len(rings) == 1, "exactly one ring per wait call"
     assert "--wait" not in rings[0], "the ring does not wait -- the script does"
@@ -195,7 +194,6 @@ def test_the_ring_goes_to_the_agent_the_order_is_addressed_to(herdr, tmp_path):
         herdr,
         tmp_path,
         created(to_agent=WORKER),
-        ("working", WORKER, {}),
         timeout_ms=1_000,
         role="builder",
         worktree=None,
@@ -350,7 +348,6 @@ def test_a_dialog_that_appears_while_working_ends_the_wait_in_that_round(monkeyp
         (Herdr(runner=proc), proc),
         tmp_path,
         created(),
-        ("working", WORKER, {}),
         timeout_ms=1_000,
         now=lambda: next(clock),
     )
@@ -383,13 +380,12 @@ def served(herdr, opencode_server, monkeypatch):
 
 
 def open_order(h, proc, tmp_path, *, rounds=2, **rest):
-    """The order stays `working` for `rounds` rounds; then the deadline passes."""
+    """The order stays `created` -- its worker never started it -- for `rounds` rounds; then the deadline passes."""
     clock = iter([0.0] * rounds + [99.0])
     return wait(
         (h, proc),
         tmp_path,
         created(),
-        ("working", WORKER, {}),
         timeout_ms=1_000,
         kind="opencode",
         now=lambda: next(clock),
@@ -429,7 +425,7 @@ def test_the_capture_stops_asking_once_it_has_the_session(served, tmp_path):
         kind="opencode",
         now=now,
     )
-    assert tally == [0, 0, 1, 2, 2, 2], "round 1 only rings, 2 and 3 ask, 4 and 5 do not"
+    assert tally == [0, 0, 1, 2, 2, 2], "round 1 only waits, 2 and 3 ask, 4 and 5 do not"
 
 
 def test_a_claude_worker_is_never_captured(herdr, tmp_path, opencode_server):
@@ -1230,3 +1226,39 @@ def test_every_answer_of_a_claude_wait_carries_bound_none(herdr, tmp_path, event
     result = wait(herdr, tmp_path, *logged)
     assert result.get("error") == error
     assert "bound" in result and result["bound"] is None
+
+
+# -- a follow-up wait (plan C) ---------------------------------------------------------
+
+
+def test_a_follow_up_wait_on_a_started_order_rings_nobody(herdr, tmp_path):
+    """The worker runs the order already: a typed bell would queue a second turn (spec C 4)."""
+    _, proc = herdr
+    clock = iter([0.0, 0.0, 99.0])
+    result = wait(
+        herdr,
+        tmp_path,
+        created(),
+        ("working", WORKER, {}),
+        timeout_ms=1_000,
+        now=lambda: next(clock),
+    )
+    assert result["error"] == "no_reply"
+    assert not proc.called_with("agent", "prompt"), proc.flat()
+
+
+def test_a_wait_after_an_answer_rings_the_worker(herdr, tmp_path):
+    """After `answered` the worker sits idle until the bell -- that wait rings as before."""
+    _, proc = herdr
+    clock = iter([0.0, 0.0, 99.0])
+    wait(
+        herdr,
+        tmp_path,
+        created(),
+        ("working", WORKER, {}),
+        ("input-required", WORKER, {"message": "which?"}),
+        ("answered", "orchestrator", {"message": "this one"}),
+        timeout_ms=1_000,
+        now=lambda: next(clock),
+    )
+    assert len([c for c in proc.calls if c[1:3] == ["agent", "prompt"]]) == 1

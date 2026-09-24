@@ -104,7 +104,8 @@ ROLE_ENV = "LEAN_CTX_ROLE"
 #: for AwaitRequest -- two copies would drift apart unnoticed.
 DEFAULT_TIMEOUT_MS = 300_000
 
-#: Exactly one ring per wait call. The payload lives in the order log.
+#: At most one ring per wait call, none for an order its worker already took up.
+#: The payload lives in the order log.
 #: Worded neutrally, because the same text also wakes a worker whose order
 #: continues after a question -- then it is not new. English, like the role
 #: prompt it is spoken into.
@@ -626,11 +627,16 @@ def await_task(
             if not has_rung:
                 # Exactly once, and without --wait: whoever sleeps through the
                 # first ring will not wake for the second. That is what the
-                # timeout is for.
-                # Wall-clock seconds, taken BEFORE the bell: the session the typed prompt
-                # creates must not predate them (`last_error` compares with opencode.db).
-                has_rung, rang_at = True, time.time()
-                herdr.agent_prompt(name, WAKE_PROMPT.format(task_id=req.task_id), wait=False)
+                # timeout is for. A follow-up wait on an order its worker already
+                # took up -- the newest event is the worker's own `working` -- rings
+                # nothing: the typed prompt would queue a second turn behind the
+                # running one (spec C 4). After `answered` the worker waits for it.
+                has_rung = True
+                if events[-1].kind != "working":
+                    # Wall-clock seconds, taken BEFORE the bell: the session the typed
+                    # prompt creates must not predate them (`last_error` compares).
+                    rang_at = time.time()
+                    herdr.agent_prompt(name, WAKE_PROMPT.format(task_id=req.task_id), wait=False)
             elif req.kind == "opencode" and not captured:
                 # The order's session, from the pane's server, once it runs -- only reads.
                 captured = opencode.capture_session(herdr, name) is not None

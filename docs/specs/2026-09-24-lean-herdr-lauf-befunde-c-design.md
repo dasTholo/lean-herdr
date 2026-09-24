@@ -176,9 +176,13 @@ ctx_*-Ersatzbefehlen.
 
 - Das deckt den Orchestrator auf beiden Laufzeiten ab. Eine lange Frist wie die 1800000 ms des Laufs
   wird auf claude zu mehreren Wartezügen, auf opencode bleibt sie einer, sofern M5 das bestätigt.
-- Ein wiederholtes Warten mit derselben Task-ID liest das Protokoll neu. Ob es den Worker dabei erneut
-  anklingelt und ob das stört, prüft der Plan an `await_task` (`dispatch.py:622-629`). Stört es, darf
-  ein Folge-Warten nicht klingeln, und §4 bekommt dafür eine Regel.
+- Ein wiederholtes Warten mit derselben Task-ID liest das Protokoll neu. **Geprüft (Plan C):**
+  `await_task` klingelte bei jedem Aufruf einmal, denn `has_rung` beginnt je Aufruf bei `False`. Das
+  galt auch dann, wenn der Worker den Auftrag schon mit `report start` angenommen hatte. Der getippte
+  Weckruf reihte sich hinter die laufende Arbeit und kostete einen weiteren Modellschritt. **Regel:** Ein
+  Warten klingelt nicht, wenn das letzte Ereignis des Auftrags das `working` des Workers ist. Nach
+  `answered` klingelt es wie bisher. `orch` zählt ein `no_reply` am Ende eines Teilstücks nicht als
+  zweites `no_reply`.
 
 **Test.** `test_roles.py` verlangt beide Sätze im Orchestrator-Prompt.
 
