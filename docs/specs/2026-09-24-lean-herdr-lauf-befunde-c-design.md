@@ -1,6 +1,10 @@
-# lean-herdr: Befunde des FastAPI-Laufs, Teil C — Rollen, Rechte, Aufträge, Commits — Design v1.0
+# lean-herdr: Befunde des FastAPI-Laufs, Teil C — Rollen, Rechte, Aufträge, Commits — Design v1.1
 
 **Datum:** 2026-09-24 · **Status:** abgestimmt, nicht gebaut
+**v1.1:** nach dem Spec-Review. Die schreibenden Formen von `lint` und `format` ziehen bei claude aus
+der gemeinsamen Allowlist zum Builder (§2). `bound` hat eine feste Bedeutung (§7). Veraltete Hinweise
+haben eine Altersgrenze (§6). Das Timeout gilt auch für einen claude-Orchestrator (§4). M3 bis M5 kommen
+dazu (§9), dazu eine Warnung für eigene Builder-Rollen (§10).
 **Zweck:** Die Befunde des FastAPI-Laufs, die in Rollen-Prompts, Templates, `checkcmd`, `ordercmd` und
 `llm` liegen, beheben: Reviewer, die die Done-Bar nicht ausführen dürfen (R-2), Worker, die deutsch
 antworten (R-3), ein Shell-Timeout, das `orch`s Warten abbricht (T-5), ein Check, der einen festen
@@ -45,16 +49,16 @@ darauf aufsetzen:
 
 | # | Entscheidung |
 |---|---|
-| L1 | Der Task-Reviewer darf die Done-Bar ausführen, nur in lesender Form: `{{lean-herdr:test}}*`, `uv run ty check*`, `{{lean-herdr:lint}}` genau, `uv run ruff format --check*`. opencode und claude bekommen dieselbe Liste. Der Plan-Reviewer bleibt, wie er ist. |
+| L1 | Der Task-Reviewer darf die Done-Bar ausführen, nur in lesender Form: `{{lean-herdr:test}}*`, `uv run ty check*`, `{{lean-herdr:lint}}` genau, `uv run ruff format --check*`. opencode und claude bekommen dieselbe Liste. Der Plan-Reviewer bleibt ohne Prüfbefehle. Bei claude ziehen die schreibenden Formen von `lint` und `format` dafür aus der gemeinsamen Allowlist in `claude/builder.json` um (§2). |
 | L2 | Die Prompts der Reviewer und der Brief `review` nennen die ctx_*-Ersatzbefehle: `ls` → `ctx_tree`, `cat` → `ctx_read`, `grep` → `ctx_search`. |
 | L3 | Jeder Worker antwortet englisch: `"language": "English"` in jeder `templates/claude/<role>.json` und ein fester Satz in jeder Rolle und jedem Brief. |
-| L4 | `orch` übergibt dem Shell-Werkzeug bei jedem Warten `timeout` = `--timeout-ms` + 60000. opencode kennt dafür keinen Config-Schlüssel. |
+| L4 | `orch` übergibt dem Shell-Werkzeug bei jedem Warten `timeout` = `--timeout-ms` + 60000. opencode kennt dafür keinen Config-Schlüssel. Hat das Werkzeug eine Obergrenze (Claude Code: 600000 ms), wird in Stücken gewartet. |
 | L5 | `workspace check` liest den vertrauten Absender aus dem Prompt (`ORCHESTRATOR = <name>`), statt `orch` fest zu verlangen. Kein neuer Config-Schlüssel. |
 | L6 | Die Commit-Nachricht des Plans erreicht den Commit als Hinweisdatei im Worktree. Der Generator nimmt sie wörtlich als Betreffzeile und schreibt nur den Rumpf. Scheitert er, ist der Hinweis allein die Nachricht. `-m` bleibt verboten, `wt step commit` bleibt der einzige Commit-Weg. |
 | L7 | `--step implement|review` geht auch ohne `--plan`. |
 | L8 | Das Ergebnis von `dispatch --await` sagt in `bound`, ob die Session des Workers gebunden wurde. |
 | L9 | Ein günstigeres Modell für mechanische Arbeit ist eine eigene Rolle hinter einer eigenen Arbeit. Kein Modell pro Auftrag. README, `INSTALL.md` und das Config-Template beschreiben den Weg vollständig. |
-| L10 | Zwei Annahmen werden gemessen, bevor Code entsteht (§9, Task 1 des Plans). Fällt eine anders aus, wird ihr Punkt angepasst. |
+| L10 | Fünf Annahmen werden gemessen, bevor Code entsteht (§9, Task 1 des Plans). Fällt eine anders aus, wird ihr Punkt angepasst. |
 
 ## 2. R-2 · Der Reviewer darf die Done-Bar ausführen (L1, L2)
 
@@ -83,13 +87,28 @@ Aufrufe mit Pfad (`ruff check src/`) sind damit verboten. Das ist gewollt, die D
 ganze Projekt.
 
 **Neu, claude.**
-- `templates/claude/reviewer.json` verliert die beiden `deny`-Einträge für `lint` und `format`.
-- Dazu kommt eine `allow`-Liste mit denselben vier Formen: `Bash({{lean-herdr:test}}:*)`, `Bash(uv run
-  ty check:*)`, `Bash({{lean-herdr:lint}})` und `Bash(uv run ruff format --check:*)`.
-- `Edit`, `Write` und die lean-ctx-Schreibwerkzeuge bleiben verboten.
-- `ruff format` ohne `--check` fällt damit auf die normale Nachfrage von Claude Code zurück, statt
-  hart verboten zu sein, weil claude-Muster Präfixe sind. Deshalb nennt der Rollentext das Verbot
-  zusätzlich (unten).
+
+Die gemeinsame Allowlist `templates/settings.json` (wird zu `.claude/settings.json`, gilt für jeden
+claude-Worker) gibt heute `Bash({{lean-herdr:lint}}:*)` und `Bash(uv run ruff format:*)` frei, also
+auch `--fix` und das schreibende `ruff format`. Beim Reviewer halten nur die beiden `deny`-Einträge in
+`claude/reviewer.json` das zurück. claude-Regeln sind Präfixe, und `deny` gewinnt immer. Ein `deny
+Bash(uv run ruff format:*)` würde deshalb auch `--check` sperren. Die schreibenden Formen ziehen darum
+aus der gemeinsamen Liste zum Builder um:
+
+| Datei | heute | neu |
+|---|---|---|
+| `templates/settings.json` (alle claude-Worker) | `allow Bash({{lint}}:*)`, `allow Bash(uv run ruff format:*)` | `allow Bash({{lint}})` genau, `allow Bash(uv run ruff format --check:*)` |
+| `claude/builder.json` | – | `allow Bash({{lint}}:*)`, `allow Bash(uv run ruff format:*)` |
+| `claude/reviewer.json` | `deny` für `lint:*` und `ruff format:*` | beide `deny` entfallen; die lesenden Formen kommen aus der gemeinsamen Liste |
+| `claude/plan-reviewer.json` | `deny` für `lint:*` und `ruff format:*` | `deny Bash({{lint}})` und `deny Bash(uv run ruff format --check:*)`: ohne Prüfbefehle, wie bei opencode |
+| `claude/plan-writer.json`, `claude/orchestrator.json` | erben die schreibenden Formen | erben nur die lesenden; der Plan prüft ihre Denies, ob einer entfällt oder angepasst werden muss |
+
+- `Edit`, `Write` und die lean-ctx-Schreibwerkzeuge bleiben für den Reviewer verboten.
+- `uv run ruff check --fix` und `uv run ruff format <pfade>` stehen danach in keiner claude-Allowlist
+  außer der des Builders. Beim Reviewer lösen sie die normale Nachfrage von Claude Code aus, statt still
+  zu laufen. Deshalb nennt der Rollentext das Verbot zusätzlich (unten).
+- M3 (§9) misst, dass claude die `allow`-Listen beider Dateien zusammenführt und dass eine exakte
+  Regel ohne `:*` nur den nackten Befehl trifft.
 
 **Rollentexte.** `roles/reviewer.md` und `briefs/review.lmd.md` bekommen einen Absatz:
 > Run the done-bar yourself: `{{lean-herdr:test}}`, `{{lean-herdr:lint}}`, `uv run ruff format
@@ -100,10 +119,22 @@ ganze Projekt.
 ctx_*-Ersatzbefehlen.
 
 **Tests.** `test_worker_permissions.py`:
-- `:291-296` dreht sich um: Die vier Formen sind erlaubt. `uv run ruff format src`, `uv run ruff check
-  --fix` und `uv run ruff format` ohne Zusatz sind weiterhin verboten.
-- `:404-410` gilt für claude und verlangt dieselbe Liste.
-- Ein Test prüft, dass opencode und claude für den Reviewer dieselben vier Formen freigeben.
+- `test_opencode_reviewer_roles_may_not_run_the_formatter_or_ty_check` (`:291-296`) läuft heute über
+  `reviewer` und `plan-reviewer`. Er wird geteilt:
+  - `plan-reviewer`: unverändert, keine Prüfbefehle.
+  - `reviewer`: Die vier lesenden Formen sind erlaubt. `uv run ruff format*` und
+    `{{lean-herdr:lint}}*` mit `*` stehen nicht in der Liste.
+- `test_a_claude_role_that_writes_nothing_is_denied_every_writing_grant` (`:398-422`) prüft, dass
+  jede nicht schreibende claude-Rolle jede gemeinsame Freigabe außer `kept` verbietet. Nach dem Umzug
+  enthält die gemeinsame Liste nur noch lesende Formen:
+  - Für `reviewer` kommen `Bash({{lint}})` und `Bash(uv run ruff format --check:*)` in `kept`.
+  - Für `plan-reviewer` bleiben sie außerhalb von `kept`, also verboten.
+  - Die Docstring-Zeile „the lint command and the formatter write too“ wird neu gefasst: Die
+    schreibenden Formen stehen nur noch in `claude/builder.json`.
+- Neu:
+  - Die gemeinsame `settings.json` enthält keine schreibende Form von `lint` oder `format`.
+  - `claude/builder.json` enthält beide.
+  - opencode und claude geben dem Reviewer dieselben vier Formen frei.
 - `test_roles.py` verlangt den neuen Absatz im Reviewer-Prompt.
 
 ## 3. R-3 · Worker antworten englisch (L3)
@@ -127,8 +158,7 @@ ctx_*-Ersatzbefehlen.
 **Tests.**
 - `test_language.py` bekommt einen Test, der den Satz wörtlich in jeder ausgelieferten Rolle und
   jedem Brief verlangt.
-- `test_templates.py` (oder das bestehende JSON-Schema der claude-Templates) verlangt `language ==
-  "English"` in jeder `claude/<role>.json`.
+- `test_templates.py` verlangt `language == "English"` in jeder ausgelieferten `claude/<role>.json`.
 
 ## 4. T-5 · Shell-Timeout von `orch` (L4)
 
@@ -141,9 +171,16 @@ ctx_*-Ersatzbefehlen.
 **Neu.** `templates/roles/orchestrator.md` bekommt unter „Waiting“ die Regel:
 > Every `lean-herdr dispatch --await … --timeout-ms N` call passes the shell tool a `timeout` of N +
 > 60000 milliseconds (the default N is 300000, so 360000). Without it the shell tool stops the wait
-> after 120 s.
+> after 120 s. If your shell tool caps its timeout (Claude Code's Bash tool: 600000), keep N at most
+> the cap minus 60000 and repeat the wait with the same task id until it ends.
 
-**Test.** `test_roles.py` verlangt den Satz im Orchestrator-Prompt.
+- Das deckt den Orchestrator auf beiden Laufzeiten ab. Eine lange Frist wie die 1800000 ms des Laufs
+  wird auf claude zu mehreren Wartezügen, auf opencode bleibt sie einer, sofern M5 das bestätigt.
+- Ein wiederholtes Warten mit derselben Task-ID liest das Protokoll neu. Ob es den Worker dabei erneut
+  anklingelt und ob das stört, prüft der Plan an `await_task` (`dispatch.py:622-629`). Stört es, darf
+  ein Folge-Warten nicht klingeln, und §4 bekommt dafür eine Regel.
+
+**Test.** `test_roles.py` verlangt beide Sätze im Orchestrator-Prompt.
 
 ## 5. C-1 · `workspace check` liest den Absender (L5)
 
@@ -190,20 +227,25 @@ Prompts der ausgelieferten Rollen melden weiterhin nichts.
 <!-- Stage exactly these paths and commit through worktrunk; the plan's message is the subject -->
 Run:
     git add {{ paths }}
-Write exactly this one line to `.lean-ctx/lean-herdr/.tmp-commit-hint` in your worktree:
+Write exactly this one line to `.lean-ctx/lean-herdr/.tmp-commit-hint` in your worktree
+(overwrite it if it exists):
     {{ msg }}
 Run:
     wt step commit --stage none --yes
+If the commit fails, write the hint again before you retry.
 @define-end
 ```
 
 `builder.md` und `briefs/implement.lmd.md` sagen dasselbe:
-- Hat die Aufgabe eine Commit-Nachricht, kommt sie in die Hinweisdatei.
+- Hat die Aufgabe eine Commit-Nachricht, kommt sie unmittelbar vor dem Commit in die Hinweisdatei.
+- Nach einem gescheiterten Commit wird sie vor dem nächsten Versuch neu geschrieben.
 - `-m` bleibt verboten.
+- Mit welchem Werkzeug die Datei entsteht, legt M4 fest (§9).
 
 **Neu, Generator.** In `llm.py`, eine Funktion `take_hint(cwd) -> str | None`:
 - Sie liest `<git toplevel von cwd>/.lean-ctx/lean-herdr/.tmp-commit-hint`, entfernt Leerraum und
-  Zeilenumbrüche, **löscht die Datei** und gibt die erste nicht leere Zeile zurück.
+  Zeilenumbrüche, **löscht die Datei** und gibt die erste nicht leere Zeile zurück. Ist die Datei
+  älter als `HINT_MAX_AGE_S` (600 s), wird sie gelöscht, aber nicht verwendet (siehe unten).
 - Das Toplevel des *Worktrees* ist gemeint, nicht `canonical_root`: Parallele Builder haben je ihre
   eigene Datei.
 - Sie wirft nie. Jeder Fehler (kein Repo, keine Datei, nicht lesbar) ergibt `None`, der Grund geht auf
@@ -221,9 +263,22 @@ Run:
 - `main` ruft `take_hint()` vor `generate()`. Auch im `except`-Zweig gilt: `hint` vor
   `fallback_message`.
 
-**Liegengebliebene Hinweise.** Läuft der Commit nie, bleibt die Datei liegen. `workspace check` meldet
-sie schon heute als `.tmp-*`-Rest (`checkcmd.py:456-470`). Das Muster ist per `TEMP_IGNORE` als
-ignoriert abgesichert, `git add` nimmt sie also nicht mit. Dafür kommt nichts Neues dazu.
+**Liegengebliebene und verlorene Hinweise.**
+- *Veraltet:* Läuft ein Commit nie bis zum Generator, etwa weil nichts gestaged war, bleibt die Datei
+  liegen. Die nächste Erzeugung im selben Worktree würde sie sonst als Betreff nehmen, auch eine
+  Squash- oder Merge-Nachricht von worktrunk. Deshalb gilt:
+  - `take_hint` nimmt nur einen Hinweis, dessen `mtime` höchstens `HINT_MAX_AGE_S` = 600 s zurückliegt.
+  - Einen älteren löscht es und meldet ihn auf stderr, verwendet ihn aber nicht.
+  - Das Rezept schreibt den Hinweis unmittelbar vor jedem `wt step commit` neu. Ein alter Hinweis wird
+    also überschrieben, bevor er stören kann.
+- *Verloren:* Der Hinweis wird beim Lesen gelöscht. Bricht danach ein pre-commit-Hook den Commit ab,
+  fehlt er beim zweiten Versuch. Das ist hingenommen: Das Rezept sagt, nach einem gescheiterten Commit
+  den Hinweis neu zu schreiben, bevor `wt step commit` wiederholt wird.
+- *Sichtbarkeit:* Das Muster `.lean-ctx/lean-herdr/.tmp-*` ist per `TEMP_IGNORE` als ignoriert
+  abgesichert, `git add` nimmt die Datei also nicht mit. `_check_temp_leftovers` (`checkcmd.py:456-470`)
+  sieht nur das Verzeichnis unter der Wurzel, in der `check` läuft, also den Hinweis eines Worktrees nur
+  dann, wenn `check` in diesem Worktree läuft. Eine eigene Suche über alle Worktrees gehört nicht zu C.
+  Die Altersgrenze macht einen liegengebliebenen Hinweis ohnehin harmlos.
 
 **Tests.** `test_llm.py`:
 - Hinweis, Modell liefert einen Rumpf.
@@ -233,6 +288,7 @@ ignoriert abgesichert, `git add` nimmt sie also nicht mit. Dafür kommt nichts N
 - Kein Hinweis.
 - Die Datei ist danach immer weg.
 - Zwei Worktrees mit je einem Hinweis: Jeder liest nur seinen eigenen.
+- Ein Hinweis älter als `HINT_MAX_AGE_S`: gelöscht, nicht verwendet, Meldung auf stderr.
 - `test_plan_templates.py` verlangt das neue Rezept.
 
 **Umfang.** `llm.py` hat 421 Produktionszeilen (gemessen 2026-09-24).
@@ -254,13 +310,24 @@ ignoriert abgesichert, `git add` nimmt sie also nicht mit. Dafür kommt nichts N
   - `test_planrun.py` prüft, dass ein planloser `step` die Plan-Rechnung nicht stört.
 
 **`bound` im Ergebnis von `--await`.**
-- `hooks.bind` (`providers/hooks.py:270-300`) gibt zurück, ob eine Session gebunden wurde:
-  `True`, `False` oder `None`, wenn es nichts zu binden gab.
-- Der `finally`-Zweig in `dispatch.py:647-654` legt das Ergebnis als `bound` in das Ergebnis-JSON.
-  Bei claude-Workern ist es `None`.
+- `hooks.bind` (`providers/hooks.py:270-300`, heute ohne Rückgabe) gibt zurück:
+
+| Wert | Bedeutung |
+|---|---|
+| `True` | Eine Session wurde gebunden. |
+| `False` | Ein Bind wurde versucht und ist gescheitert, etwa weil der Store belegt war oder ein Fehler auftrat. |
+| `None` | Es gab nichts zu binden: ein claude-Worker, oder `<agent>.session` fehlt oder ist leer. |
+
+- `await_task` hat mehrere `return`-Stellen (z. B. `dispatch.py:612`, `:619`, `:645`, `:646`), und der
+  `finally`-Zweig (`:647-654`) sieht das Ergebnis nicht. Deshalb bekommt `await_task` eine
+  Ergebnisvariable: Jede `return`-Stelle weist zu, `finally` setzt `result["bound"]`, und die Funktion
+  gibt die Variable am Ende zurück. Ein Wrapper am einzigen Aufrufer (`dispatch.py:1103`) wäre die
+  Alternative. Der Plan wählt die Variante mit weniger Zeilen.
 - Ein Ereignis im Auftragsprotokoll kommt bewusst nicht dazu: `orders.fold` müsste es überspringen,
   und `orch` sieht das Ergebnis-JSON ohnehin.
-- Tests: `test_dispatch_await.py` für opencode gebunden, opencode nicht gebunden und claude.
+- Tests in `test_dispatch_await.py`:
+  - opencode gebunden, opencode Bind gescheitert, opencode ohne Session-Datei, claude;
+  - jede `return`-Art von `await_task` trägt `bound`.
 
 **Umfang.** `dispatch.py` hat 693 Produktionszeilen, das Ziel ist 600, erlaubt sind 800. C fügt dort
 nur wenige Zeilen hinzu. Das Auslagern von `await_task` gehört zu Teil A.
@@ -294,12 +361,15 @@ nur wenige Zeilen hinzu. Das Auslagern von `await_task` gehört zu Teil A.
 
 ## 9. Messungen vor dem Code (L10)
 
-Task 1 des Plans misst zwei Annahmen, beide ohne Änderung am Repo:
+Task 1 des Plans misst fünf Annahmen, alle ohne Änderung am Repo:
 
 | # | Annahme | Messung | Fällt sie anders aus |
 |---|---|---|---|
 | M1 | Das opencode-Muster `"uv run ruff check": "allow"` ohne `*` erlaubt genau den nackten Befehl, nicht `uv run ruff check --fix`. Bei gleichzeitigem `"*": "deny"` gewinnt die spezifischere Regel. | Eine Wegwerf-`opencode.jsonc` mit Agent und vier Regeln; die Befehle über `opencode run` anstoßen und Freigabe bzw. Ablehnung ablesen. | `lint` wird für den Reviewer weggelassen. Er bekommt nur Test, `ty check` und `format --check`, und §2 wird angepasst. |
 | M2 | `"language": "English"` in einer Datei, die per `--settings` übergeben wird, überstimmt `"language": "German"` aus `~/.claude/settings.json`. | Ein claude-Aufruf mit `--settings <datei>` und einer Frage; die Antwortsprache ablesen. | Nur der Rollensatz bleibt, und §3 nennt das als bekannte Grenze. |
+| M3 | claude führt die `allow`-Listen aus `.claude/settings.json` und der per `--settings` übergebenen Rollendatei zusammen. Eine exakte Regel `Bash(uv run ruff check)` ohne `:*` trifft nur den nackten Befehl. | Wegwerf-Projekt mit beiden Dateien; `uv run ruff check` und `uv run ruff check --fix` anstoßen und ablesen, ob freigegeben, nachgefragt oder verboten wird. | Die schreibenden Formen bleiben in der gemeinsamen Liste, der Reviewer verbietet `lint` und `format` wie heute, und der claude-Reviewer bekommt nur Test und `ty check`. §2 nennt die Abweichung zwischen den Laufzeiten. |
+| M4 | Ein claude-Builder und ein opencode-Builder können unter der lean-ctx-Policy `.lean-ctx/lean-herdr/.tmp-commit-hint` in ihrem Worktree neu anlegen, mit ihrem Datei-Werkzeug oder `ctx_patch` `op=create`. | Je ein Wegwerf-Worker schreibt die Datei; ablesen, ob sie entsteht. | Das Rezept nennt das Werkzeug, das funktioniert. Geht keines, bekommt `lean-herdr` einen Befehl `llm hint "<msg>"`, der die Datei schreibt, und §6 wird angepasst. |
+| M5 | Das Bash-Werkzeug von opencode nimmt einen `timeout` über 600000 ms an. | Ein opencode-Agent führt `sleep 5` mit `timeout` 1860000 aus. | §4 übernimmt die Obergrenze, die für claude gilt, auch für opencode. |
 
 ## 10. Auslieferung
 
@@ -307,6 +377,15 @@ Task 1 des Plans misst zwei Annahmen, beide ohne Änderung am Repo:
   `templates.lock`, wie jede frühere Template-Änderung.
   - Lokal geänderte Rollen behandelt der vorhandene Lock-Mechanismus.
   - Der Plan prüft, dass geänderte Kopien gemeldet und nicht überschrieben werden.
+- **Bruch für eigene Builder-Rollen:** Eine Rolle des Projekts, deren `claude/<role>.json` eine Kopie
+  von `builder.json` ist (im Lauf `builder-plus`), verliert mit dem Umzug aus §2 `lint:*` und `ruff
+  format:*`, weil die gemeinsame Liste sie nicht mehr freigibt. Ihr Gate liefe dann auf die Nachfrage
+  von Claude Code. Deshalb:
+  - Der README-Upgrade-Hinweis nennt die beiden Zeilen, die eine solche Kopie nachtragen muss.
+  - `workspace check` warnt für jede claude-Rolle hinter einer Arbeit `implement*`, deren Datei die
+    beiden Freigaben nicht trägt: `claude/<role>.json lacks Bash(<lint>:*) and Bash(uv run ruff
+    format:*) -- its gate stops at a permission prompt`.
+  - Test in `test_checkcmd.py`.
 - Der README nennt im Upgrade-Hinweis:
   - `workspace init` nach dem Update;
   - die neue Rolle aus §8 als Muster;
@@ -318,7 +397,7 @@ Task 1 des Plans misst zwei Annahmen, beide ohne Änderung am Repo:
   grün.
 - Keine Datei in `lean_herdr/` liegt über 800 Produktionszeilen, gemessen als physische Zeilen ohne
   Leer-, Kommentar- und Docstring-Zeilen.
-- M1 und M2 sind gemessen, und ihr Ergebnis steht im Plan.
+- M1 bis M5 sind gemessen, und ihr Ergebnis steht im Plan.
 - Die Praxis zeigt der nächste Lauf: Reviews führen die Done-Bar aus, Worker antworten englisch, und
   Commits tragen die Nachricht des Plans.
 
