@@ -124,7 +124,13 @@
           "git show*": "allow",
           "git status*": "allow",
           "wt step diff": "allow",
-          "wt step diff *": "allow"
+          "wt step diff *": "allow",
+          // The done-bar in its reading forms only: no `--fix`, no bare `ruff format`.
+          // The lint command without `*`: a wildcard would let `--fix` through.
+          "uv run pytest*": "allow",
+          "uv run ty check*": "allow",
+          "uv run ruff check": "allow",
+          "uv run ruff format --check*": "allow"
         }
       }
     },

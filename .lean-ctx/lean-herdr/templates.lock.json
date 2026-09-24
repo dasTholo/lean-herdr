@@ -1,17 +1,17 @@
 {
   "files": {
-    ".claude/settings.json": "ad3af942ef07406d5d05903920b4aa46798c55f47b8ca95d20fb9fd954289a0e",
+    ".claude/settings.json": "1c7921444a21a6ebba24f73d41b0e212638a7b139ed80bac13ef46190d85f1bf",
     ".config/wt.toml": "106f44990549fd06a4d88e6d100f691eaa6c155ab513e458ece75a1ccf2c5e7e",
     ".lean-ctx/lean-herdr/bin/pylsp": "6a6c5104f9e87809c14a14d209f08dcd20dc429498c23ccf8692083a3c2587c1",
     ".lean-ctx/lean-herdr/briefs/implement.lmd.md": "210c4fd234c9d996c5d27ebc47c8e1f7aa6dd9eb9b997fb8582de98a0f95827e",
     ".lean-ctx/lean-herdr/briefs/plan-review.lmd.md": "e9da71265b76ebd438f8302563317ebdd4b373b51d099c3b475a9dcb96bc938c",
     ".lean-ctx/lean-herdr/briefs/plan.lmd.md": "f17528a514b3510e1b2bb1abda47407c076934449c3043afd5f03773140f903c",
     ".lean-ctx/lean-herdr/briefs/review.lmd.md": "72321626dbae43720845c1963104914417a0c96484e665eadf41668d4446d4e8",
-    ".lean-ctx/lean-herdr/claude/builder.json": "4f4295c4d2a05923dfc7f11d76fa3dbf7fd88dca96c49e9700badf785685aed0",
+    ".lean-ctx/lean-herdr/claude/builder.json": "3114362e1431e1c7242fe1eafbc6763bec79075593c67ec9e569bc7bce41cc5c",
     ".lean-ctx/lean-herdr/claude/orchestrator.json": "b697b4b97935f1a65203ea008c4597da1f9e796593c6235715c61731b9862c83",
-    ".lean-ctx/lean-herdr/claude/plan-reviewer.json": "075dccbd52b16b699a6fc22ea11fa3932a42e30165b3b1407907996bfab5ddf8",
+    ".lean-ctx/lean-herdr/claude/plan-reviewer.json": "8e8bfe1c5a37fe628480c6d7a31d0f4b52ee2235d9b44d16ff53b00318c33f8a",
     ".lean-ctx/lean-herdr/claude/plan-writer.json": "4f4295c4d2a05923dfc7f11d76fa3dbf7fd88dca96c49e9700badf785685aed0",
-    ".lean-ctx/lean-herdr/claude/reviewer.json": "075dccbd52b16b699a6fc22ea11fa3932a42e30165b3b1407907996bfab5ddf8",
+    ".lean-ctx/lean-herdr/claude/reviewer.json": "91e09c0c1cc8a6193cc84261f2e4defd5f99eecfbdd51eff151878ec930e1340",
     ".lean-ctx/lean-herdr/config.toml": "604c7611fbd4089cd225d070ecdb76a31d47d624441b460b733ef8c894ee7d3e",
     ".lean-ctx/lean-herdr/roles/builder.md": "42bb8e174fd3e9a4a1827a7f05db10c37a8e480cd278befc589df330fbaf7799",
     ".lean-ctx/lean-herdr/roles/orchestrator.md": "8f91d728a9857b14ce67fe01dc771dc5a9f4c5bed909b49cf506cba6390f64b9",
@@ -22,7 +22,7 @@
     ".lean-ctx/lean-md/herdr-recipes.lmd.md": "8dbca763c401e33ecb433efb9cdeb2b0ede238b853d6497ae44fcc55e0cfe22c",
     ".lean-ctx/lean-md/lang/python.lmd.md": "75b818beec830079dde4834dcfa115054edeea35f3342cbd7df5807fad550d4b",
     ".opencode/plugins/lean-ctx-policy.js": "1094a4f71b8ffb0028952123f973be3a436e1a4b7135ec52b012a1d904ccaa1b",
-    "opencode.jsonc": "64e48ab8437653cde197e4681238a384103870cb90ea89207dbca20082cbb617"
+    "opencode.jsonc": "8de78d7c256adb31470447440b4ee8c819934b49237f4aa2534dc7140b40de79"
   },
   "values": {
     "lint": "uv run ruff check",

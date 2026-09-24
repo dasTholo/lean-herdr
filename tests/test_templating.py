@@ -83,12 +83,14 @@ def test_a_leftover_token_is_a_broken_package(monkeypatch, tmp_path):
 
 
 def test_the_gate_and_the_permissions_carry_the_same_two_commands(tmp_path):
-    """One string, three files: the gate runs it, both builders may run it first."""
+    """One string, four files: the gate runs it, both builders may run it first."""
     gate = tomllib.loads(render("wt.toml", FOREIGN).decode("utf-8"))["pre-merge"]
     assert gate == {"test": "cargo test", "lint": "cargo clippy"}
     allow = json.loads(render("settings.json", FOREIGN))["permissions"]["allow"]
     assert "Bash(cargo test:*)" in allow
-    assert "Bash(cargo clippy:*)" in allow
+    assert "Bash(cargo clippy)" in allow
+    builder = json.loads(render("claude/builder.json", FOREIGN))["permissions"]["allow"]
+    assert "Bash(cargo clippy:*)" in builder
     jsonc = tmp_path / "opencode.jsonc"
     jsonc.write_bytes(render("opencode.jsonc", FOREIGN))
     bash = load_jsonc(jsonc).data["agent"]["builder"]["permission"]["bash"]

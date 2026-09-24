@@ -1,5 +1,9 @@
 {
   "permissions": {
+    "allow": [
+      "Bash({{lean-herdr:lint}}:*)",
+      "Bash(uv run ruff format:*)"
+    ],
     "deny": [
       "Bash(git push:*)",
       "Bash(wt merge:*)",

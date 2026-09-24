@@ -71,6 +71,27 @@ def claude_rules(role: str, key: str, root: Path = ROOT) -> list[str]:
 #: a render that shifted a line fails here even where this repo's copy passes.
 FOREIGN = {"test": "cargo test", "lint": "cargo clippy"}
 
+
+def gate_values(root: Path = ROOT) -> dict[str, str]:
+    """The two commands the permission files under `root` were rendered with."""
+    return FOREIGN if root != ROOT else resolve_values(read_lock(ROOT)["values"])
+
+
+def reading_done_bar(values: dict[str, str]) -> tuple[tuple[str, str], ...]:
+    """The done-bar in its reading forms (spec C 2): opencode's pattern beside claude's rule."""
+    return (
+        (f"{values['test']}*", f"Bash({values['test']}:*)"),
+        ("uv run ty check*", "Bash(uv run ty check:*)"),
+        (values["lint"], f"Bash({values['lint']})"),
+        ("uv run ruff format --check*", "Bash(uv run ruff format --check:*)"),
+    )
+
+
+def writing_forms(values: dict[str, str]) -> tuple[str, str]:
+    """What only the claude builder may run: the lint command with any flag, the bare formatter."""
+    return (f"Bash({values['lint']}:*)", "Bash(uv run ruff format:*)")
+
+
 #: The builder's own gate. .lean-ctx/lean-herdr/roles/builder.md prescribes TDD and commits via
 #: `wt step commit --stage none`, and `bash: {"*": "deny"}` plus the report
 #: patterns let it do neither -- an opencode builder would fail on its first
@@ -288,12 +309,48 @@ def test_the_opencode_builder_may_run_the_formatter_and_ty_check():
         assert allowed.get(pattern) == "allow", f"the builder cannot run `{pattern}`"
 
 
-@pytest.mark.parametrize("role", ("reviewer", "plan-reviewer"))
-def test_opencode_reviewer_roles_may_not_run_the_formatter_or_ty_check(role):
-    """Neither judge writes, and `ruff format`/`ty check` are not theirs to run."""
-    allowed = opencode()["agent"][role]["permission"]["bash"]
-    for pattern in GATE_FORMATTER_AND_TYPES:
-        assert pattern not in allowed, f"{role} may run `{pattern}`"
+def test_the_opencode_reviewer_runs_the_done_bar_in_its_reading_forms(gate_root):
+    """`--fix` and a bare `ruff format` write -- the task reviewer gets neither (spec C 2)."""
+    values = gate_values(gate_root)
+    allowed = opencode(gate_root)["agent"]["reviewer"]["permission"]["bash"]
+    for pattern, _rule in reading_done_bar(values):
+        assert allowed.get(pattern) == "allow", f"the reviewer cannot run `{pattern}`"
+    for wider in (f"{values['lint']}*", "uv run ruff format*"):
+        assert wider not in allowed, f"`{wider}` lets the reviewer write"
+
+
+def test_the_opencode_plan_reviewer_runs_no_gate_command(gate_root):
+    """The plan reviewer judges a plan, not code: no test, lint, format or type check."""
+    values = gate_values(gate_root)
+    allowed = opencode(gate_root)["agent"]["plan-reviewer"]["permission"]["bash"]
+    for pattern in (*(p for p, _rule in reading_done_bar(values)), *GATE_FORMATTER_AND_TYPES):
+        assert pattern not in allowed, f"the plan reviewer may run `{pattern}`"
+
+
+def test_the_shared_claude_list_holds_no_writing_form_of_lint_or_format(gate_root):
+    """Every claude worker reads `.claude/settings.json`; only the builder may write (spec C 2)."""
+    values = gate_values(gate_root)
+    allow = claude_allow(gate_root)
+    for rule in writing_forms(values):
+        assert rule not in allow, f".claude/settings.json grants {rule}"
+    for _pattern, rule in reading_done_bar(values):
+        assert rule in allow, f".claude/settings.json does not grant {rule}"
+
+
+def test_the_claude_builder_carries_the_writing_forms_itself(gate_root):
+    rules = claude_rules("builder", "allow", gate_root)
+    assert rules == list(writing_forms(gate_values(gate_root)))
+
+
+def test_both_runtimes_hand_the_task_reviewer_the_same_done_bar(gate_root):
+    """opencode's reviewer block, and claude's shared list minus reviewer.json's denies (spec C, L1)."""
+    values = gate_values(gate_root)
+    bash = opencode(gate_root)["agent"]["reviewer"]["permission"]["bash"]
+    allow = claude_allow(gate_root)
+    denied = claude_rules("reviewer", "deny", gate_root)
+    for pattern, rule in reading_done_bar(values):
+        assert bash.get(pattern) == "allow", pattern
+        assert rule in allow and rule not in denied, rule
 
 
 def test_the_claude_builder_may_commit_through_worktrunk():
@@ -309,9 +366,8 @@ def test_the_claude_builder_may_commit_through_worktrunk():
 #: cannot share one list. `git add` and `wt step commit` are the ones
 #: `.lean-ctx/lean-herdr/roles/builder.md` makes mandatory -- `wt step commit
 #: --stage none` commits the INDEX, so without `git add` the commit is empty.
-#: The test and the lint command are the pre-merge gate's own: the gate checks
-#: lint since the operator decision of 2026-09-13, so every builder must be
-#: able to run it first.
+#: The test command is the pre-merge gate's own; the lint command with its flags stands
+#: in `claude/builder.json` alone since the shared list holds only reading forms (spec C 2).
 #:
 #: The two harnesses are still NOT at parity: opencode also grants the builder
 #: `git commit*`, `git diff*` and `git status*`, which the Claude side does not
@@ -322,7 +378,6 @@ def test_the_claude_builder_may_commit_through_worktrunk():
 CLAUDE_BUILDER_TOOLING = (
     "Bash(git add:*)",
     "Bash(uv run pytest:*)",
-    "Bash(uv run ruff check:*)",
     "Bash(wt step commit:*)",
 )
 
@@ -338,6 +393,8 @@ def test_the_claude_builder_may_do_what_its_role_text_prescribes():
     allow = claude_allow()
     for pattern in CLAUDE_BUILDER_TOOLING:
         assert pattern in allow, f"the Claude builder cannot run `{pattern}`"
+    rules = claude_rules("builder", "allow")
+    assert "Bash(uv run ruff check:*)" in rules, "the Claude builder cannot run its lint gate"
 
 
 def test_the_claude_builders_gate_is_not_a_blank_cheque(gate_root):
@@ -354,12 +411,11 @@ def test_the_claude_builders_gate_is_not_a_blank_cheque(gate_root):
         assert forbidden not in allow, f"{forbidden} widens the builder's gate"
 
 
-def test_claude_settings_allow_the_formatter_and_ty_check(gate_root):
-    """`.claude/settings.json` grants every claude worker both, same as the builder's
-    opencode block -- fixed literal commands, not the `{{lean-herdr:...}}` tokens,
-    since `--lang python` pins the formatter and `ty check` reads only (F1)."""
+def test_claude_settings_allow_the_formatter_check_and_ty_check(gate_root):
+    """`.claude/settings.json` grants every claude worker `ruff format --check` and `ty check` --
+    both only read; the writing `ruff format` stands in `claude/builder.json` (spec C 2)."""
     allow = claude_allow(gate_root)
-    assert "Bash(uv run ruff format:*)" in allow
+    assert "Bash(uv run ruff format --check:*)" in allow
     assert "Bash(uv run ty check:*)" in allow
 
 
@@ -403,11 +459,14 @@ def test_a_claude_role_that_writes_nothing_is_denied_every_writing_grant(role):
 
     Everything in it but the report path, the test command, `ty check` and skills
     has to be taken back here, together with the editors and lean-ctx's tools. The
-    lint command and the formatter write too now (`ruff check --fix`, `ruff format`),
-    so they join the writing grants this role denies.
+    lint command and the formatter stand in it in their reading forms only -- the
+    writing ones are `claude/builder.json`'s: the task reviewer keeps them, the plan
+    reviewer has them taken back (spec C 2).
     """
     values = resolve_values(read_lock(ROOT)["values"])
     kept = {f"Bash({values['test']}:*)", "Bash(uv run ty check:*)"}
+    if role == "reviewer":
+        kept |= {f"Bash({values['lint']})", "Bash(uv run ruff format --check:*)"}
     shared = [
         rule
         for rule in claude_allow()
