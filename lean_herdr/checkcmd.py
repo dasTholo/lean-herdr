@@ -38,6 +38,7 @@ from lean_herdr.settings import (
     SETTINGS_PATH,
     OverlayError,
     SettingsError,
+    claude_settings_path,
     llm_settings_layered,
     missing_agent_config,
     model_warnings,
@@ -74,14 +75,21 @@ BINARIES = (
 ROLES = ("default", "orchestrator", "builder", "reviewer")
 
 #: What every worker prompt has to say, or its run breaks without a word: the
-#: order is never accepted, the sender never trusted, or an event is written
-#: under another name. tests/test_role_prohibitions.py and tests/test_roles.py pin
-#: them for the shipped prompts; this reaches a prompt of the project's own.
+#: order is never accepted, or an event is written under another name.
+#: tests/test_role_prohibitions.py and tests/test_roles.py pin them for the shipped
+#: prompts; this reaches a prompt of the project's own. The sender it trusts is
+#: TRUST_RE's: a project may name its own (spec C 5).
 WORKER_SENTENCES = (
     "lean-herdr report start",
-    f"ORCHESTRATOR = {ORCHESTRATOR_AGENT}",
     "Never pass `--agent`.",
 )
+
+#: The sender a worker prompt trusts, read off its whitespace-joined text.
+TRUST_RE = re.compile(r"ORCHESTRATOR = (\S+)")
+
+#: The formatter's writing form. `.claude/settings.json` grants every claude worker the
+#: reading forms alone (spec C 2); a claude role that implements carries this one itself.
+FORMAT_GRANT = "Bash(uv run ruff format:*)"
 
 #: What worktrunk's `commit.generation.command` has to start with. Flags behind
 #: it are the operator's.
@@ -567,6 +575,37 @@ def _misrouted_role(work: str, role: str) -> str | None:
     return None
 
 
+def _lint_command(root: Path) -> str:
+    """The lint command `init` rendered into this project -- the default without a readable lock."""
+    try:
+        return resolve_values(read_lock(root)["values"])["lint"]
+    except LockError:
+        return resolve_values({})["lint"]
+
+
+def _gate_grant_warning(root: Path, role: str) -> str | None:
+    """A line when a claude role behind `implement*` cannot run its own gate -- None otherwise.
+
+    The writing forms of the lint command and the formatter stand in `claude/builder.json`
+    alone (spec C 2). A role file copied from an older `builder.json` lacks them, and its gate
+    runs into Claude Code's permission prompt with nobody at it (spec C 10). A missing or
+    unreadable file is `role_problem`'s line, not this one.
+    """
+    grants = (f"Bash({_lint_command(root)}:*)", FORMAT_GRANT)
+    try:
+        data = json.loads(claude_settings_path(root, role).read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return None
+    permissions = data.get("permissions") if isinstance(data, dict) else None
+    allowed = permissions.get("allow") if isinstance(permissions, dict) else None
+    if isinstance(allowed, list) and all(grant in allowed for grant in grants):
+        return None
+    return (
+        f"claude/{role}.json lacks {grants[0]} and {grants[1]} -- "
+        "its gate stops at a permission prompt"
+    )
+
+
 def _role_warnings(root: Path, data: dict[str, Any]) -> list[str]:
     """What `dispatch --work <work>` would refuse, or run blind, for every work with a role.
 
@@ -601,6 +640,10 @@ def _role_warnings(root: Path, data: dict[str, Any]) -> list[str]:
             # `dispatch` builds no worker without one (`usage_error: build mode needs
             # --model`); `[default].model` counts, settings_for lays it under the role.
             lines.append(f"[roles.{role}].model unset: `dispatch --work {work}` needs --model")
+        if kind == "claude" and work.startswith("implement"):
+            gate = _gate_grant_warning(root, role)
+            if gate:
+                lines.append(gate)
         try:
             text = " ".join(prompt.read_text(encoding="utf-8").split())
         except (OSError, UnicodeDecodeError) as exc:
@@ -610,6 +653,16 @@ def _role_warnings(root: Path, data: dict[str, Any]) -> list[str]:
         if missing:
             lines.append(
                 f"{prompt} lacks {missing} -- a worker without them cannot take or answer an order"
+            )
+        trusted = TRUST_RE.search(text)
+        if trusted is None:
+            lines.append(
+                f"{prompt} lacks ORCHESTRATOR = <name> -- a worker without it trusts no sender"
+            )
+        elif trusted.group(1) != ORCHESTRATOR_AGENT:
+            name = trusted.group(1)
+            lines.append(
+                f"{role} trusts {name}, not {ORCHESTRATOR_AGENT}: every order to it needs --from {name}"
             )
     return lines
 

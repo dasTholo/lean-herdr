@@ -797,6 +797,99 @@ def test_a_worker_prompt_without_its_mandatory_sentences_is_named(monkeypatch, r
     assert expected in warnings, warnings
 
 
+def _trusting(repo: Path, name: str | None) -> Path:
+    """The reviewer's prompt trusting `name` -- or, for None, with its ORCHESTRATOR line gone."""
+    prompt = role_prompt_path(repo, "reviewer")
+    line = "" if name is None else f"ORCHESTRATOR = {name}"
+    text = prompt.read_text(encoding="utf-8").replace("ORCHESTRATOR = orch", line)
+    prompt.write_text(text, encoding="utf-8")
+    return prompt
+
+
+def test_a_worker_prompt_without_an_orchestrator_line_is_named(monkeypatch, repo, snapshot):
+    initialised(monkeypatch, repo)
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    prompt = _trusting(repo, None)
+    warnings = workspace_check(root=repo)["warnings"]
+    expected = f"{prompt} lacks ORCHESTRATOR = <name> -- a worker without it trusts no sender"
+    assert expected in warnings, warnings
+
+
+def test_a_worker_that_trusts_orch_is_not_named(monkeypatch, repo, snapshot):
+    initialised(monkeypatch, repo)
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    warnings = workspace_check(root=repo)["warnings"]
+    assert not any("ORCHESTRATOR" in w or " trusts " in w for w in warnings), warnings
+
+
+def test_a_worker_that_trusts_another_sender_is_named_with_the_from_it_needs(
+    monkeypatch, repo, snapshot
+):
+    """A neutral line: `--from supervisor` is a way to run, not a fault (spec C 5)."""
+    initialised(monkeypatch, repo)
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    _trusting(repo, "supervisor")
+    warnings = workspace_check(root=repo)["warnings"]
+    expected = "reviewer trusts supervisor, not orch: every order to it needs --from supervisor"
+    assert expected in warnings, warnings
+    assert not any("lacks ORCHESTRATOR" in w for w in warnings), warnings
+
+
+#: A claude role of the project's own behind an `implement*` work -- the run's `builder-plus`.
+BUILDER_PLUS = (
+    '[routing]\nimplement-plus = "builder-plus"\n\n'
+    '[roles.builder-plus]\nkind = "claude"\nmodel = "opus"\n'
+)
+GATE_LACK = (
+    "claude/builder-plus.json lacks Bash(uv run ruff check:*) and Bash(uv run ruff format:*) "
+    "-- its gate stops at a permission prompt"
+)
+
+
+def _builder_plus(repo: Path, claude: dict) -> None:
+    (repo / SETTINGS_PATH).write_text(BUILDER_PLUS, encoding="utf-8")
+    builder = role_prompt_path(repo, "builder").read_bytes()
+    role_prompt_path(repo, "builder-plus").write_bytes(builder)
+    claude_settings_path(repo, "builder-plus").write_text(json.dumps(claude), encoding="utf-8")
+
+
+def test_a_claude_role_that_implements_without_the_gate_grants_is_named(
+    monkeypatch, repo, snapshot
+):
+    """A copy of an older builder.json: the shared list grants reading forms alone (spec C 10)."""
+    initialised(monkeypatch, repo)
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    _builder_plus(repo, {"permissions": {"deny": ["Bash(git push:*)"]}})
+    warnings = workspace_check(root=repo)["warnings"]
+    assert GATE_LACK in warnings, warnings
+
+
+def test_a_copy_of_the_shipped_builder_file_is_not_named(monkeypatch, repo, snapshot):
+    initialised(monkeypatch, repo)
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    shipped = json.loads(claude_settings_path(repo, "builder").read_text(encoding="utf-8"))
+    _builder_plus(repo, shipped)
+    warnings = workspace_check(root=repo)["warnings"]
+    assert GATE_LACK not in warnings, warnings
+
+
+def test_a_claude_role_that_reviews_needs_no_gate_grants(monkeypatch, repo, snapshot):
+    initialised(monkeypatch, repo)
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    (repo / SETTINGS_PATH).write_text(
+        '[routing]\nreview-plus = "reviewer-plus"\n\n'
+        '[roles.reviewer-plus]\nkind = "claude"\nmodel = "opus"\n',
+        encoding="utf-8",
+    )
+    reviewer = role_prompt_path(repo, "reviewer").read_bytes()
+    role_prompt_path(repo, "reviewer-plus").write_bytes(reviewer)
+    claude_settings_path(repo, "reviewer-plus").write_text(
+        json.dumps({"permissions": {"deny": ["Edit"]}}), encoding="utf-8"
+    )
+    warnings = workspace_check(root=repo)["warnings"]
+    assert not any("its gate stops at a permission prompt" in w for w in warnings), warnings
+
+
 def test_a_role_only_routing_names_is_validated_too(monkeypatch, repo, snapshot):
     """`checkcmd.ROLES` knows four tables; a role behind `[routing]` is one more."""
     initialised(monkeypatch, repo)
