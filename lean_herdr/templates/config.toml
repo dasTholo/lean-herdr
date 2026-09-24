@@ -19,6 +19,7 @@
 # kind  = "opencode"   # claude | opencode -- built-in for THIS role only
 # model = ""           # empty: the first session takes the server's default model;
 #                      # `dispatch orchestrator` still needs --model or this key
+# model = "openrouter/xiaomi/mimo-v2.6-pro"  # instead of "": tested, see README
 
 # [roles.builder]
 # direction = "down"
@@ -30,6 +31,7 @@
 # kind  = "opencode"
 # model = ""           # a DIFFERENT model than the builder: different
 #                      # blind spots is the whole point of the second pass
+# model = "openrouter/xiaomi/mimo-v2.6-pro"  # instead of "": tested, see README
 # shares_reviewed_model = false  # true: a role it reviews shares its model, meant
 
 # [roles.plan-writer]
@@ -76,7 +78,7 @@
 #   model:  --model > $LEAN_HERDR_LLM_MODEL > model
 #           > models.auto.toml model > built-in
 #   effort: --effort > effort > built-in "minimal"
-# model = "z-ai/glm-5.3"              # the judge falls back to this
+# model = "xiaomi/mimo-v2.6-flash"    # the judge falls back to this
 # effort = "minimal"                  # THE GENERATOR ONLY -- not the judge
 #
 # The pre-review judge:

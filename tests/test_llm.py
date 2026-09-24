@@ -1552,3 +1552,8 @@ def test_a_breaking_generator_leaves_the_hint_as_the_message(monkeypatch, capsys
     monkeypatch.setattr(llm, "generate", boom)
     assert llm.main(["generate"]) == 0
     assert capsys.readouterr().out == f"{SUBJECT}\n"
+
+
+def test_the_built_in_model_is_mimo_flash():
+    """The floor of the generator's chain since plan B (spec B 10)."""
+    assert llm.DEFAULT_MODEL == "xiaomi/mimo-v2.6-flash"

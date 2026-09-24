@@ -191,7 +191,7 @@ there is, the judge reads code.
 
     # .lean-ctx/lean-herdr/config.toml -- the durable place
     [llm]
-    model = "z-ai/glm-5.3"              # both
+    model = "xiaomi/mimo-v2.6-flash"    # both
     prereview_model = ""                # the judge only; empty: share `model`
     prereview_effort = "low"            # the judge thinks harder than the formatter
 
@@ -573,6 +573,13 @@ Which model and which runtime each role gets is configured per role, in
     [roles.plan-reviewer]
     kind  = "opencode"
     model = "<a different one>"
+
+A tested pair on OpenRouter, as of 2026-09-24: `openrouter/xiaomi/mimo-v2.6-pro` for the
+orchestrator and the task reviewer -- two endpoints, `xiaomi/fp8` and `deepinfra/fp8`, at one
+price, 0.435/0.87 USD per million tokens in/out, both with `tools` and `reasoning` -- and
+`xiaomi/mimo-v2.6-flash` as the built-in `[llm]` model (0.14/0.28). The template carries the two
+role lines commented out; no role has a built-in model. Orchestrator and reviewer may share it:
+the shared-model warning is about a reviewer and the role it reviews.
 
 `shares_reviewed_model` belongs to the role behind `review` and silences the
 warning for every role it reviews. The role behind `plan-review` is held to the role behind `plan` the same way. It used to be called

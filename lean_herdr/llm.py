@@ -46,14 +46,13 @@ from lean_herdr.settings import (
 )
 from lean_herdr.worktree import find_worktree
 
-#: OpenRouter's slug, z-ai/glm-5.3 since 2026-09-19 (the design measured
-#: google/gemini-3.8-flash, spec 2.2). On worktrunk's rendered prompt both wrote
-#: a valid message: glm-5.3 420 tokens in, 35 out, $0.00074, the sharper body;
-#: gemini-3.8-flash 463 in, 253 out, $0.00065.
+#: OpenRouter's slug, xiaomi/mimo-v2.6-flash since 2026-09-24 (spec B 10); z-ai/glm-5.3 before
+#: it (2026-09-19), google/gemini-3.8-flash first (the design, spec 2.2). On a rendered commit
+#: prompt mimo-v2.6-flash wrote a valid message: 395 tokens in, 18 out, $0.00006 (plan B, task 1, M2).
 #: The floor of the chain, never the decision: `models.auto.toml`, `[llm]` in
 #: .lean-ctx/lean-herdr/config.toml, `$LEAN_HERDR_LLM_MODEL` and the CLI flag
 #: beat it, in that rising order. See the precedence block below.
-DEFAULT_MODEL = "z-ai/glm-5.3"
+DEFAULT_MODEL = "xiaomi/mimo-v2.6-flash"
 MODEL_ENV = "LEAN_HERDR_LLM_MODEL"
 
 # THE TWO CHAINS. This block is the authority; the four other places that
@@ -99,6 +98,7 @@ GENERATE_TIMEOUT_S = 20.0
 #: disabled."); `effort` is not. `minimal` measured at 0 reasoning
 #: tokens, 26x cheaper, and a byte-identical answer (spec 2.2). z-ai/glm-5.3
 #: takes `minimal` as well (2026-09-19: 35 output tokens for a whole message).
+#: So does xiaomi/mimo-v2.6-flash (2026-09-24, plan B, task 1, M2).
 GENERATE_EFFORT = "minimal"
 
 #: The commit generator's standing order, the system message ahead of whatever prompt
@@ -167,7 +167,9 @@ PREREVIEW_MODEL_ENV = "LEAN_HERDR_PREREVIEW_MODEL"
 #:   z-ai/glm-5.3  minimal  print+path, reject every run   0 of 3   0.00038-0.00074
 #:   z-ai/glm-5.3  low      print+path, reject every run   0 of 3   0.00025-0.00042
 #:   gemini        low      all three, reject every run    0 of 3   0.00025-0.00062
-#: No false alarm on either model, so `low` stays. glm-5.3 leaves the
+#: MEASURED 2026-09-24 for mimo, 3 runs per cell (plan B, task 1, M3), low only:
+#:   xiaomi/mimo-v2.6-flash  low  all three, reject every run    0 of 3   0.00003-0.00011
+#: No false alarm on any of the three, so `low` stays. glm-5.3 leaves the
 #: missing test to the reviewer; gemini names it.
 PREREVIEW_EFFORT = "low"
 

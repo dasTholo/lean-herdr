@@ -147,8 +147,8 @@ def serve_line(port: int) -> str:
 def model_ref(model: str) -> dict[str, str] | None:
     """`provider/model[#variant]` as the API's model object; None for the server's default.
 
-    Split at the FIRST slash: `openrouter/z-ai/glm-5.3` is provider `openrouter`,
-    model `z-ai/glm-5.3`. Empty or without a slash -- an orchestrator whose config
+    Split at the FIRST slash: `openrouter/xiaomi/mimo-v2.6-pro` is provider `openrouter`,
+    model `xiaomi/mimo-v2.6-pro`. Empty or without a slash -- an orchestrator whose config
     leaves `model` empty -- the session takes the server's default model.
     """
     base, _, variant = model.strip().partition("#")
