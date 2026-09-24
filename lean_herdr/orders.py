@@ -88,7 +88,8 @@ class Order:
     state: str = ""
     description: str = ""
     after: str | None = None
-    #: The plan run this order belongs to; all four None for an order outside a plan.
+    #: The plan run this order belongs to. Outside a plan `plan`, `plan_task` and `spec` are
+    #: None, and `step` is None or names `implement` or `review` (spec C 7).
     #: `plan_task` is a task number as text ("3") or "branch".
     plan: str | None = None
     step: str | None = None

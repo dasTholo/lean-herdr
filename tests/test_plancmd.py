@@ -191,6 +191,20 @@ def test_plan_orders_are_this_plans_alone_oldest_first(tmp_path):
     assert [o.id for o in plan_orders(SLUG, orders_dir=tmp_path)] == ["o-1", "o-4"]
 
 
+def test_a_planless_order_with_a_step_stays_out_of_every_plan(tmp_path):
+    """`--step implement|review` goes without `--plan` (spec C 7); no plan counts such an order."""
+    for task_id, step in (("o-1", "implement"), ("o-2", "review")):
+        payload = {"to_agent": WORKER, "description": "by hand", "step": step}
+        append(task_id, "created", "orch", payload, orders=tmp_path)
+    assert plan_orders(SLUG, orders_dir=tmp_path) == []
+    assert next_result(ROOT, SLUG, {}, orders_dir=tmp_path, runner=Repo()) == {
+        "ok": True,
+        "step": "plan",
+        "work": "plan",
+        "round": 1,
+    }
+
+
 def test_check_is_ok_with_warnings_alone():
     repo = Repo({f"plan/shop:{PLAN_FILE}": "warned"}, {"warned": WARNED})
     result = check_result(ROOT, SLUG, {}, runner=repo)

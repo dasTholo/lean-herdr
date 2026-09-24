@@ -62,19 +62,31 @@ class OrderRequest:
     spec: str | None = None
 
 
+#: The steps an order outside a plan may name (spec C 7): the log then says what the worker does.
+SOLO_STEPS = ("implement", "review")
+
+
 def plan_flag_problem(
     plan: str | None, step: str | None, plan_task: str | None, spec: str | None
 ) -> str | None:
     """Why these plan fields cannot go on an order -- None when they can.
 
-    All four absent is an order outside a plan. Otherwise `plan` and `step` come
-    together, `plan_task` belongs to `implement` and `review` and only to them, and
-    `spec` belongs to `plan` and only to it. One producer for `dispatch.missing_flags`
-    and `create_order` (M3).
+    Without `plan` an order may name `implement` or `review` as its step and nothing else of
+    a plan (spec C 7). With it, `plan` and `step` come together, `plan_task` belongs to
+    `implement` and `review` and only to them, and `spec` belongs to `plan` and only to it.
+    One producer for `dispatch.missing_flags` and `create_order` (M3).
     """
-    if plan is None and step is None and plan_task is None and spec is None:
-        return None
-    if plan is None or step is None:
+    if plan is None:
+        if plan_task is not None:
+            return "--plan-task needs --plan"
+        if spec is not None:
+            return "--spec needs --plan"
+        if step is None or step in SOLO_STEPS:
+            return None
+        if step in PLAN_STEPS:
+            return f"--step {step} needs --plan"
+        return f"--step {step!r} is none of {', '.join(PLAN_STEPS)}"
+    if step is None:
         return "--plan and --step go together"
     if not PLAN_SLUG_RE.fullmatch(plan):
         return f"--plan {plan!r} is no plan slug ({PLAN_SLUG_RE.pattern})"

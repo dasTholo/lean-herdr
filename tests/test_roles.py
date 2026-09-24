@@ -150,3 +150,8 @@ def test_orchestrator_gives_every_wait_a_shell_timeout():
         "keep N at most the cap minus 60000 and repeat the wait with the same task id until it ends.",
     ):
         assert part in text, part
+
+
+def test_orchestrator_names_the_step_of_an_order_outside_a_plan():
+    text = " ".join((ROLES / "orchestrator.md").read_text(encoding="utf-8").split())
+    assert "`--step implement` or `--step review`" in text

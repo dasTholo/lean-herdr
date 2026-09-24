@@ -1036,6 +1036,14 @@ def test_main_refuses_bad_plan_flags_before_the_log(main_root, capsys):
     assert task_ids(orders=state_dir(main_root)) == []
 
 
+def test_main_writes_an_order_outside_a_plan_with_its_step(main_root, capsys):
+    main(["order", "--to", WORKER, "--message", "x", "--step", "review"])
+    answer = _one_json_line(capsys)
+    assert answer["ok"] is True
+    order = fold(read_events(answer["task_id"], orders=state_dir(main_root)))
+    assert (order.plan, order.step, order.plan_task) == (None, "review", None)
+
+
 @pytest.mark.parametrize(
     "argv",
     [

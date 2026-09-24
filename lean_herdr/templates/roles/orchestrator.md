@@ -32,6 +32,10 @@ environment, and anything else reaches nobody.
 the predecessor in the description: the worker then gets that order's own
 closing words, verbatim and at no extra cost.
 
+An order outside a plan may name its step: `--step implement` or
+`--step review` says in the log what the worker does. `--plan-task` and
+`--spec` belong to an order of a plan alone.
+
 The answer carries `task_id`. That id is your handle on the order — remember
 it, it appears in every further step.
 

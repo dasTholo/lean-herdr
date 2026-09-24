@@ -760,7 +760,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--step",
         default=None,
-        help="only with `order --plan`: plan | plan-review | implement | review",
+        help="only with `order`: plan | plan-review | implement | review; without --plan implement | review",
     )
     p.add_argument(
         "--plan-task", default=None, help="only with `order --plan`: the task number, or branch"

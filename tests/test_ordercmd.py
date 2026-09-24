@@ -20,7 +20,16 @@ SLUG = r"(?=.{1,12}\Z)[a-z][a-z0-9]*(?:-[a-z0-9]+)*"
         (("shop", "implement", "3", None), None),
         (("shop", "review", "branch", None), None),
         (("shop", None, None, None), "--plan and --step go together"),
-        ((None, "implement", "3", None), "--plan and --step go together"),
+        ((None, "implement", "3", None), "--plan-task needs --plan"),
+        ((None, "implement", None, None), None),
+        ((None, "review", None, None), None),
+        ((None, "plan", None, None), "--step plan needs --plan"),
+        ((None, "plan-review", None, None), "--step plan-review needs --plan"),
+        ((None, None, None, "s.md"), "--spec needs --plan"),
+        (
+            (None, "merge", None, None),
+            "--step 'merge' is none of plan, plan-review, implement, review",
+        ),
         (("Shop", "plan", None, "s.md"), f"--plan 'Shop' is no plan slug ({SLUG})"),
         (
             ("a-slug-far-too-long", "plan", None, "s.md"),
@@ -74,3 +83,14 @@ def test_bad_plan_flags_write_nothing(tmp_path):
     )
     assert result == {"ok": False, "error": "usage_error: --plan and --step go together"}
     assert task_ids(orders=tmp_path) == []
+
+
+def test_an_order_outside_a_plan_may_name_its_step(tmp_path):
+    """The log says what the worker does, without a plan around it (spec C 7)."""
+    result = create_order(
+        OrderRequest(to_agent=WORKER, message="build foo", step="review"),
+        root=ROOT,
+        orders_dir=tmp_path,
+    )
+    order = fold(read_events(result["task_id"], orders=tmp_path))
+    assert (order.plan, order.step, order.plan_task, order.spec) == (None, "review", None, None)
