@@ -200,6 +200,11 @@ Then, in every project that uses it:
 It also runs `lean-md skill install` again for `lmd-writing-plans` and `lmd-brainstorm`;
 lean-md refreshes only the seeds nobody edited. Commit what it changed, on `main`.
 
+A role of your own whose claude file copies an older `builder.json` needs the lint command's and the
+formatter's writing forms in its own `allow` now -- see "After an update" in the README. A cheaper
+model for mechanical steps is a role of its own; the README's "A cheaper role for mechanical work"
+walks through the config, the prompt and the claude file.
+
 If that rewrote `.config/wt.toml`, the changed gate command needs a fresh
 `wt config approvals add` (`--yes` without a terminal) -- until then worktrunk
 skips it silently.

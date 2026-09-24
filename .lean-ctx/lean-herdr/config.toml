@@ -54,6 +54,16 @@
 # rename    = "refactorer"   # a work of your own: needs [roles.refactorer],
 #                            # roles/refactorer.md, and its opencode agent
 #                            # block or claude/refactorer.json
+# setup     = "controller-lite"  # mechanical steps (uv init, cp) on a cheaper
+#                                # model: a reused worker keeps its model, so
+#                                # that is a role of its own -- README, "A
+#                                # cheaper role for mechanical work"
+
+# [roles.controller-lite]
+# kind  = "claude"
+# model = "sonnet"     # needs roles/controller-lite.md and
+#                      # claude/controller-lite.json: copies of the
+#                      # builder's, the two gate lines of its `allow` included
 
 # [llm]
 # Read by lean_herdr/llm.py alone: the commit generator worktrunk calls

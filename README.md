@@ -121,7 +121,7 @@ Orders live in an append-only, hash-chained event log under
 `<lean-ctx data dir>/lean-herdr/<repo>/orders/`. Every process writes; no
 registration, no MCP identity, no cleanup. The orchestrator drives it with
 
-    lean-herdr dispatch order    --to <agent> [--after o-…] --message "…"
+    lean-herdr dispatch order    --to <agent> [--step implement|review] [--after o-…] --message "…"
     lean-herdr dispatch order    --to <agent> --plan <slug> --step plan|plan-review|implement|review \
                                      [--plan-task N|branch] [--spec <path>] [--after o-…] --message "…"
     lean-herdr dispatch answer   --task-id o-… --message "…"
@@ -143,6 +143,21 @@ report still succeeds. A plan run reads them:
 
 Nothing removes an order. A non-terminal one left lying is the evidence
 that a run broke off; `cancel` closes it.
+
+An order outside a plan may carry `--step implement` or `--step review`: the log then names what
+the worker does, and no plan counts it. `--plan-task` and `--spec` need `--plan`.
+
+Every answer of a wait call carries `bound`: `true` when the opencode worker's session was bound
+to its agent for the provider choice, `false` when that was tried and failed, `null` when there
+was nothing to bind -- a claude worker, or no session file. A second wait on an order its worker
+already started rings nobody: the bell would queue a second turn behind the running one. Split a
+long wait into pieces this way when the shell tool caps its timeout.
+
+A task's commit message reaches the commit through `.lean-ctx/lean-herdr/.tmp-commit-hint`: the
+builder writes it right before `wt step commit`, and `lean-herdr llm generate` takes it as the
+subject line, writes only the body and deletes the file. Without an answer from the model the
+hint alone is the message. A hint older than ten minutes is deleted unread -- it belongs to a
+commit that never reached the generator.
 
 The wait call for a builder takes `--prereview`. A small model then reads the
 branch diff -- `wt step diff`: committed, staged, unstaged and untracked
@@ -355,10 +370,10 @@ and the Python pack under `.lean-ctx/lean-md/`, and `opencode.jsonc`, `.claude/s
 owners look for them. An existing file is skipped and named in the result;
 `--force` overwrites. It needs a git repository and does not create one.
 
-Five of them carry this project's own commands: `.config/wt.toml` runs
-them as the pre-merge gate, `.claude/settings.json` and `opencode.jsonc`
-let the builder run the same two first, and the plan template and the
-recipes bake them into every task's gate. Name them on the first run:
+Several of them carry this project's own commands: `.config/wt.toml` runs them as the pre-merge
+gate, `opencode.jsonc`, `.claude/settings.json` and `.lean-ctx/lean-herdr/claude/builder.json`
+let the builder run the same two first and the task reviewer run them without writing, and the
+plan template and the recipes bake them into every task's gate. Name them on the first run:
 
     lean-herdr workspace init --test "cargo test" --lint "cargo clippy"
 
@@ -379,14 +394,25 @@ else in lean-herdr writes to it.
 
 A claude worker also gets `--settings .lean-ctx/lean-herdr/claude/<role>.json`
 beside `.claude/settings.json`. Claude Code merges the permission lists of
-every source and a `deny` beats every `allow`, so a role file can only
-narrow: `builder.json` and `plan-writer.json` deny `git push`, `wt merge` and
-`wt step push`; `reviewer.json` and `plan-reviewer.json` take back the editors,
-`git add`, `git commit`, `wt step commit` and lean-ctx's three write tools and deny
-the same three; `orchestrator.json` takes back the editors and lean-ctx's three
-write tools too and denies `herdr agent` and `herdr pane` -- the orchestrator sends no
-key into a worker's pane -- leaving Bash open for `lean-herdr dispatch`,
+every source and a `deny` beats every `allow`. `.claude/settings.json` grants
+every claude worker the lint command and the formatter in their reading forms
+only -- the bare lint command and `uv run ruff format --check`; the writing
+forms, the lint command with any flag (`--fix` included) and a bare
+`uv run ruff format`, stand in `builder.json` alone. `builder.json` and
+`plan-writer.json` deny `git push`, `wt merge` and `wt step push`;
+`reviewer.json` and `plan-reviewer.json` take back the editors, `git add`,
+`git commit`, `wt step commit` and lean-ctx's three write tools and deny the
+same three -- the task reviewer keeps the reading lint and format forms and
+runs the done-bar itself, `plan-reviewer.json` takes them back too;
+`orchestrator.json` takes back the editors and lean-ctx's three write tools
+and denies `herdr agent` and `herdr pane` -- the orchestrator sends no key into
+a worker's pane -- leaving Bash open for `lean-herdr dispatch`,
 `lean-herdr plan`, the rest of `herdr` and `wt`.
+
+Every role file also sets `"language": "English"`: a claude worker reads the operator's own
+`~/.claude/settings.json` too, and what it writes lands in the order log and the commits. The
+role prompts and briefs ask for English as well -- for opencode they are the only lever.
+
 An opencode worker gets the same per role from its block in
 `opencode.jsonc`. `dispatch` refuses a role whose prompt, opencode block or
 claude file is missing, before it opens a worktree or a pane.
@@ -439,6 +465,22 @@ What it does NOT do is repair your machine. The three lean-ctx approvals,
 the worktrunk hook approval and the Herdr plugin registration are reported
 as `warnings` and stay yours to grant; [INSTALL.md](INSTALL.md) names each one.
 
+### After an update
+
+Run `lean-herdr workspace init --update` after every update of lean-herdr: it rewrites the files
+nobody edited and names the rest. Since the done-bar change, `.claude/settings.json` grants every
+claude worker the lint command and the formatter in their reading forms only; the writing forms
+moved into `.lean-ctx/lean-herdr/claude/builder.json`. A role of your own whose claude file is a
+copy of an older `builder.json` has to carry the two lines itself, `<lint>` being your lint
+command:
+
+    "allow": ["Bash(<lint>:*)", "Bash(uv run ruff format:*)"]
+
+Without them its gate stops at a permission prompt nobody answers; `workspace check` names every
+such role behind an `implement` work. The task reviewer now runs the done-bar in its reading forms
+itself, on both runtimes; the plan reviewer runs none of it. For a cheaper model on mechanical
+steps, see [A cheaper role for mechanical work](#a-cheaper-role-for-mechanical-work).
+
 ## Bootstrap
 
 The orchestrator does not start itself. Once per Herdr server — the
@@ -466,6 +508,8 @@ the workspace the key was pressed in.
 still stamps `orch`: pass `--from <name>` on every `order`, `answer` and
 `cancel` call, and set `ORCHESTRATOR = <name>` in all four role files. The
 four must agree, or every order is refused.
+`lean-herdr workspace check` names every worker prompt that trusts another name than `orch`,
+with the `--from` its orders need, and every prompt without an `ORCHESTRATOR =` line.
 
 That rename turns one test red:
 `tests/test_roles.py::test_the_role_prompts_trust_the_name_dispatch_actually_stamps`
@@ -570,3 +614,31 @@ its runtime, its file or a sentence the worker cannot run without.
 
 An unknown key, a wrong direction or a `name_template` without `{role}` and
 `{branch}` are errors and are reported — never silently reset to the default.
+
+### A cheaper role for mechanical work
+
+The model belongs to the role. A reused worker keeps it -- `/clear` does not change it -- and
+`--model` on `dispatch` counts only when the worker is built. A cheaper model for mechanical steps
+(`uv init`, copying files) is therefore a role of its own behind a work of its own:
+
+    [routing]
+    setup = "controller-lite"
+
+    [roles.controller-lite]
+    kind  = "claude"
+    model = "sonnet"
+
+- `.lean-ctx/lean-herdr/roles/controller-lite.md`: a copy of `roles/builder.md`, its order narrowed
+  to the mechanical work;
+- `.lean-ctx/lean-herdr/claude/controller-lite.json`: a copy of `claude/builder.json`, the two gate
+  lines of its `allow` included.
+
+`lean-herdr dispatch --work setup --worktree <branch>` then builds `controller-lite-<branch>`, and
+`lean-herdr dispatch order --to controller-lite-<branch> --step implement --message "…"` hands it the
+step. `lean-herdr workspace check` names what such a role lacks: an unset `kind` or `model`, a
+missing prompt or claude file, a sentence the worker cannot run without, and a prompt that trusts
+another sender than `orch` -- then every order to it needs `--from <name>`. Behind a work whose name
+starts with `implement` it also names a claude file without the gate's writing forms.
+
+The price: every role is an agent of its own, in a pane of its own. Two roles in the same worktree
+see the same files, not the same conversation.
