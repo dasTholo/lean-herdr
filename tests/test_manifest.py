@@ -1,3 +1,4 @@
+import ast
 import importlib
 import shutil
 import subprocess
@@ -12,6 +13,12 @@ from lean_herdr.workspace.templating import LAYOUT
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "lean_herdr" / "plugin" / "herdr-plugin.toml"
+
+#: The only modules left flat in lean_herdr/ (spec A0 §2). Every other module lives in a subpackage.
+FLAT = {"__init__.py", "__main__.py", "cli.py", "settings.py"}
+
+#: Every Python package under lean_herdr/. Named, not globbed: templates/ and plugin/ are data.
+PACKAGES = {"adapters", "orders", "workers", "plan", "workspace", "llm", "herdrplugin", "providers"}
 
 #: The one line that turns this package into the `lean-herdr` an operator
 #: and every role prompt actually type.
@@ -109,6 +116,34 @@ def test_python_m_from_the_checkout_still_reaches_the_handlers():
     assert "unknown subcommand" in proc.stderr
 
 
+def test_the_plugin_directory_holds_the_manifest_and_nothing_else():
+    """herdr links this directory: no `__init__.py`, no module, no `__pycache__` in it (spec A0 P5)."""
+    assert sorted(path.name for path in MANIFEST.parent.iterdir()) == ["herdr-plugin.toml"]
+
+
+def test_no_module_lies_flat_in_the_package_but_four():
+    """The layout of spec A0 §2: a new module goes into its subpackage."""
+    assert {path.name for path in (ROOT / "lean_herdr").glob("*.py")} == FLAT
+
+
+def test_the_packages_are_named_and_the_new_ones_import_nothing():
+    """One `__init__.py` per package, and the new ones stay empty (P3): a package loads no module."""
+    package = ROOT / "lean_herdr"
+    assert {path.parent.name for path in package.glob("*/__init__.py")} == PACKAGES
+    for name in sorted(PACKAGES - {"providers"}):
+        tree = ast.parse((package / name / "__init__.py").read_text(encoding="utf-8"))
+        imports = [node for node in ast.walk(tree) if isinstance(node, ast.Import | ast.ImportFrom)]
+        assert not imports, name
+
+
+def test_the_templates_resolve_from_the_package_root():
+    """`TEMPLATES` hangs on lean_herdr/, not on templating.py's own directory (spec A0 P6)."""
+    from lean_herdr.workspace.templating import TEMPLATES
+
+    assert TEMPLATES == ROOT / "lean_herdr" / "templates"
+    assert (TEMPLATES / "config.toml").is_file()
+
+
 def test_the_entry_point_still_points_at_a_callable_main():
     """`lean-herdr <verb>` is the ONLY way in outside this checkout.
 
@@ -133,7 +168,8 @@ def test_the_wheel_ships_the_templates(tmp_path):
     nothing in this tree would notice `lean_herdr/templates/` dropping out
     of the build -- `init` reads them off the source checkout in every
     other test. It would break only in an installed environment, and only
-    on the one call that is supposed to set a project up.
+    on the one call that is supposed to set a project up. It also holds that
+    plugin/ ships no Python: herdr links that directory (spec A0 P5).
 
     Marked `integration` because a real build costs seconds; every other
     test in this suite runs in milliseconds.
@@ -155,6 +191,10 @@ def test_the_wheel_ships_the_templates(tmp_path):
     wanted = {f"lean_herdr/templates/{name}" for name in LAYOUT}
     wanted.add("lean_herdr/plugin/herdr-plugin.toml")
     assert wanted <= shipped, sorted(wanted - shipped)
+    plugin_code = sorted(
+        name for name in shipped if name.startswith("lean_herdr/plugin/") and name.endswith(".py")
+    )
+    assert not plugin_code, plugin_code
 
 
 @pytest.mark.integration
