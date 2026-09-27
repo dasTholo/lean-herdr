@@ -1523,10 +1523,10 @@ def test_an_agent_name_of_exactly_32_characters_still_dispatches(monkeypatch, tm
     assert len(seen) == 1
 
 
-def test_the_worker_bin_is_exported_in_the_pane_before_the_agent_starts(world, tmp_path):
+def test_a_worker_bin_directory_types_no_path_line(world, tmp_path):
+    """`pylsp` comes with the install now: the pane's PATH stays what its shell built."""
     h_proc, path = world
-    bin_dir = tmp_path / ".lean-ctx" / "lean-herdr" / "bin"
-    bin_dir.mkdir(parents=True)
+    (tmp_path / ".lean-ctx" / "lean-herdr" / "bin").mkdir(parents=True)
     path.write_text(json.dumps(registry()), encoding="utf-8")
     dispatch(
         req(),
@@ -1535,12 +1535,9 @@ def test_the_worker_bin_is_exported_in_the_pane_before_the_agent_starts(world, t
         registry_path=path,
         waiter=lambda *a, **kw: AGENT_ID,
     )
-    verbs = [call[1:3] for call in h_proc.calls]
-    run = verbs.index(["pane", "run"])
-    assert verbs.index(["pane", "split"]) < run < verbs.index(["agent", "start"])
-    assert h_proc.calls[run][3:] == ["w1:p6", f'export PATH={shlex.quote(str(bin_dir))}:"$PATH"']
-    split = h_proc.calls[verbs.index(["pane", "split"])]
-    assert not any(arg.startswith("PATH=") for arg in split), "zsh would push an --env PATH back"
+    assert not any(call[1:3] == ["pane", "run"] for call in h_proc.calls)
+    split = h_proc.calls[[call[1:3] for call in h_proc.calls].index(["pane", "split"])]
+    assert not any(arg.startswith("PATH=") for arg in split)
 
 
 def test_without_a_worker_bin_nothing_is_typed_into_the_pane(world, tmp_path):
@@ -1554,23 +1551,6 @@ def test_without_a_worker_bin_nothing_is_typed_into_the_pane(world, tmp_path):
         waiter=lambda *a, **kw: AGENT_ID,
     )
     assert not any(call[1:3] == ["pane", "run"] for call in h_proc.calls)
-
-
-def test_a_failed_path_export_starts_no_agent(world, tmp_path):
-    h_proc, path = world
-    (tmp_path / ".lean-ctx" / "lean-herdr" / "bin").mkdir(parents=True)
-    h_proc.replies[("pane", "run")] = Completed(returncode=1, stderr="pane not found")
-    path.write_text(json.dumps(registry()), encoding="utf-8")
-    result = dispatch(
-        req(),
-        herdr=Herdr(runner=h_proc),
-        root=tmp_path,
-        registry_path=path,
-        waiter=lambda *a, **kw: AGENT_ID,
-    )
-    assert result["ok"] is False
-    assert result.get("error") == "pane_run_failed"
-    assert not any(call[1:3] == ["agent", "start"] for call in h_proc.calls)
 
 
 # -- opencode's server ---------------------------------------------------------------
@@ -1608,9 +1588,7 @@ def test_an_opencode_worker_gets_its_config_on_the_split_and_its_password_by_fil
     assert opencode_server.seen[0][2] == secret, "the server is asked with the pane's password"
 
 
-def test_the_path_line_comes_first_then_the_password_then_the_server(
-    world, opencode_server, tmp_path
-):
+def test_the_password_line_comes_first_then_the_server(world, opencode_server, tmp_path):
     h_proc, path = world
     (tmp_path / ".lean-ctx" / "lean-herdr" / "bin").mkdir(parents=True)
     path.write_text(json.dumps(registry()), encoding="utf-8")
@@ -1622,8 +1600,8 @@ def test_the_path_line_comes_first_then_the_password_then_the_server(
         waiter=lambda *a, **kw: AGENT_ID,
     )
     lines = pane_lines(h_proc)
-    assert [line.split("=")[0] for line in lines[:2]] == ["export PATH", f"export {PASSWORD_ENV}"]
-    assert lines[2:] == [serve_line(opencode_server.port)]
+    assert lines[0].startswith(f"export {PASSWORD_ENV}=")
+    assert lines[1:] == [serve_line(opencode_server.port)]
     verbs = [c[1:3] for c in h_proc.calls]
     runs = [i for i, verb in enumerate(verbs) if verb == ["pane", "run"]]
     assert verbs.index(["pane", "split"]) < runs[0] and runs[-1] < verbs.index(["agent", "start"])

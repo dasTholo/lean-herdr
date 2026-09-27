@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import shlex
 import sys
 import time
 from collections.abc import Callable
@@ -104,10 +103,6 @@ LOG_COMMANDS = ("order", "answer", "cancel", "remember")
 #: herdr's agent names are `[a-z][a-z0-9_-]{0,31}`: 32 characters at most. A longer
 #: name is refused by herdr after the pane already exists, so `_build` checks first.
 HERDR_NAME_MAX = 32
-
-#: A project's own binaries for its workers -- `bin/pylsp` for Python. Present, the
-#: directory goes in front of the worker pane's PATH; absent, the PATH stays as it is.
-WORKER_BIN = Path(".lean-ctx") / "lean-herdr" / "bin"
 
 
 @dataclass(frozen=True)
@@ -340,16 +335,9 @@ def dispatch(
         if not pane:
             return _result(False, None, None, error="pane_split_failed")
 
-        bin_dir = root / WORKER_BIN
-        # Typed into the pane's shell rather than passed as `pane split --env PATH=...`:
-        # zsh's startup files put their own directories in front of an inherited PATH,
-        # and a line typed right after the split runs after them (measured 2026-09-15).
-        # The agent and its lean-ctx server inherit the result. POSIX syntax: zsh, bash.
-        # The password line follows, both before the server; either failing starts nothing.
-        path_line = f'export PATH={shlex.quote(str(bin_dir))}:"$PATH"' if bin_dir.is_dir() else ""
-        for line in (path_line, launch.setup):
-            if line and not herdr.pane_run(pane, line):
-                return _result(False, pane, None, error="pane_run_failed")
+        # The password line, typed before the server starts; failing, it starts nothing.
+        if launch.setup and not herdr.pane_run(pane, launch.setup):
+            return _result(False, pane, None, error="pane_run_failed")
         started = opencode.start(
             herdr,
             name,
