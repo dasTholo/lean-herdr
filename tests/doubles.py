@@ -15,10 +15,12 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, NoReturn, cast
 
 from lean_herdr.settings import claude_settings_path, role_prompt_path
+from lean_herdr.workers.layout import LABELS, MIDDLE, ORCH_LABEL, RIGHT
 from lean_herdr.workspace.templating import DEFAULT_VALUES, render
 
 
@@ -64,6 +66,251 @@ class Completed:
     stderr: str = ""
 
 
+@dataclass(frozen=True)
+class _Leaf:
+    pane: str
+
+
+@dataclass(frozen=True)
+class _Split:
+    direction: str
+    ratio: float
+    first: _Leaf | _Split
+    second: _Leaf | _Split
+
+
+_Node = _Leaf | _Split
+
+#: pane -> (x, y, width, height)
+Rect = tuple[int, int, int, int]
+
+#: What herdr answers for a pane it does not know: exit 1, nothing on stdout.
+UNKNOWN_PANE = Completed(returncode=1, stderr="pane_not_found")
+
+
+def _keep(size: int, ratio: float) -> int:
+    """The cells the split pane keeps, rounded half up: 0.5 of 323 keeps 162, 0.6 of 162
+    keeps 97, 0.5 of 81 keeps 41 (spec A, M2 and M4)."""
+    return int(size * ratio + 0.5)
+
+
+def _swapped(node: _Node, pane: str, new: _Node | None) -> _Node | None:
+    """`node` with the leaf of `pane` replaced by `new`; None removes it, and its sibling
+    takes the parent's place -- a closed pane's space goes to its neighbour."""
+    if isinstance(node, _Leaf):
+        return new if node.pane == pane else node
+    first = _swapped(node.first, pane, new)
+    second = _swapped(node.second, pane, new)
+    if first is None:
+        return second
+    if second is None:
+        return first
+    return _Split(node.direction, node.ratio, first, second)
+
+
+def _renamed(node: _Node, names: dict[str, str]) -> _Node:
+    if isinstance(node, _Leaf):
+        return _Leaf(names.get(node.pane, node.pane))
+    return _Split(
+        node.direction, node.ratio, _renamed(node.first, names), _renamed(node.second, names)
+    )
+
+
+def _rects(node: _Node, x: int, y: int, width: int, height: int, out: dict[str, Rect]) -> None:
+    if isinstance(node, _Leaf):
+        out[node.pane] = (x, y, width, height)
+        return
+    if node.direction == "right":
+        keep = _keep(width, node.ratio)
+        _rects(node.first, x, y, keep, height, out)
+        _rects(node.second, x + keep, y, width - keep, height, out)
+    else:
+        keep = _keep(height, node.ratio)
+        _rects(node.first, x, y, width, keep, out)
+        _rects(node.second, x, y + keep, width, height - keep, out)
+
+
+def _flag(args: list[str], name: str) -> str | None:
+    """The value after `name` in `args`, None when it is not there."""
+    return args[args.index(name) + 1] if name in args[:-1] else None
+
+
+@dataclass
+class FakeLayout:
+    """herdr's panes as one split tree per tab: a layout test checks geometry, not argv.
+
+    Hung into a FakeProc (`FakeProc(layout=...)`) it answers `pane layout | list | split |
+    close | swap | rename`, `workspace list | create` and -- with `agents` set -- `agent
+    list`; `FakeProc.replies` still win over it. The geometry is herdr 0.9.1's as measured
+    (spec A 7): `--ratio` is the share the split pane keeps, rounded half up; a closed
+    pane's space goes to its sibling; a swap trades places, and each pane keeps its id,
+    cwd and env. Ids count up across workspaces and panes: `w1`, `w1:p2`, `w1:p3`, ...
+    """
+
+    width: int = 323
+    height: int = 81
+    #: What `agent list` answers; None leaves it to FakeProc.
+    agents: list[dict[str, Any]] | None = None
+    #: tab id -> (workspace id, the tab's split tree)
+    tabs: dict[str, tuple[str, _Node]] = field(default_factory=dict)
+    #: pane id -> workspace_id, tab_id, label, cwd, env
+    panes: dict[str, dict[str, Any]] = field(default_factory=dict)
+    counter: int = 0
+
+    def _new_pane(self, workspace: str, tab: str, cwd: str, env: dict[str, str]) -> str:
+        self.counter += 1
+        pane = f"{workspace}:p{self.counter}"
+        self.panes[pane] = {
+            "workspace_id": workspace,
+            "tab_id": tab,
+            "label": "",
+            "cwd": cwd,
+            "env": env,
+        }
+        return pane
+
+    def add_workspace(self, cwd: str) -> tuple[str, str]:
+        """A workspace as `workspace create` makes it: one tab, one pane -- (workspace, pane)."""
+        self.counter += 1
+        workspace = f"w{self.counter}"
+        return workspace, self.add_tab(workspace, cwd)
+
+    def add_tab(self, workspace: str, cwd: str) -> str:
+        """One more tab in `workspace`, holding one pane -- that pane."""
+        count = sum(1 for owner, _tree in self.tabs.values() if owner == workspace)
+        tab = f"{workspace}:t{count + 1}"
+        pane = self._new_pane(workspace, tab, cwd, {})
+        self.tabs[tab] = (workspace, _Leaf(pane))
+        return pane
+
+    def three_columns(self, cwd: str) -> tuple[str, str, str, str]:
+        """Spec A 2.2's skeleton, built the way `build_skeleton` builds it, no agent in it:
+        (workspace, orch slot, middle placeholder, right placeholder) -- in a fresh
+        FakeLayout `w1`, `w1:p4`, `w1:p2`, `w1:p3`, 97 / 65 / 161 columns wide."""
+        workspace, root = self.add_workspace(cwd)
+        right = self.split(root, "right", 0.5, cwd, {})
+        orch = self.split(root, "right", 0.6, cwd, {})
+        assert right is not None and orch is not None
+        self.swap(orch, root)
+        self.rename(orch, ORCH_LABEL)
+        self.rename(root, LABELS[MIDDLE])
+        self.rename(right, LABELS[RIGHT])
+        return workspace, orch, root, right
+
+    def split(
+        self, pane: str, direction: str, ratio: float, cwd: str, env: dict[str, str]
+    ) -> str | None:
+        info = self.panes.get(pane)
+        if info is None:
+            return None
+        new = self._new_pane(info["workspace_id"], info["tab_id"], cwd, env)
+        workspace, tree = self.tabs[info["tab_id"]]
+        grown = _swapped(tree, pane, _Split(direction, ratio, _Leaf(pane), _Leaf(new)))
+        assert grown is not None
+        self.tabs[info["tab_id"]] = (workspace, grown)
+        return new
+
+    def close(self, pane: str) -> bool:
+        info = self.panes.pop(pane, None)
+        if info is None:
+            return False
+        workspace, tree = self.tabs[info["tab_id"]]
+        rest = _swapped(tree, pane, None)
+        if rest is None:
+            del self.tabs[info["tab_id"]]
+        else:
+            self.tabs[info["tab_id"]] = (workspace, rest)
+        return True
+
+    def swap(self, source: str, target: str) -> bool:
+        first, second = self.panes.get(source), self.panes.get(target)
+        if first is None or second is None or first["tab_id"] != second["tab_id"]:
+            return False
+        workspace, tree = self.tabs[first["tab_id"]]
+        self.tabs[first["tab_id"]] = (workspace, _renamed(tree, {source: target, target: source}))
+        return True
+
+    def rename(self, pane: str, label: str) -> bool:
+        if pane not in self.panes:
+            return False
+        self.panes[pane]["label"] = label
+        return True
+
+    def rects_of(self, pane: str) -> dict[str, Rect]:
+        """pane -> (x, y, width, height) for every pane in the tab of `pane`."""
+        out: dict[str, Rect] = {}
+        _rects(self.tabs[self.panes[pane]["tab_id"]][1], 0, 0, self.width, self.height, out)
+        return out
+
+    def handle(self, args: list[str]) -> Any:
+        """The reply to `herdr <args>`, or None when this is none of the commands above."""
+        verb = tuple(args[:2])
+        if verb == ("agent", "list"):
+            return None if self.agents is None else {"result": {"agents": list(self.agents)}}
+        if verb == ("workspace", "list"):
+            owners = sorted({owner for owner, _tree in self.tabs.values()})
+            return {
+                "result": {"workspaces": [{"workspace_id": w, "worktree": None} for w in owners]}
+            }
+        if verb == ("workspace", "create"):
+            workspace, _pane = self.add_workspace(_flag(args, "--cwd") or "")
+            return {"result": {"workspace": {"workspace_id": workspace}}}
+        if verb == ("pane", "list"):
+            owner = _flag(args, "--workspace")
+            panes = [
+                {
+                    "pane_id": pane,
+                    "workspace_id": info["workspace_id"],
+                    "tab_id": info["tab_id"],
+                    "label": info["label"] or None,
+                    "cwd": info["cwd"],
+                }
+                for pane, info in self.panes.items()
+                if owner in (None, info["workspace_id"])
+            ]
+            return {"result": {"panes": panes}}
+        if verb == ("pane", "layout"):
+            return self._layout(_flag(args, "--pane") or "")
+        if verb == ("pane", "split"):
+            env = dict(pair.split("=", 1) for flag, pair in pairwise(args) if flag == "--env")
+            new = self.split(
+                _flag(args, "--pane") or "",
+                _flag(args, "--direction") or "right",
+                float(_flag(args, "--ratio") or 0.5),
+                _flag(args, "--cwd") or "",
+                env,
+            )
+            return UNKNOWN_PANE if new is None else {"result": {"pane": {"pane_id": new}}}
+        if verb == ("pane", "close"):
+            done = self.close(args[2])
+        elif verb == ("pane", "swap"):
+            done = self.swap(_flag(args, "--source-pane") or "", _flag(args, "--target-pane") or "")
+        elif verb == ("pane", "rename"):
+            done = self.rename(args[2], " ".join(args[3:]))
+        else:
+            return None
+        return {"result": {"type": "ok"}} if done else UNKNOWN_PANE
+
+    def _layout(self, pane: str) -> Any:
+        info = self.panes.get(pane)
+        if info is None:
+            return UNKNOWN_PANE
+        rects = [
+            {"pane_id": p, "focused": p == pane, "rect": {"x": x, "y": y, "width": w, "height": h}}
+            for p, (x, y, w, h) in self.rects_of(pane).items()
+        ]
+        snapshot = {
+            "workspace_id": info["workspace_id"],
+            "tab_id": info["tab_id"],
+            "zoomed": False,
+            "area": {"x": 0, "y": 0, "width": self.width, "height": self.height},
+            "focused_pane_id": pane,
+            "panes": rects,
+            "splits": [],
+        }
+        return {"result": {"type": "pane_layout", "layout": snapshot}}
+
+
 @dataclass
 class FakeProc:
     """Replaces subprocess.run. `replies` maps an argument prefix to a reply.
@@ -73,13 +320,15 @@ class FakeProc:
     else through json.dumps -- otherwise an error line such as
     `error: -32602: ...` could not be faked, because json.dumps would wrap it
     in quotes. A reply that already is a `Completed` passes through untouched,
-    so an exit code and stderr can be faked too.
+    so an exit code and stderr can be faked too. A `layout` answers what
+    `replies` does not name of herdr's layout commands (FakeLayout).
     """
 
     replies: dict[tuple[str, ...], Any] = field(default_factory=dict)
     calls: list[list[str]] = field(default_factory=list)
     raises: Exception | None = None
     default: Any = field(default_factory=dict)
+    layout: FakeLayout | None = None
 
     @staticmethod
     def _stdout(reply: Any) -> str:
@@ -96,6 +345,10 @@ class FakeProc:
         for prefix, reply in self.replies.items():
             if tuple(cmd[1 : 1 + len(prefix)]) == prefix:
                 return self._completed(reply)
+        if self.layout is not None:
+            answer = self.layout.handle(cmd[1:])
+            if answer is not None:
+                return self._completed(answer)
         return self._completed(self.default)
 
     def called_with(self, *tokens: str) -> bool:

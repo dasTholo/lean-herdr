@@ -223,6 +223,32 @@ class Herdr:
         """
         return self._run("pane", "run", pane, command)[1] == 0
 
+    def pane_layout(self, pane: str) -> dict[str, Any] | None:
+        """`herdr pane layout --pane <PANE_ID>`: the tab of that pane as rectangles, or None.
+
+        `result.layout` is a PaneLayoutSnapshot (herdr-api.schema.json): `workspace_id`,
+        `tab_id`, `zoomed` and `panes`, each with `pane_id` and `rect` {x, y, width,
+        height}. No label -- that is `pane list` (spec A, M8). A zoomed tab still reports
+        the real rectangles (M9).
+        """
+        layout = self._result(self.run("pane", "layout", "--pane", pane), "layout")
+        return layout if isinstance(layout, dict) else None
+
+    def pane_close(self, pane: str) -> bool:
+        """`herdr pane close <PANE_ID>`: True when herdr took it -- the exit code, as `pane_run`."""
+        return self._run("pane", "close", pane)[1] == 0
+
+    def pane_swap(self, source: str, target: str) -> bool:
+        """`herdr pane swap --source-pane --target-pane`: both keep id, cwd and env (M3).
+
+        herdr moves the focus onto `source`. True when herdr took it.
+        """
+        return self._run("pane", "swap", "--source-pane", source, "--target-pane", target)[1] == 0
+
+    def pane_rename(self, pane: str, label: str) -> bool:
+        """`herdr pane rename <PANE_ID> <LABEL>`: the label `pane list` reports (M8)."""
+        return self._run("pane", "rename", pane, label)[1] == 0
+
     def agent_start(
         self,
         name: str,

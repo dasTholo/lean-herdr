@@ -210,6 +210,33 @@ def test_worktree_open_takes_the_repo_root_as_cwd(fake):
     assert fake.called_with("--cwd", "/repo", "--path", "/repo.feat", "--label", "feat/auth")
 
 
+def test_pane_layout_reads_the_snapshot_of_that_panes_tab(fake):
+    snapshot = {"workspace_id": "w1", "tab_id": "w1:t1", "zoomed": False, "panes": []}
+    fake.replies = {("pane", "layout"): {"result": {"type": "pane_layout", "layout": snapshot}}}
+    assert h(fake).pane_layout("w1:p2") == snapshot
+    assert fake.calls[0] == ["herdr", "pane", "layout", "--pane", "w1:p2"]
+
+
+def test_pane_layout_without_a_snapshot_is_none(fake):
+    assert h(fake).pane_layout("w1:p2") is None
+
+
+def test_close_swap_and_rename_answer_with_the_exit_code(fake):
+    herdr = h(fake)
+    assert herdr.pane_close("w1:p2") is True
+    assert herdr.pane_swap("w1:p3", "w1:p1") is True
+    assert herdr.pane_rename("w1:p3", "lean-herdr: orch") is True
+    assert fake.calls == [
+        ["herdr", "pane", "close", "w1:p2"],
+        ["herdr", "pane", "swap", "--source-pane", "w1:p3", "--target-pane", "w1:p1"],
+        ["herdr", "pane", "rename", "w1:p3", "lean-herdr: orch"],
+    ]
+    fake.default = Completed(returncode=1, stderr="pane_not_found")
+    assert herdr.pane_close("w1:p2") is False
+    assert herdr.pane_swap("w1:p3", "w1:p1") is False
+    assert herdr.pane_rename("w1:p3", "x") is False
+
+
 def test_run_still_answers_every_failure_path_with_an_empty_dict(monkeypatch):
     """Guards the split into _run(): run()'s public behaviour is unchanged.
 
