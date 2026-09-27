@@ -104,6 +104,17 @@ def test_three_reviewers_stack_a_quarter_a_quarter_and_a_half(monkeypatch):
     assert {rects[p][0] for p in panes} == {162}
 
 
+def test_on_an_even_height_the_upper_of_two_equal_panes_is_split(monkeypatch):
+    """80 rows split 40/40, a tie: the upper one goes, so it stays a quarter, a quarter and
+    a half from the top whatever the terminal's height (the probe measured 25/13/12 at 50)."""
+    herdr, _, fake = world(monkeypatch, FakeLayout(height=80))
+    run, *_ = run_of(fake)
+    panes = [str(place(herdr, run, RIGHT, cwd="/repo", env={}).pane) for _ in range(3)]
+    rects = fake.rects_of(panes[0])
+    stack = sorted((rects[p][1], rects[p][3]) for p in panes)
+    assert [height for _y, height in stack] == [20, 20, 40]
+
+
 def test_a_placeholder_that_will_not_close_stays_and_is_noted(monkeypatch):
     herdr, proc, fake = world(monkeypatch)
     run, _, middle, _ = run_of(fake)

@@ -195,9 +195,10 @@ def place(
 
     Three groups with `run.left` in the left one: a column that holds only its placeholder
     has it split down and closed; any other column has its tallest pane split down in
-    half, the lower one on a tie. Anything else is a foreign layout: its largest pane is
-    split -- never the pane of `orch` -- to the right when it is more than twice as wide
-    as high, else down, and the result is `degraded`.
+    half, the upper one on a tie: a quarter, a quarter and a half from the top, whatever
+    the height. Anything else is a foreign layout: its largest pane is split -- never the
+    pane of `orch` -- to the right when it is more than twice as wide as high, else down,
+    and the result is `degraded`.
     """
     panes = _read(herdr, run.anchor) if run.anchor else []
     groups = _columns(panes)
@@ -211,7 +212,7 @@ def place(
             if herdr.pane_close(holder):
                 return PlaceResult(pane)
             return PlaceResult(pane, note=f"placeholder {holder} could not be closed")
-        top = max(members, key=lambda p: (p.height, p.y))
+        top = max(members, key=lambda p: (p.height, -p.y))
         pane = herdr.pane_split(
             cwd, pane=top.id, direction="down", ratio=HALF, env=env, focus=focus
         )

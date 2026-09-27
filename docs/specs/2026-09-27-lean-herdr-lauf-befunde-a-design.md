@@ -14,7 +14,10 @@ Pane: fehlt er im Layout, schließt es ihn per `pane close` und sortiert ihn nac
 mehr wie ein Lauf ohne Agenten aussieht: ohne Liste unter `result.agents` antwortet es `no_herdr_server`
 und schließt nichts (§3.3, §6). `workspace up` hält die Sperre von der Duplikatprüfung bis zum Gerüst,
 nicht erst um `build_skeleton` (§2.5, Operator, 2026-09-27). Ein Platzhalter, den `release` nicht öffnen
-oder benennen kann, steht als `layout_note` in der Antwort von `dispatch close` (§6).
+oder benennen kann, steht als `layout_note` in der Antwort von `dispatch close` (§6). Bei gleich hohen
+Panes teilt `place` den oberen, nicht den unteren: Die Abnahme maß bei 50 Zeilen 25/13/12, weil 50 sich
+in zwei gleiche Hälften teilt, M4 bei 81 Zeilen dagegen 21/20/40. So bleibt es auf jeder Höhe ¼, ¼, ½
+von oben (§2.3, Operator, 2026-09-27).
 **Zweck:** Die Befunde des FastAPI-Laufs beheben, die im Workspace-Layout und in der Lebensdauer der
 Worker liegen:
 - Die Agenten eines Laufs verteilen sich über viele Workspaces, und die Panes werden unlesbar schmal
@@ -136,7 +139,7 @@ einem Aufruf, **bevor** `orch` startet, und gibt den Pane zurück, in dem `orch`
 - Die linke Gruppe muss den Pane von `orch` (oder den Slot `lean-herdr: orch`) enthalten. Sonst gilt das
   Layout als abweichend.
 - Platzhalter werden an ihrem Label erkannt (M8).
-- Der „höchste Pane“ einer Spalte ist der mit dem größten `rect.height`, bei Gleichstand der untere.
+- Der „höchste Pane“ einer Spalte ist der mit dem größten `rect.height`, bei Gleichstand der obere (v1.2).
 - **Welcher Tab:** `herdr pane layout` kennt nur `--pane` und liefert den Tab dieses Panes. Gelesen wird
   immer mit dem Pane von `orch` bzw. dem Slot, also im Tab von `orch`. Andere Tabs des Workspaces (im Lauf
   der zweite Tab mit dem Zed-Daemon) bleiben unberührt.
@@ -377,7 +380,7 @@ Layout-Tests prüfen Geometrie, nicht Aufruflisten.
     `orch`.
   - `pane layout` wird mit dem Pane von `orch` gelesen, ein zweiter Tab bleibt unberührt.
   - Der erste Agent einer Spalte ersetzt den Platzhalter, weitere teilen den höchsten Pane. Drei Reviewer
-    ergeben von oben die Höhen ¼, ¼, ½ (M4).
+    ergeben von oben die Höhen ¼, ¼, ½ (M4), bei gerader wie ungerader Höhe.
   - `release` des letzten Panes einer Spalte hinterlässt einen Platzhalter.
   - Ohne drei Gruppen: `degraded`, der größte Pane wird geteilt, breit nach rechts, schmal nach unten.
   - Gehaltene Sperre → `layout_busy`. Zwei `place` hintereinander teilen nie denselben Pane.
