@@ -41,7 +41,7 @@ def test_the_models_verb_reaches_the_catalogue(monkeypatch):
         seen["argv"] = argv
         return 0
 
-    monkeypatch.setattr("lean_herdr.catalog.main", fake_main)
+    monkeypatch.setattr("lean_herdr.llm.catalog.main", fake_main)
     assert cli.main(["models", "check"]) == 0
     assert seen["argv"] == ["check"]
 
@@ -111,7 +111,9 @@ def test_a_verb_whose_main_raises_is_caught_too(monkeypatch, capsys):
 
 def test_llm_prereview_hands_its_exit_code_through(monkeypatch):
     """Exit 1 is the ruling `reject` -- the one verb whose exit code carries a result."""
-    monkeypatch.setattr("lean_herdr.llm.main", lambda argv: 1 if argv[:1] == ["prereview"] else 0)
+    monkeypatch.setattr(
+        "lean_herdr.llm.llm.main", lambda argv: 1 if argv[:1] == ["prereview"] else 0
+    )
     assert cli.main(["llm", "prereview", "--order", "x"]) == 1
     assert cli.main(["llm", "generate"]) == 0
 

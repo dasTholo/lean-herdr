@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from lean_herdr import catalog, llm
 from lean_herdr.adapters.bus import BusError
+from lean_herdr.llm import catalog, llm
 from lean_herdr.settings import (
     OVERLAY_PATH,
     SETTINGS_PATH,
@@ -327,7 +327,7 @@ def test_a_failed_replace_leaves_the_old_overlay_and_no_temp_file(monkeypatch, t
     def refuse(src, dst):
         raise OSError("the disk said no")
 
-    monkeypatch.setattr("lean_herdr.catalog.os.replace", refuse)
+    monkeypatch.setattr("lean_herdr.llm.catalog.os.replace", refuse)
     with pytest.raises(OSError, match="the disk said no"):
         catalog.write_overlay("mid/small-context", root=tmp_path)
     assert path.read_text(encoding="utf-8") == before
@@ -346,7 +346,7 @@ def test_every_writer_takes_a_temp_name_of_its_own(monkeypatch, tmp_path):
         seen.append(Path(src).name)
         raise OSError("stop before the swap")
 
-    monkeypatch.setattr("lean_herdr.catalog.os.replace", refuse)
+    monkeypatch.setattr("lean_herdr.llm.catalog.os.replace", refuse)
     for model in ("good/all-clear", "mid/small-context"):
         with pytest.raises(OSError, match="stop before the swap"):
             catalog.write_overlay(model, root=tmp_path)
@@ -365,7 +365,7 @@ def test_a_failing_writer_removes_its_own_temp_file_and_no_other(monkeypatch, tm
     def refuse(src, dst):
         raise OSError("the disk said no")
 
-    monkeypatch.setattr("lean_herdr.catalog.os.replace", refuse)
+    monkeypatch.setattr("lean_herdr.llm.catalog.os.replace", refuse)
     with pytest.raises(OSError, match="the disk said no"):
         catalog.write_overlay("good/all-clear", root=tmp_path)
     assert foreign.read_text(encoding="utf-8") == "another writer's half"
@@ -551,8 +551,8 @@ def test_apply_reports_the_failure_it_had(monkeypatch, tmp_path, capsys):
     An `apply` that always reported `ok: true` would tell the operator the
     overlay is current while the file on disk is whatever it was.
     """
-    monkeypatch.setattr("lean_herdr.catalog.canonical_root", lambda *a, **kw: tmp_path)
-    monkeypatch.setattr("lean_herdr.catalog.fetch", lambda **kw: [])
+    monkeypatch.setattr("lean_herdr.llm.catalog.canonical_root", lambda *a, **kw: tmp_path)
+    monkeypatch.setattr("lean_herdr.llm.catalog.fetch", lambda **kw: [])
 
     assert catalog.main(["apply"]) == 0
 
@@ -573,7 +573,7 @@ def test_a_root_that_is_no_repository_is_named_not_swallowed(monkeypatch, capsys
     def no_repo(*_args, **_kwargs):
         raise BusError("not a git repository")
 
-    monkeypatch.setattr("lean_herdr.catalog.canonical_root", no_repo)
+    monkeypatch.setattr("lean_herdr.llm.catalog.canonical_root", no_repo)
 
     assert catalog.main(["check"]) == 0
 
@@ -617,8 +617,8 @@ def no_network(monkeypatch, root):
     An unpatched `main(["check"])` would go to the real endpoint and an
     unpatched `main(["apply"])` would write into this very repository.
     """
-    monkeypatch.setattr("lean_herdr.catalog.canonical_root", lambda *a, **kw: root)
-    monkeypatch.setattr("lean_herdr.catalog.fetch", lambda **kw: sample())
+    monkeypatch.setattr("lean_herdr.llm.catalog.canonical_root", lambda *a, **kw: root)
+    monkeypatch.setattr("lean_herdr.llm.catalog.fetch", lambda **kw: sample())
 
 
 def one_line(capsys) -> dict:
@@ -697,7 +697,7 @@ def test_check_stays_loud_about_a_broken_overlay_and_fetches_nothing(monkeypatch
     def no_fetch(**_kwargs):
         raise AssertionError("a broken overlay must cost no request")
 
-    monkeypatch.setattr("lean_herdr.catalog.fetch", no_fetch)
+    monkeypatch.setattr("lean_herdr.llm.catalog.fetch", no_fetch)
     assert catalog.main(["check"]) == 0
     answer = one_line(capsys)
     assert answer["ok"] is False

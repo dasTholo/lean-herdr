@@ -406,8 +406,8 @@ def workspace_up(*, root: Path | None = None, herdr: Herdr | None = None) -> dic
         # reason: `catalog` reaches urllib, llm AND dispatch, and the common
         # path -- `auto` off, the default -- skips this block without paying
         # for any of it.
-        from lean_herdr.catalog import check
-        from lean_herdr.llm import GENERATE_EFFORT, PREREVIEW_EFFORT
+        from lean_herdr.llm.catalog import check
+        from lean_herdr.llm.llm import GENERATE_EFFORT, PREREVIEW_EFFORT
 
         result = {
             **result,

@@ -67,7 +67,7 @@ def model_slug(model: str) -> str | None:
 
 def _llm_models(root: Path, data: dict[str, Any]) -> list[str]:
     """Both `[llm]` models at file level: config > overlay > built-in (spec 6.2)."""
-    from lean_herdr.llm import DEFAULT_MODEL
+    from lean_herdr.llm.llm import DEFAULT_MODEL
 
     try:
         cfg = llm_settings_layered(root, data)

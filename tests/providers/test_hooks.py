@@ -11,9 +11,9 @@ from typing import Any
 
 import pytest
 
-from lean_herdr import llm
 from lean_herdr.adapters import opencode, openrouter
 from lean_herdr.adapters.herdr import Herdr
+from lean_herdr.llm import llm
 from lean_herdr.providers import hooks, observe, rank, store
 from lean_herdr.providers.hooks import Consumer, Reuse
 from lean_herdr.settings import SETTINGS_PATH, ProvidersSettings

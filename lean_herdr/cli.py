@@ -36,8 +36,8 @@ import sys
 #: test_cli.py imports every value to keep that impossible.
 VERBS = {
     "dispatch": "lean_herdr.workers.dispatch",
-    "llm": "lean_herdr.llm",
-    "models": "lean_herdr.catalog",
+    "llm": "lean_herdr.llm.llm",
+    "models": "lean_herdr.llm.catalog",
     "plan": "lean_herdr.plan.plancmd",
     "plugin": "lean_herdr.__main__",
     "providers": "lean_herdr.providers.cli",

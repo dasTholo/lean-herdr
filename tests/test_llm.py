@@ -20,8 +20,8 @@ from pathlib import Path
 
 import pytest
 
-from lean_herdr import llm
 from lean_herdr.adapters import openrouter
+from lean_herdr.llm import llm
 from lean_herdr.settings import OVERLAY_PATH, SETTINGS_PATH, LlmSettings
 from tests.doubles import Completed
 

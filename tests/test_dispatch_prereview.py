@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from lean_herdr.adapters.herdr import Herdr
-from lean_herdr.llm import PLAN_PREREVIEW_PROMPT
+from lean_herdr.llm.llm import PLAN_PREREVIEW_PROMPT
 from lean_herdr.orders.orderlog import append
 from lean_herdr.plan.plancmd import PLAN_RULES_SUMMARY, PrereviewInput
 from lean_herdr.settings import LlmSettings
@@ -105,7 +105,7 @@ def llm_doubles(verdict_line: str, monkeypatch, tmp_path):
     # $OPENROUTER_API_KEY of whatever machine runs them -- and one holding
     # a `"`, a backslash or a newline makes complete() refuse the key, which
     # would turn both rulings into `skipped` on that machine alone.
-    monkeypatch.setattr("lean_herdr.llm.os.environ", {})
+    monkeypatch.setattr("lean_herdr.llm.llm.os.environ", {})
 
     def runner(_cmd, **_kw):
         return Completed(stdout="diff --git a/x b/x\n+print('debug')")
@@ -182,7 +182,7 @@ def test_a_broken_pre_review_is_skipped_never_a_rejection(herdr, tmp_path, monke
     # is the one grip on the key resolution from out here. Do not
     # "simplify" it.
     monkeypatch.setattr("lean_herdr.adapters.openrouter.AUTH_PATH", tmp_path / "absent.json")
-    monkeypatch.setattr("lean_herdr.llm.os.environ", {})
+    monkeypatch.setattr("lean_herdr.llm.llm.os.environ", {})
     result = wait(
         herdr,
         completed_log(tmp_path),

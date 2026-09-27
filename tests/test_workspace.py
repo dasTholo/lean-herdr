@@ -21,7 +21,7 @@ from lean_herdr.adapters.opencode import (
     secret_path,
     serve_line,
 )
-from lean_herdr.llm import GENERATE_EFFORT, PREREVIEW_EFFORT
+from lean_herdr.llm.llm import GENERATE_EFFORT, PREREVIEW_EFFORT
 from lean_herdr.providers import store
 from lean_herdr.settings import (
     OVERLAY_PATH,
@@ -728,7 +728,7 @@ def test_up_with_auto_off_never_asks_the_catalogue(monkeypatch, tmp_path):
     def boom(**kwargs):
         raise AssertionError("auto is off; the catalogue must not be asked")
 
-    monkeypatch.setattr("lean_herdr.catalog.check", boom)
+    monkeypatch.setattr("lean_herdr.llm.catalog.check", boom)
     assert workspace.workspace_up(root=tmp_path, herdr=herdr) == {"ok": True}
 
 
@@ -751,7 +751,7 @@ def test_up_with_auto_on_carries_the_catalogue_answer(monkeypatch, tmp_path):
         return {"written": True, "model": "cheap/one", "reason": "written"}
 
     monkeypatch.setattr(workspace, "start_orchestrator", started)
-    monkeypatch.setattr("lean_herdr.catalog.check", checked)
+    monkeypatch.setattr("lean_herdr.llm.catalog.check", checked)
     answer = workspace.workspace_up(root=tmp_path, herdr=herdr)
     assert order == ["start", "catalogue"], "the start never waits on a price"
     assert answer["agent"] == "orch", "the start's own answer survives whole"
@@ -788,7 +788,7 @@ def test_up_hands_the_catalogue_both_effort_levels_in_order(
         return {"written": False, "model": None, "reason": "fresh"}
 
     monkeypatch.setattr(workspace, "start_orchestrator", lambda **kw: {"ok": True})
-    monkeypatch.setattr("lean_herdr.catalog.check", checked)
+    monkeypatch.setattr("lean_herdr.llm.catalog.check", checked)
     workspace.workspace_up(root=tmp_path, herdr=herdr)
     assert seen["efforts"] == expected
 
@@ -799,7 +799,7 @@ def test_a_catalogue_that_did_not_answer_is_not_a_failed_up(monkeypatch, tmp_pat
     herdr, _ = herdr_with(monkeypatch, {})
     monkeypatch.setattr(workspace, "start_orchestrator", lambda **kw: {"ok": True})
     monkeypatch.setattr(
-        "lean_herdr.catalog.check",
+        "lean_herdr.llm.catalog.check",
         lambda **kw: {"written": False, "model": None, "reason": "no_catalog"},
     )
     answer = workspace.workspace_up(root=tmp_path, herdr=herdr)
@@ -836,7 +836,7 @@ def test_a_broken_overlay_does_not_cost_the_started_orchestrator(monkeypatch, tm
         lambda **kw: {"ok": True, "pane": "w3:p9", "agent_id": "mcp-42"},
     )
     monkeypatch.setattr(
-        "lean_herdr.catalog.check",
+        "lean_herdr.llm.catalog.check",
         lambda **kw: {"written": True, "model": "cheap/one", "reason": "written"},
     )
     answer = workspace.workspace_up(root=tmp_path, herdr=herdr)
@@ -1081,7 +1081,7 @@ def test_up_with_providers_auto_ranks_the_llm_models_even_without_models_auto(
     def boom(**_kwargs):
         raise AssertionError("[models].auto is off; the catalogue must not be asked")
 
-    monkeypatch.setattr("lean_herdr.catalog.check", boom)
+    monkeypatch.setattr("lean_herdr.llm.catalog.check", boom)
     monkeypatch.setattr(
         "lean_herdr.providers.hooks.refresh_llm",
         lambda root, cfg: (asked.append((root, cfg)), {"llm:a/m": "switched"})[1],
@@ -1111,7 +1111,7 @@ def test_up_with_both_autos_asks_the_catalogue_before_the_providers(monkeypatch,
         workspace, "start_orchestrator", lambda **kw: (order.append("start"), {"ok": True})[1]
     )
     monkeypatch.setattr(
-        "lean_herdr.catalog.check",
+        "lean_herdr.llm.catalog.check",
         lambda **kw: (
             order.append("catalogue"),
             {"written": False, "model": None, "reason": "fresh"},

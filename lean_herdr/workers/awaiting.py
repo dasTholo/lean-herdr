@@ -15,12 +15,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from lean_herdr import llm
 from lean_herdr.adapters import opencode, openrouter
 from lean_herdr.adapters.bus import parse_time
 from lean_herdr.adapters.dialogs import blocked_dialog
 from lean_herdr.adapters.herdr import Herdr
 from lean_herdr.adapters.worktree import find_worktree
+from lean_herdr.llm import llm
 from lean_herdr.orders.ordercmd import order_result
 from lean_herdr.orders.orderlog import OrderLogError, read_events, state_dir
 from lean_herdr.orders.orders import Order, fold, message_from

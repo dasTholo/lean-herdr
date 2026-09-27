@@ -49,7 +49,7 @@ def test_the_worker_path_loads_nothing_of_the_package(module):
 
 def test_llm_loads_neither_sqlite3_nor_the_package():
     """The commit path starts in every repository on this machine (spec 1.3, 13)."""
-    loaded = loaded_after("import lean_herdr.llm")
+    loaded = loaded_after("import lean_herdr.llm.llm")
     assert "sqlite3" not in loaded
     assert of_the_package(loaded) == set()
 
