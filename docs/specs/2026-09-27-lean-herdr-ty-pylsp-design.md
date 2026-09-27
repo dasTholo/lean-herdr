@@ -76,13 +76,24 @@ braucht `settings` oder `cli`.
   - sonst (von Hand geändert, Symlink auf dem Weg) → Datei bleibt, Eintrag weg; sie steht im Bericht
     unter `skipped`.
   Ein leeres `bin/`-Verzeichnis bleibt stehen (git kennt es nicht).
-- **`init` ohne Flag** lässt stillgelegte Einträge und Dateien unangetastet und schreibt sie
-  unverändert zurück in den Lock.
+- **`removed`** ist ein neuer Schlüssel der `workspace_init`-Antwort, immer vorhanden (sortierte
+  Liste, leer, wenn nichts ging), im Erfolgsfall wie im Zweig `init_stopped`. Die Stilllegung läuft
+  auch nach einem Stopp mitten in `_lay_templates`, vor `write_lock`.
+- **`init` ohne Flag** lässt stillgelegte Einträge und Dateien unangetastet; `_lay_templates` reicht
+  unbekannte Einträge schon heute unverändert durch (`entries = dict(files)`), neuer Code ist dafür
+  nicht nötig.
+- **Lock nicht lesbar** (`lock_blocked`, Symlink): Es gibt keine stillgelegten Einträge, `init`
+  räumt nichts. `check` meldet eine stillgelegte Datei dann als „edited or unknown“ — gewollt, die
+  Hand des Operators entscheidet.
 - **`check`** (`_template_report`): Für jede stillgelegte Datei, die noch da ist, eine Warnung —
   - Lock-Eintrag gleicht der Datei: `<pfad> is retired: lean-herdr workspace init --update removes it`
   - sonst: `<pfad> is retired and was edited or is unknown -- delete it by hand`
 - **Dieses Repo** läuft im Zuge der Umsetzung selbst `init --update`: `bin/pylsp` und sein
-  Lock-Eintrag verschwinden, `lang/python.lmd.md` wird neu gerendert.
+  Lock-Eintrag verschwinden, `lang/python.lmd.md` wird neu gerendert. Das Löschen per `git rm`
+  landet im selben Commit wie die Lock-Änderung (sonst scheitert
+  `test_templates.py::test_this_repository_carries_its_lock` dazwischen). `init --update` ruft auch
+  `_install_lean_md(refresh=True)` — Änderungen an den Skills im Diff sind erwartet und werden
+  gesichtet, nicht blind committet.
 
 ## 4. `check`
 
@@ -114,19 +125,30 @@ braucht `settings` oder `cli`.
   - `main` ruft `os.execv` mit `<scripts>/ty` und `["…/ty", "server", *argv]` (`os.execv`,
     `sysconfig.get_path` und `sys.argv` gestubbt; `ty` als Datei in `tmp_path`)
   - fehlendes `ty` → Exit 127, die Zeile auf stderr, kein `execv`
-- `test_manifest.py`: `pyproject` nennt `pylsp = "lean_herdr.adapters.pylsp:main"` und `ty==0.0.80`
-  unter `dependencies`, nicht in der Dev-Gruppe.
-- `test_dispatch.py`: Der Test zur PATH-Zeile wird ersetzt — mit vorhandenem
-  `.lean-ctx/lean-herdr/bin` tippt `dispatch` keine `export PATH`-Zeile.
+- `test_manifest.py`: `ENTRY_POINT` (geprüft in
+  `test_the_entry_point_still_points_at_a_callable_main`) bekommt den Eintrag
+  `pylsp = "lean_herdr.adapters.pylsp:main"`; dessen `importlib`/`callable`-Prüfung deckt dann auch
+  ihn. Neu: `ty==0.0.80` steht unter `dependencies`, nicht in der Dev-Gruppe.
+- `test_dispatch.py`, drei Tests hängen an der PATH-Zeile:
+  - `test_the_worker_bin_is_exported_in_the_pane_before_the_agent_starts` wird ersetzt: mit
+    vorhandenem `.lean-ctx/lean-herdr/bin` tippt `dispatch` keine `export PATH`-Zeile.
+  - `test_a_failed_path_export_starts_no_agent` entfällt; `pane_run_failed` deckt weiter
+    `test_a_failed_password_line_starts_no_server_and_no_agent`.
+  - `test_the_path_line_comes_first_then_the_password_then_the_server` wird zu: erst die
+    Passwort-Zeile, dann die Server-Zeile.
+  - Die Kommentare an `WORKER_BIN` und an der PATH-Zeile gehen mit dem Code.
 - `test_templating.py`: `read_lock` akzeptiert einen `RETIRED`-Schlüssel; ein anderer fremder
   Schlüssel bleibt `LockError`.
 - `test_initcmd.py`: `test_init_makes_pylsp_executable` entfällt. Neu: `--update` löscht die
   unveränderte stillgelegte Datei und den Eintrag; lässt eine geänderte liegen und streicht den
   Eintrag; ohne Flag bleibt beides; Datei fehlt → nur der Eintrag geht.
 - `test_checkcmd.py`: die drei Warnungen aus §4 und die zwei aus §3; keine davon bei gesunder
-  Installation.
+  Installation. Gesund heißt: Die Fixture `prefix_with` legt neben `bin/lean-herdr` auch
+  `bin/pylsp` und `bin/ty` an, sonst kippt
+  `test_a_snapshot_reached_through_a_symlink_on_path_warns_about_nothing`.
 - `test_checkcmd_lean_md.py`: `test_no_ty` entfällt.
-- `test_plan_templates.py`: die beiden `pylsp`-Tests entfallen.
+- `test_plan_templates.py`: die beiden `pylsp`-Tests entfallen, mit ihnen der Import von
+  `EXECUTABLE` (und `os`, falls sonst ungenutzt); der Modul-Docstring verliert „pylsp“.
 - Die Byte-Gleichheit Template ↔ eigene Kopie (`test_templates.py`) hält, weil dieses Repo §3 durchläuft.
 
 ## 7. Abnahme
@@ -136,6 +158,7 @@ braucht `settings` oder `cli`.
   `UV_TOOL_DIR` und `UV_TOOL_BIN_DIR` im Scratchpad. Danach: `<tool-venv>/bin/ty --version` meldet
   0.0.80; `<bin>/pylsp` beantwortet ein LSP-`initialize` auf stdin (Prozess läuft, Antwort kommt).
 - **M2 Operator-Session:** nach Merge und `uv tool install --reinstall` zeigt `lean-ctx doctor`
-  für Python `~/.local/bin/pylsp`; in einer ohne `PATH=…` gestarteten Session liefert
-  `ctx_refactor references` Fundstellen.
+  unter „LSP“ für Python `~/.local/bin/pylsp` (diese Zeile gibt es, gesehen 2026-09-27 mit dem
+  Projekt-Wrapper); in einer ohne `PATH=…` gestarteten Session liefert `ctx_refactor references`
+  Fundstellen.
 - `lean-herdr workspace check` in diesem Repo: keine der Warnungen aus §3/§4.
