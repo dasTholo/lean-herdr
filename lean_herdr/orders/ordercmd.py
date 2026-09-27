@@ -29,14 +29,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from lean_herdr.orderlog import (
+from lean_herdr.orders.orderlog import (
     OrderLogError,
     append,
     new_task_id,
     read_events,
     state_dir,
 )
-from lean_herdr.orders import PLAN_SLUG_RE, PLAN_STEPS, PLAN_TASK_RE, fold, is_terminal
+from lean_herdr.orders.orders import PLAN_SLUG_RE, PLAN_STEPS, PLAN_TASK_RE, fold, is_terminal
 from lean_herdr.settings import ORCHESTRATOR_AGENT
 
 

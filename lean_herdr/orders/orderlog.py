@@ -7,7 +7,7 @@ be one and the write path could not be unit-tested. A file of our own has
 no such rule: every process writes, and creating an order is a script call.
 
 This module knows nothing about ORDERS, only about EVENTS. What a sequence
-of events means lives in lean_herdr/orders.py, and that module never
+of events means lives in lean_herdr/orders/orders.py, and that module never
 touches a file. The cut is what makes fold() a pure function.
 
 `os.fsync` is deliberately absent: a work-order log on a developer's

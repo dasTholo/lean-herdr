@@ -51,7 +51,7 @@ from lean_herdr.adapters.worktree import (
 # keeping it here would have made the import circular. Public, not
 # `_await_result`: a name imported across a module boundary must not claim
 # to be private, and the shape serves the write path as much as the wait.
-from lean_herdr.ordercmd import (
+from lean_herdr.orders.ordercmd import (
     ORCHESTRATOR_AGENT,
     OrderRequest,
     answer_order,
@@ -60,8 +60,8 @@ from lean_herdr.ordercmd import (
     order_result,
     plan_flag_problem,
 )
-from lean_herdr.orderlog import OrderLogError, lean_ctx_data_dir, read_events, state_dir
-from lean_herdr.orders import Order, fold, message_from
+from lean_herdr.orders.orderlog import OrderLogError, lean_ctx_data_dir, read_events, state_dir
+from lean_herdr.orders.orders import Order, fold, message_from
 from lean_herdr.settings import (
     DEFAULT_PROFILE,
     KINDS,

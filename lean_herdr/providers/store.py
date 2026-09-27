@@ -24,7 +24,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from lean_herdr.orderlog import lean_ctx_data_dir
+from lean_herdr.orders.orderlog import lean_ctx_data_dir
 
 SCHEMA_VERSION = 1
 DB_NAME = "lean-herdr.db"

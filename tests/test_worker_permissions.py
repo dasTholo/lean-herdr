@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from lean_herdr.report import SUBCOMMANDS
+from lean_herdr.orders.report import SUBCOMMANDS
 from lean_herdr.settings import load_jsonc
 from lean_herdr.templating import LAYOUT, read_lock, render, resolve_values
 

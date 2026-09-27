@@ -928,5 +928,6 @@ def test_opencode_pulls_in_no_provider_choice():
         "lean_herdr.adapters.export",
         "lean_herdr.adapters.herdr",
         "lean_herdr.adapters.opencode",
-        "lean_herdr.orderlog",
+        "lean_herdr.orders",
+        "lean_herdr.orders.orderlog",
     }

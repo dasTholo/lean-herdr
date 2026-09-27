@@ -128,7 +128,7 @@ class LeanCtx:
         rightly refuse `anonymous` as a client. And `task_id` never arrives:
         every write path of `ctx_agent post` hard-sets it to `None`
         (core/agents/registry.rs:430, shared.rs:31). Work orders therefore run
-        through our own log, see lean_herdr/orderlog.py -- which needs no
+        through our own log, see lean_herdr/orders/orderlog.py -- which needs no
         identity at all.
 
         `to_agent` MUST be a lean-ctx agent_id. A friendly name is accepted

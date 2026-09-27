@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from lean_herdr.orderlog import append, read_events, state_dir
+from lean_herdr.orders.orderlog import append, read_events, state_dir
 
 pytestmark = pytest.mark.integration
 

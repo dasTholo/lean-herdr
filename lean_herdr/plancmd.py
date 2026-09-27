@@ -21,8 +21,9 @@ from typing import Any
 from lean_herdr.adapters.bus import BusError, canonical_root
 from lean_herdr.adapters.worktree import find_worktree
 from lean_herdr.dispatch import UsageError, _Parser
-from lean_herdr.orderlog import OrderLogError, read_events, state_dir, task_ids
-from lean_herdr.orders import PLAN_SLUG_RE, Order, fold
+from lean_herdr.orders.orderlog import OrderLogError, read_events, state_dir, task_ids
+from lean_herdr.orders.orders import PLAN_SLUG_RE, Order, fold
+from lean_herdr.orders.report import order_text
 from lean_herdr.plan import (
     Plan,
     PlanError,
@@ -36,7 +37,6 @@ from lean_herdr.plan import (
     structure,
 )
 from lean_herdr.planrun import next_step, task_summary
-from lean_herdr.report import order_text
 from lean_herdr.settings import (
     SETTINGS_PATH,
     STAGES,

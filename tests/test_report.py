@@ -3,9 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from lean_herdr.orderlog import append, read_events, state_dir
-from lean_herdr.orders import fold
-from lean_herdr.report import (
+from lean_herdr.orders.orderlog import append, read_events, state_dir
+from lean_herdr.orders.orders import fold
+from lean_herdr.orders.report import (
     AGENT_ENV,
     ROLE_ENV,
     ReportError,
@@ -65,7 +65,9 @@ def test_without_a_role_the_worker_stops_instead_of_guessing():
 
 
 def test_the_fallback_derives_role_plus_branch(tmp_path, monkeypatch):
-    monkeypatch.setattr("lean_herdr.report.current_branch", lambda *_a, **_k: "feat/lean-herdr")
+    monkeypatch.setattr(
+        "lean_herdr.orders.report.current_branch", lambda *_a, **_k: "feat/lean-herdr"
+    )
     assert resolve_agent(root=tmp_path, env={ROLE_ENV: "builder"}) == "builder-feat-lean-herdr"
 
 
@@ -270,7 +272,7 @@ def main_root(tmp_path, monkeypatch):
     root = tmp_path / "repo"
     root.mkdir()
     monkeypatch.setenv("LEAN_CTX_DATA_DIR", str(tmp_path / "data"))
-    monkeypatch.setattr("lean_herdr.report.canonical_root", lambda *a, **kw: root)
+    monkeypatch.setattr("lean_herdr.orders.report.canonical_root", lambda *a, **kw: root)
     monkeypatch.setenv(AGENT_ENV, ME)
     return root
 
@@ -341,7 +343,7 @@ def test_main_stamps_start_and_done_with_the_real_worktree(main_root, monkeypatc
     orders_dir = state_dir(main_root)
     order(orders_dir, "o-a-1")
     monkeypatch.setattr(
-        "lean_herdr.report.worktree_stamp",
+        "lean_herdr.orders.report.worktree_stamp",
         lambda *a, **kw: {"head": "abc1234", "changes": ["modified"]},
     )
     assert main(["start", "--task", "o-a-1"]) == 0
@@ -356,7 +358,7 @@ def test_main_stamps_start_and_done_even_on_a_wt_error(main_root, monkeypatch, c
     orders_dir = state_dir(main_root)
     order(orders_dir, "o-a-1")
     monkeypatch.setattr(
-        "lean_herdr.report.worktree_stamp",
+        "lean_herdr.orders.report.worktree_stamp",
         lambda *a, **kw: {"wt_error": "wt list exited 1: boom"},
     )
     assert main(["start", "--task", "o-a-1"]) == 0

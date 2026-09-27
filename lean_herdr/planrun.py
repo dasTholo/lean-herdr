@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from lean_herdr.dispatch import verdict
-from lean_herdr.orders import PLAN_TASK_RE, Order, message_from
+from lean_herdr.orders.orders import PLAN_TASK_RE, Order, message_from
 from lean_herdr.plan import Plan
 
 #: `worktree.changes` flags that mean work was left uncommitted. `untracked` is not one:

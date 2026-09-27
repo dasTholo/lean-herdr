@@ -1,6 +1,6 @@
 """What a sequence of events MEANS. Knows nothing about files.
 
-lean_herdr/orderlog.py stores events; this module reads them as an order.
+lean_herdr/orders/orderlog.py stores events; this module reads them as an order.
 The cut buys the design its testability: fold() is a pure function over a
 list, so the whole order path is testable without a file system.
 """
@@ -12,7 +12,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Any
 
-from lean_herdr.orderlog import Event
+from lean_herdr.orders.orderlog import Event
 
 #: The seven kinds an event may carry. `answered` is the one ctx_task did
 #: not have: there the orchestrator's reply hid inside the `message` of an

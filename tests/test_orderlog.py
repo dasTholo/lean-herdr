@@ -4,7 +4,7 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from lean_herdr.orderlog import (
+from lean_herdr.orders.orderlog import (
     DIGEST_PREFIX_LEN,
     SCHEMA_VERSION,
     SEQUENCE_DIGITS,

@@ -27,9 +27,9 @@ from lean_herdr.dispatch import (
     main,
     profile_for,
 )
+from lean_herdr.orders.report import resolve_agent
 from lean_herdr.providers import store
 from lean_herdr.providers.hooks import Reuse
-from lean_herdr.report import resolve_agent
 from lean_herdr.settings import (
     OVERLAY_PATH,
     SETTINGS_PATH,

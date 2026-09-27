@@ -5,8 +5,8 @@ import pytest
 
 from lean_herdr import plancmd
 from lean_herdr.adapters.bus import BusError
-from lean_herdr.orderlog import append, read_events
-from lean_herdr.orders import Order, fold
+from lean_herdr.orders.orderlog import append, read_events
+from lean_herdr.orders.orders import Order, fold
 from lean_herdr.plancmd import (
     PLAN_RULES_SUMMARY,
     BriefError,

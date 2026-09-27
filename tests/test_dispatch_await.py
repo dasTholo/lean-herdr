@@ -23,8 +23,8 @@ from lean_herdr.dispatch import (
     remember_branch,
     verdict,
 )
-from lean_herdr.orderlog import append, read_events, state_dir, task_ids
-from lean_herdr.orders import fold, message_from
+from lean_herdr.orders.orderlog import append, read_events, state_dir, task_ids
+from lean_herdr.orders.orders import fold, message_from
 from lean_herdr.providers import store
 from tests.doubles import FakeProc, ScriptedProc, process_info, tui_argv, which_stub
 

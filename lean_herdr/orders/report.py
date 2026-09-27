@@ -24,14 +24,14 @@ from typing import Any, NoReturn
 
 from lean_herdr.adapters.bus import BusError, canonical_root
 from lean_herdr.dispatch import AGENT_ENV, ROLE_ENV, agent_name
-from lean_herdr.orderlog import (
+from lean_herdr.orders.orderlog import (
     OrderLogError,
     append,
     read_events,
     state_dir,
     task_ids,
 )
-from lean_herdr.orders import Order, fold, is_terminal, message_from, newest_open
+from lean_herdr.orders.orders import Order, fold, is_terminal, message_from, newest_open
 from lean_herdr.settings import (
     SETTINGS_PATH,
     SettingsError,

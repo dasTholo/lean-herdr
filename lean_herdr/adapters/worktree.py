@@ -75,7 +75,7 @@ def wt_switch(
     lives on the PATH, not in the tree. Measured before that move: `wt switch
     --create feat/probe` with no `--base` produced a worktree at `main`'s HEAD,
     missing `bin/herdr-report`, `.claude/settings.json` and
-    `lean_herdr/orderlog.py` alike -- the second and third of those still
+    `lean_herdr/orders/orderlog.py` alike -- the second and third of those still
     travel in the branch today.
 
     Honest subtlety: this runs with `cwd=repo_root` (H8 — `--cwd`/`cwd` MUST

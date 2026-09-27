@@ -2,9 +2,9 @@ from pathlib import Path
 
 import pytest
 
-from lean_herdr.ordercmd import OrderRequest, create_order, plan_flag_problem
-from lean_herdr.orderlog import read_events, task_ids
-from lean_herdr.orders import fold
+from lean_herdr.orders.ordercmd import OrderRequest, create_order, plan_flag_problem
+from lean_herdr.orders.orderlog import read_events, task_ids
+from lean_herdr.orders.orders import fold
 
 ROOT = Path("/repo")
 WORKER = "builder-plan-shop"

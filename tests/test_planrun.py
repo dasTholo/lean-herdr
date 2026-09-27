@@ -1,6 +1,6 @@
 import pytest
 
-from lean_herdr.orders import Order
+from lean_herdr.orders.orders import Order
 from lean_herdr.plan import Plan, Task
 from lean_herdr.planrun import next_step, task_summary
 

@@ -2,8 +2,8 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from lean_herdr.orderlog import Event
-from lean_herdr.orders import (
+from lean_herdr.orders.orderlog import Event
+from lean_herdr.orders.orders import (
     EVENT_KINDS,
     Order,
     fold,

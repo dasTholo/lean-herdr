@@ -34,7 +34,7 @@ from lean_herdr.adapters import openrouter
 from lean_herdr.adapters.bus import GIT_TIMEOUT_S, BusError, canonical_root
 from lean_herdr.adapters.openrouter import ENDPOINT, api_key
 from lean_herdr.adapters.worktree import find_worktree
-from lean_herdr.orders import COMMIT_RE
+from lean_herdr.orders.orders import COMMIT_RE
 from lean_herdr.settings import (
     EFFORTS,
     SETTINGS_PATH,

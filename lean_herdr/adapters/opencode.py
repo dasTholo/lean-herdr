@@ -47,7 +47,7 @@ from lean_herdr.adapters.export import (
     session_id_from_agent_list,
 )
 from lean_herdr.adapters.herdr import Herdr, start_agent
-from lean_herdr.orderlog import lean_ctx_data_dir
+from lean_herdr.orders.orderlog import lean_ctx_data_dir
 
 CONFIG_ENV = "OPENCODE_CONFIG"
 PASSWORD_ENV = "OPENCODE_SERVER_PASSWORD"
