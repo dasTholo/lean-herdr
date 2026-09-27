@@ -2042,6 +2042,15 @@ def closing(monkeypatch, fake: FakeLayout, agents: dict[str, str]) -> tuple[Herd
     return Herdr(runner=proc), proc
 
 
+def test_close_with_no_herdr_answer_is_no_herdr_server(monkeypatch, tmp_path):
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
+    proc = FakeProc(replies={("agent", "list"): {}})
+    herdr = Herdr(runner=proc)
+    answer = close_worktree("feat/x", herdr=herdr, root=ROOT, raw={}, orders_dir=tmp_path)
+    assert answer == {"ok": False, "error": "no_herdr_server"}
+    assert not proc.called_with("pane", "close")
+
+
 def test_close_takes_exact_names_never_a_suffix(monkeypatch, tmp_path):
     fake = run_layout(str(ROOT))
     mine = str(fake.split("w1:p2", "down", 0.5, "/repo.x", {}))

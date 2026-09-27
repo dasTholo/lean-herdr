@@ -1,4 +1,4 @@
-# lean-herdr: Befunde des FastAPI-Laufs, Teil A — ein Workspace pro Lauf, Lebensdauer der Worker — Design v1.1
+# lean-herdr: Befunde des FastAPI-Laufs, Teil A — ein Workspace pro Lauf, Lebensdauer der Worker — Design v1.2
 
 **Datum:** 2026-09-27 · **Status:** abgestimmt, nicht gebaut
 **v1.1:** M1 bis M9 sind beim Schreiben des Plans gemessen (§7, herdr 0.9.1). Nach M1 stirbt
@@ -8,6 +8,11 @@ und mit ihm `guard_line`, die `.pid`-Datei und `reap` (§5). Die `PATH`-Zeile gi
 Pane braucht (§3.1). Ein Fehler von `state_dir` unter der Sperre heißt `layout_lock_failed` (§2.5).
 Der vorhandene Pane R wird nur Platzhalter, wenn lean-herdr den Workspace selbst angelegt hat; der
 Slot von `orch` wird geteilt und geschlossen statt benutzt (§2.2, Operator, 2026-09-27).
+**v1.2:** Auf Entscheidung des Operators (2026-09-27) rät `layout.release` nicht mehr auf einen fehlenden
+Pane: fehlt er im Layout, schließt es ihn per `pane close` und sortiert ihn nach dessen Ergebnis ein
+(§2.4). `close_worktree` liest `agent list` roh, statt über `agent_list()`, damit ein toter Server nicht
+mehr wie ein Lauf ohne Agenten aussieht: ohne Liste unter `result.agents` antwortet es `no_herdr_server`
+und schließt nichts (§3.3, §6).
 **Zweck:** Die Befunde des FastAPI-Laufs beheben, die im Workspace-Layout und in der Lebensdauer der
 Worker liegen:
 - Die Agenten eines Laufs verteilen sich über viele Workspaces, und die Panes werden unlesbar schmal
@@ -154,7 +159,9 @@ Sperre:
 `layout.release(herdr, workspace_id, panes) -> ReleaseResult`, unter der Sperre:
 - Für jeden Pane: Ist er der letzte seiner Spalte, wird er zuerst nach unten in einen neuen Platzhalter
   mit dem Label der Spalte geteilt. Dann wird der Pane geschlossen.
-- Ein Pane, der schon fehlt, zählt als geschlossen.
+- Ein Pane, den das Layout nicht findet, zählt nicht ungeprüft als geschlossen: er wird trotzdem per
+  `pane close` geschlossen und danach eingeordnet; scheitert das, ist er `pane_close_failed`
+  (Operator, 2026-09-27).
 - In einem Layout ohne drei Gruppen wird ohne Platzhalter geschlossen.
 
 `layout.column_for(role, work_roles) -> "middle" | "right"` nach A3.
@@ -216,7 +223,10 @@ Wie heute, dazu `agent_gone` nach §4.
    `work_roles` und jede Rolle mit einem Abschnitt `[roles.<role>]`. So ist auch ein Worker erfasst, der
    über einen Rollennamen statt einer Arbeit gebaut wurde. Kein Suffix-Vergleich: `-x` träfe
    `builder-x` und `builder-feat-x` zugleich.
-2. Getroffen sind die Kandidaten, die in `herdr agent list` stehen.
+2. Getroffen sind die Kandidaten, die in `herdr agent list` stehen — roh gelesen, wie `start_orchestrator`
+   `workspace list` roh liest (`workspace.py:164/173`): steht unter `result.agents` keine Liste, antwortet
+   es `no_herdr_server`, und nichts wird geschlossen; eine leere Liste bleibt `ok: true, closed: []`
+   (Operator, 2026-09-27).
 3. Hat einer von ihnen einen offenen Auftrag im Auftragsprotokoll, gibt es `open_orders` mit den IDs, und
    nichts wird geschlossen. Gefunden wird das wie in `report` (`_folded`, `newest_open`): alle Aufträge
    des Repos falten (`orders.fold`), `to_agent` unter den Getroffenen, `Order.is_open`
@@ -319,6 +329,7 @@ nach der Frist mit `no_reply`.
 | `workspace up` oder Taste in einem Workspace mit mehreren Panes | Slot `lean-herdr: orch` ohne Agent → `orch` startet dort; sonst Split des ersten Panes und `layout: "degraded"` (§2.2). |
 | `dispatch close` mit offenem Auftrag | `open_orders`, nichts geschlossen. |
 | `dispatch close` ohne Agenten | `ok: true`, `closed: []`. |
+| `dispatch close` ohne Antwort von herdr | `no_herdr_server`, nichts geschlossen. |
 | Tastenweg (Budget `KEYSTROKE_READY_TIMEOUT_S`, 6 s) | Das Gerüst kostet fünf lokale herdr-Aufrufe; zwei Splits und ein `pane layout` brauchten 31 ms (M2). |
 
 ## 7. Messungen vor dem Code (A11)

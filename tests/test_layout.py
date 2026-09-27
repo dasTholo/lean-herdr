@@ -196,11 +196,22 @@ def test_releasing_one_of_two_leaves_no_placeholder(monkeypatch):
     assert not any(info["label"] == LABELS[RIGHT] for info in fake.panes.values())
 
 
-def test_a_pane_herdr_no_longer_knows_counts_as_closed(monkeypatch):
+def test_a_pane_missing_from_the_layout_is_still_closed_via_pane_close(monkeypatch):
+    """`pane layout` answering `{}` -- herdr timeout, OSError or a non-zero exit, not only a
+    vanished pane -- must not book the pane as closed on faith; `pane close` decides."""
+    herdr, proc, fake = world(monkeypatch)
+    run, *_ = run_of(fake)
+    pane = str(place(herdr, run, RIGHT, cwd="/repo.feat-x", env={}).pane)
+    proc.replies[("pane", "layout")] = {}
+    assert release(herdr, [pane], cwd="/repo") == ReleaseResult(closed=[pane], failed=[])
+    assert proc.called_with("pane", "close", pane)
+
+
+def test_a_pane_not_found_in_the_layout_that_wont_close_is_failed(monkeypatch):
     herdr, proc, fake = world(monkeypatch)
     run_of(fake)
-    assert release(herdr, ["w9:p9"], cwd="/repo") == ReleaseResult(closed=["w9:p9"], failed=[])
-    assert not proc.called_with("pane", "close")
+    assert release(herdr, ["w9:p9"], cwd="/repo") == ReleaseResult(closed=[], failed=["w9:p9"])
+    assert proc.called_with("pane", "close", "w9:p9")
 
 
 def test_without_three_groups_release_leaves_no_placeholder(monkeypatch):

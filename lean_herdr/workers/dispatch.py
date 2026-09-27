@@ -414,6 +414,19 @@ def remember_branch(
     }
 
 
+def _raw_agent_list(herdr: Herdr) -> list[dict[str, Any]] | None:
+    """`agent list`, read raw. None means herdr gave no valid answer -- no list at all
+    under `result.agents` -- never confused with a real, possibly empty, list.
+
+    `agent_list()` (herdr.py:335-337) flattens "server dead" and "zero agents" onto
+    the same `[]` via `agents or ()`; only the raw reply tells the two apart, the same
+    way `start_orchestrator` reads `workspace list` raw (workspace.py:164/173).
+    """
+    node = herdr.run("agent", "list").get("result")
+    agents = node.get("agents") if isinstance(node, dict) else None
+    return agents if isinstance(agents, list) else None
+
+
 def close_worktree(
     branch: str,
     *,
@@ -433,10 +446,13 @@ def close_worktree(
     """
     roles = set(work_roles(raw).values()) | set(raw.get("roles") or {})
     names = {agent_name(role, branch, settings=settings_for(role, raw)) for role in roles}
+    agents = _raw_agent_list(herdr)
+    if agents is None:
+        return {"ok": False, "error": "no_herdr_server"}
     hits = {
         str(a["pane_id"]): str(a["name"])
-        for a in herdr.agent_list()
-        if a.get("name") in names and a.get("pane_id")
+        for a in agents
+        if isinstance(a, dict) and a.get("name") in names and a.get("pane_id")
     }
     if not hits:
         return {"ok": True, "closed": []}
@@ -844,7 +860,7 @@ def main(argv: list[str] | None = None) -> int:
             # From here on the resolved role IS the command: settings_for,
             # missing_flags(), both modes and the warning read one name.
             args.command = role_for_work(args.work, raw)
-            # `order`, `answer`, `cancel` and `remember` take the positional slot
+            # `order`, `answer`, `cancel`, `remember` and `close` take the positional slot
             # INSTEAD of a role -- a routed one would turn --work into a log write.
             if args.command in LOG_COMMANDS:
                 raise SettingsError(
@@ -881,7 +897,7 @@ def main(argv: list[str] | None = None) -> int:
             # and not a leak: workers have no built-in kind, so they still
             # say it or `dispatch` refuses. --model has no such table, and it
             # is --model that costs money when nobody names it.
-            # `order`/`answer`/`cancel`/`remember` are left out on purpose:
+            # `order`/`answer`/`cancel`/`remember`/`close` are left out on purpose:
             # they REFUSE --kind and --model as stray flags, and a
             # `[default].kind` would otherwise turn every one of them into a
             # usage error nobody typed.

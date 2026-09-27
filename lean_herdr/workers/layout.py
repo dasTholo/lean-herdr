@@ -224,8 +224,10 @@ def release(herdr: Herdr, panes: Iterable[str], *, cwd: str | Path) -> ReleaseRe
 
     The last pane of the middle or the right column is first split down into a new
     placeholder with that column's label, in `cwd` -- the repository root, never the
-    worktree about to go. A pane herdr no longer knows counts as closed. Without three
-    groups nothing is held open.
+    worktree about to go. A pane not found in the layout is still closed by calling
+    `pane close` directly and sorted by its result -- without a layout we cannot know
+    its column, so no placeholder opens for it. Without three groups nothing is held
+    open.
     """
     result = ReleaseResult()
     for pane in panes:
@@ -234,7 +236,7 @@ def release(herdr: Herdr, panes: Iterable[str], *, cwd: str | Path) -> ReleaseRe
             (i for i, group in enumerate(groups) if any(p.id == pane for p in group)), None
         )
         if index is None:
-            result.closed.append(pane)
+            (result.closed if herdr.pane_close(pane) else result.failed).append(pane)
             continue
         if len(groups) == 3 and index > 0 and len(groups[index]) == 1:
             holder = herdr.pane_split(cwd, pane=pane, direction="down")
