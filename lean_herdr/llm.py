@@ -182,7 +182,7 @@ NOTE_MAX_CHARS = 2_000
 #: prompt around the diff has to fit too.
 MAX_DIFF_BYTES = 150_000
 
-#: The FIRST line, exactly as `dispatch.verdict()` reads its own token:
+#: The FIRST line, exactly as `awaiting.verdict()` reads its own token:
 #: the first line alone, so that quoting the same words further down in
 #: the reasoning cannot flip the ruling. `PREREVIEW:` is a protocol
 #: token, not prose.
@@ -706,7 +706,7 @@ def prereview_result(
     """The two keys the wait mode merges into its `completed` answer.
 
     Resolves the path ITSELF via find_worktree(), and deliberately NOT
-    via `dispatch._worker_root()`: that one falls back to the repo root
+    via `awaiting._worker_root()`: that one falls back to the repo root
     when the branch does not resolve (dispatch.py:338-345), which is
     right for its own purpose -- finding a crash log on the timeout
     path -- and wrong here. `wt step diff` would then run in the

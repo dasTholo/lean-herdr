@@ -13,18 +13,16 @@ from lean_herdr.adapters.opencode import ensure_files_dir, secret_path, session_
 from lean_herdr.orders.orderlog import append, read_events, state_dir, task_ids
 from lean_herdr.orders.orders import fold, message_from
 from lean_herdr.providers import store
+from lean_herdr.workers.awaiting import AwaitRequest, await_task, verdict
 from lean_herdr.workers.dispatch import (
     DEFAULT_TIMEOUT_MS,
     ORCHESTRATOR_AGENT,
-    AwaitRequest,
     OrderRequest,
     answer_order,
-    await_task,
     cancel_order,
     create_order,
     main,
     remember_branch,
-    verdict,
 )
 from tests.doubles import FakeProc, ScriptedProc, process_info, tui_argv, which_stub
 
@@ -687,7 +685,7 @@ def test_await_without_timeout_ms_still_gets_the_default(monkeypatch, capsys):
         return {"ok": True}
 
     monkeypatch.setattr("lean_herdr.workers.dispatch.canonical_root", lambda *a, **kw: ROOT)
-    monkeypatch.setattr("lean_herdr.workers.dispatch.await_task", spy)
+    monkeypatch.setattr("lean_herdr.workers.awaiting.await_task", spy)
 
     main(["builder", "--kind", "claude", "--await", "--task-id", TASK_ID])
     capsys.readouterr()

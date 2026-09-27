@@ -75,7 +75,7 @@ class Order:
 
     The event KIND is deliberately not kept beside them. It had no reader:
     `message_from()` is the only consumer and asks by actor, and the one
-    place that could have used it -- `dispatch._result_for_state()` -- is
+    place that could have used it -- `awaiting._result_for_state()` -- is
     frozen verbatim by the design's five reserves. A third slot nobody
     reads only invites the misreading that the closing message is filtered
     by kind. `show_order()` prints every event with its kind straight off

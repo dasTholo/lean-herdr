@@ -556,7 +556,7 @@ def test_main_loads_the_config_once_for_both_modes(monkeypatch, tmp_path):
         return {"ok": True}
 
     monkeypatch.setattr("lean_herdr.workers.dispatch.dispatch", spy)
-    monkeypatch.setattr("lean_herdr.workers.dispatch.await_task", spy)
+    monkeypatch.setattr("lean_herdr.workers.awaiting.await_task", spy)
 
     base = ["builder", "--kind", "claude", "--worktree", "feat/auth"]
     main([*base, "--model", "sonnet"])
@@ -622,7 +622,7 @@ def _no_launch(monkeypatch):
         raise AssertionError("main() reached the launch path past a config error")
 
     monkeypatch.setattr("lean_herdr.workers.dispatch.dispatch", stop)
-    monkeypatch.setattr("lean_herdr.workers.dispatch.await_task", stop)
+    monkeypatch.setattr("lean_herdr.workers.awaiting.await_task", stop)
 
 
 def test_a_broken_config_is_one_json_line_with_ok_false(monkeypatch, tmp_path, capsys):
@@ -756,7 +756,7 @@ def test_the_overlay_reaches_dispatch_under_config_toml(monkeypatch, tmp_path):
         return {"ok": True}
 
     monkeypatch.setattr("lean_herdr.workers.dispatch.dispatch", spy)
-    monkeypatch.setattr("lean_herdr.workers.dispatch.await_task", spy)
+    monkeypatch.setattr("lean_herdr.workers.awaiting.await_task", spy)
 
     main(["builder", "--kind", "claude", "--await", "--task-id", "T1"])
 
@@ -843,7 +843,7 @@ def _spy_dispatch(monkeypatch) -> list[DispatchRequest]:
         return {"ok": True, "pane": "w1:p6", "agent_id": AGENT_ID}
 
     monkeypatch.setattr("lean_herdr.workers.dispatch.dispatch", spy)
-    monkeypatch.setattr("lean_herdr.workers.dispatch.await_task", spy)
+    monkeypatch.setattr("lean_herdr.workers.awaiting.await_task", spy)
     return seen
 
 
