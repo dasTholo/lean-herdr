@@ -17,7 +17,7 @@ from lean_herdr.adapters.opencode import (
     serve_line,
     session_path,
 )
-from lean_herdr.orders.orderlog import state_dir
+from lean_herdr.orders.orderlog import append, state_dir
 from lean_herdr.orders.report import resolve_agent
 from lean_herdr.providers import store
 from lean_herdr.providers.hooks import Reuse
@@ -37,14 +37,24 @@ from lean_herdr.workers import layout as layout_module
 from lean_herdr.workers.dispatch import (
     AGENT_ENV,
     AGENT_READY_TIMEOUT_S,
+    CANCEL_HINT,
     DispatchRequest,
     agent_args,
     agent_name,
+    close_worktree,
     dispatch,
     main,
     profile_for,
 )
-from lean_herdr.workers.layout import LOCK_FILE
+from lean_herdr.workers.layout import (
+    LABELS,
+    LOCK_FILE,
+    MIDDLE,
+    ORCH_LABEL,
+    RIGHT,
+    RunWorkspace,
+    place,
+)
 from tests.doubles import (
     RUN_ORCH,
     STUB_SESSION,
@@ -2019,3 +2029,132 @@ def test_a_reused_worker_reloads_through_the_real_hook_and_waits_past_its_old_id
     con.close()
     assert loaded is not None and loaded["top_tag"] == "novita/fp8"
     assert (result["agent_id"], len(polls)) == ("mcp-new", 1), f"{AGENT_ID} passed over once"
+
+
+# -- dispatch close (spec A 3.3) ------------------------------------------------------
+
+
+def closing(monkeypatch, fake: FakeLayout, agents: dict[str, str]) -> tuple[Herdr, FakeProc]:
+    """A herdr over `fake` whose `agent list` names `orch` and every name -> pane in `agents`."""
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
+    listing = [RUN_ORCH, *({"name": name, "pane_id": pane} for name, pane in agents.items())]
+    proc = FakeProc(replies={("agent", "list"): {"result": {"agents": listing}}}, layout=fake)
+    return Herdr(runner=proc), proc
+
+
+def test_close_takes_exact_names_never_a_suffix(monkeypatch, tmp_path):
+    fake = run_layout(str(ROOT))
+    mine = str(fake.split("w1:p2", "down", 0.5, "/repo.x", {}))
+    other = str(fake.split("w1:p3", "down", 0.5, "/repo.feat-x", {}))
+    herdr, _ = closing(monkeypatch, fake, {"builder-x": mine, "builder-feat-x": other})
+    answer = close_worktree("x", herdr=herdr, root=ROOT, raw={}, orders_dir=tmp_path)
+    assert answer == {"ok": True, "closed": [{"agent": "builder-x", "pane": mine}]}
+    assert mine not in fake.panes and other in fake.panes
+
+
+def test_close_finds_a_role_known_only_from_its_roles_table(monkeypatch, tmp_path):
+    fake = run_layout(str(ROOT))
+    pane = str(fake.split("w1:p2", "down", 0.5, "/repo.feat-x", {}))
+    herdr, _ = closing(monkeypatch, fake, {"refactorer-feat-x": pane})
+    raw = {"roles": {"refactorer": {"kind": "claude"}}}
+    answer = close_worktree("feat/x", herdr=herdr, root=ROOT, raw=raw, orders_dir=tmp_path)
+    assert answer == {"ok": True, "closed": [{"agent": "refactorer-feat-x", "pane": pane}]}
+
+
+def test_close_with_an_open_order_closes_nothing_and_names_cancel(monkeypatch, tmp_path):
+    fake = run_layout(str(ROOT))
+    pane = str(fake.split("w1:p2", "down", 0.5, "/repo.feat-x", {}))
+    herdr, proc = closing(monkeypatch, fake, {"builder-feat-x": pane})
+    order = {"to_agent": "builder-feat-x", "description": "d"}
+    append("o-open", "created", "orch", order, orders=tmp_path)
+    append("o-done", "created", "orch", order, orders=tmp_path)
+    append("o-done", "completed", "builder-feat-x", {"message": "done"}, orders=tmp_path)
+    answer = close_worktree("feat/x", herdr=herdr, root=ROOT, raw={}, orders_dir=tmp_path)
+    assert answer == {
+        "ok": False,
+        "error": "open_orders",
+        "task_ids": ["o-open"],
+        "hint": CANCEL_HINT,
+    }
+    assert "lean-herdr dispatch cancel" in CANCEL_HINT
+    assert pane in fake.panes and not proc.called_with("pane", "close")
+
+
+def test_close_without_agents_is_ok_and_can_run_twice(monkeypatch, tmp_path):
+    herdr, proc = closing(monkeypatch, run_layout(str(ROOT)), {})
+    first = close_worktree("feat/x", herdr=herdr, root=ROOT, raw={}, orders_dir=tmp_path)
+    second = close_worktree("feat/x", herdr=herdr, root=ROOT, raw={}, orders_dir=tmp_path)
+    assert first == second == {"ok": True, "closed": []}
+    assert not proc.called_with("pane", "close")
+
+
+def test_close_releases_its_agents_panes_and_leaves_the_placeholders(monkeypatch, tmp_path):
+    fake = run_layout(str(ROOT))
+    herdr, proc = closing(monkeypatch, fake, {})
+    run = RunWorkspace("w1", anchor="w1:p4", left="w1:p4")
+    builder = str(place(herdr, run, MIDDLE, cwd="/repo.feat-x", env={}).pane)
+    reviewer = str(place(herdr, run, RIGHT, cwd="/repo.feat-x", env={}).pane)
+    listing = [
+        RUN_ORCH,
+        {"name": "builder-feat-x", "pane_id": builder},
+        {"name": "reviewer-feat-x", "pane_id": reviewer},
+    ]
+    proc.replies[("agent", "list")] = {"result": {"agents": listing}}
+    answer = close_worktree("feat/x", herdr=herdr, root=ROOT, raw={}, orders_dir=tmp_path)
+    assert answer["ok"] is True, answer
+    assert sorted(entry["agent"] for entry in answer["closed"]) == [
+        "builder-feat-x",
+        "reviewer-feat-x",
+    ]
+    labels = sorted(info["label"] for info in fake.panes.values())
+    assert labels == sorted([ORCH_LABEL, *LABELS.values()])
+
+
+def test_a_pane_that_will_not_close_is_pane_close_failed(monkeypatch, tmp_path):
+    fake = run_layout(str(ROOT))
+    pane = str(fake.split("w1:p2", "down", 0.5, "/repo.feat-x", {}))
+    herdr, proc = closing(monkeypatch, fake, {"builder-feat-x": pane})
+    proc.replies[("pane", "close")] = Completed(returncode=1, stderr="refused")
+    answer = close_worktree("feat/x", herdr=herdr, root=ROOT, raw={}, orders_dir=tmp_path)
+    assert answer == {
+        "ok": False,
+        "error": "pane_close_failed",
+        "closed": [],
+        "failed": [{"agent": "builder-feat-x", "pane": pane}],
+    }
+
+
+def test_close_needs_worktree_and_takes_no_flag_of_another_mode(monkeypatch, tmp_path, capsys):
+    root = tmp_path / "repo"
+    root.mkdir()
+    assert _line(["close"], root, monkeypatch, capsys) == {
+        "ok": False,
+        "error": "usage_error: close needs --worktree",
+    }
+    assert _line(
+        ["close", "--worktree", "feat/x", "--kind", "claude"], root, monkeypatch, capsys
+    ) == {
+        "ok": False,
+        "error": "usage_error: `close` does not take --kind",
+    }
+    assert _line(["close", "--worktree", "feat/x", "--await"], root, monkeypatch, capsys) == {
+        "ok": False,
+        "error": "usage_error: `close` does not take --await",
+    }
+
+
+def test_main_routes_close_into_close_worktree(monkeypatch, tmp_path, capsys):
+    root = tmp_path / "repo"
+    root.mkdir()
+    seen: list[tuple[str, Path]] = []
+
+    def spy(branch, **kwargs):
+        seen.append((branch, kwargs["root"]))
+        return {"ok": True, "closed": []}
+
+    monkeypatch.setattr("lean_herdr.workers.dispatch.close_worktree", spy)
+    assert _line(["close", "--worktree", "feat/x"], root, monkeypatch, capsys) == {
+        "ok": True,
+        "closed": [],
+    }
+    assert seen == [("feat/x", root)]

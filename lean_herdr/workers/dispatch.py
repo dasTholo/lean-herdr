@@ -49,7 +49,14 @@ from lean_herdr.orders.ordercmd import (
     create_order,
     plan_flag_problem,
 )
-from lean_herdr.orders.orderlog import lean_ctx_data_dir
+from lean_herdr.orders.orderlog import (
+    OrderLogError,
+    lean_ctx_data_dir,
+    read_events,
+    state_dir,
+    task_ids,
+)
+from lean_herdr.orders.orders import fold
 from lean_herdr.settings import (
     DEFAULT_PROFILE,
     KINDS,
@@ -94,10 +101,13 @@ ROLE_ENV = "LEAN_CTX_ROLE"
 #: for AwaitRequest -- two copies would drift apart unnoticed.
 DEFAULT_TIMEOUT_MS = 300_000
 
-#: Words the positional slot takes INSTEAD of a role. They write into the
-#: log: no worker, no kind, no model, no worktree. Every other value is a
-#: role and builds one or waits for one. (`remember` joins them in task 5.)
-LOG_COMMANDS = ("order", "answer", "cancel", "remember")
+#: Words the positional slot takes INSTEAD of a role: no worker, no kind, no model. The
+#: first four write into the log; `close` closes the panes of a branch (spec A 3.3).
+#: Every other value is a role and builds one or waits for one.
+LOG_COMMANDS = ("order", "answer", "cancel", "remember", "close")
+
+#: What a teardown blocked by an open order runs first (spec A 3.3).
+CANCEL_HINT = "close each with: lean-herdr dispatch cancel --task-id <id> --message <why>"
 
 #: herdr's agent names are `[a-z][a-z0-9_-]{0,31}`: 32 characters at most. A longer
 #: name is refused by herdr after the pane already exists, so `_build` checks first.
@@ -404,6 +414,53 @@ def remember_branch(
     }
 
 
+def close_worktree(
+    branch: str,
+    *,
+    herdr: Herdr,
+    root: Path,
+    raw: dict[str, Any],
+    orders_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """`dispatch close --worktree <branch>`: close the panes of the branch's agents (spec A 3.3).
+
+    The teardown's step between the merge and `wt remove`. The candidates are exact names,
+    `agent_name(role, branch)` for every routed role and every `[roles.<role>]` table --
+    never a suffix, which would hit `builder-x` and `builder-feat-x` alike. An open order
+    to any of them closes nothing: `open_orders` names it, and `dispatch cancel` ends it.
+    A pane's opencode server dies with the pane (M1). Idempotent. Raises only the
+    SettingsError of a broken role table, which `main` answers as `config_error`.
+    """
+    roles = set(work_roles(raw).values()) | set(raw.get("roles") or {})
+    names = {agent_name(role, branch, settings=settings_for(role, raw)) for role in roles}
+    hits = {
+        str(a["pane_id"]): str(a["name"])
+        for a in herdr.agent_list()
+        if a.get("name") in names and a.get("pane_id")
+    }
+    if not hits:
+        return {"ok": True, "closed": []}
+    try:
+        directory = orders_dir if orders_dir is not None else state_dir(root)
+        orders = [fold(read_events(t, orders=directory)) for t in task_ids(orders=directory)]
+    except OrderLogError as exc:
+        return {"ok": False, "error": str(exc)}
+    agents = set(hits.values())
+    blocking = sorted(o.id for o in orders if o.to_agent in agents and o.is_open)
+    if blocking:
+        return {"ok": False, "error": "open_orders", "task_ids": blocking, "hint": CANCEL_HINT}
+    try:
+        with layout.locked(root):
+            released = layout.release(herdr, list(hits), cwd=root)
+    except layout.LayoutError as exc:
+        return {"ok": False, "error": str(exc)}
+    closed = [{"agent": hits[pane], "pane": pane} for pane in released.closed]
+    if released.failed:
+        failed = [{"agent": hits[pane], "pane": pane} for pane in released.failed]
+        return {"ok": False, "error": "pane_close_failed", "closed": closed, "failed": failed}
+    return {"ok": True, "closed": closed}
+
+
 class UsageError(Exception):
     """A parser complaint -- raised instead of ending the process."""
 
@@ -428,7 +485,7 @@ def build_parser() -> argparse.ArgumentParser:
         "command",
         nargs="?",
         default=None,
-        help="a role -- builder | reviewer | orchestrator | … -- or order | answer | cancel | remember",
+        help="a role -- builder | reviewer | orchestrator | … -- or order | answer | cancel | remember | close",
     )
     # A role or --work, exactly one; role_or_work() says which is wrong. Not
     # argparse: a JSON line, not exit 2.
@@ -454,7 +511,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="build mode: the prompt file; default .lean-ctx/lean-herdr/roles/<role>.md",
     )
-    p.add_argument("--worktree", default=None, help="branch; the pane runs in its worktree")
+    p.add_argument(
+        "--worktree",
+        default=None,
+        help="branch; the pane runs in its worktree -- with `close`, the branch whose panes close",
+    )
     p.add_argument(
         "--prereview",
         action="store_true",
@@ -536,6 +597,31 @@ def _check_role_name(role: str) -> None:
         raise UsageError(f"'{role}' is the orchestrator's agent name, not a role")
 
 
+def _close_problem(args: argparse.Namespace) -> str | None:
+    """`close` takes `--worktree` and nothing else (spec A 3.3)."""
+    stray = _given(
+        ("--kind", args.kind),
+        ("--model", args.model),
+        ("--role-file", args.role_file),
+        ("--profile", args.profile),
+        ("--timeout-ms", args.timeout_ms),
+        ("--prereview", args.prereview or None),
+        ("--task-id", args.task_id),
+        ("--to", args.to),
+        ("--after", args.after),
+        ("--message", args.message),
+        ("--from", args.from_agent),
+        ("--key", args.key),
+        ("--plan", args.plan),
+        ("--step", args.step),
+        ("--plan-task", args.plan_task),
+        ("--spec", args.spec),
+    )
+    if stray:
+        return f"`close` does not take {stray}"
+    return None if args.worktree else "close needs --worktree"
+
+
 def missing_flags(args: argparse.Namespace) -> str | None:
     """Mode-dependent flag validation -- deliberately NOT via argparse.
 
@@ -551,6 +637,8 @@ def missing_flags(args: argparse.Namespace) -> str | None:
     if args.command in LOG_COMMANDS:
         if args.waiting:
             return f"`{args.command}` does not take --await"
+        if args.command == "close":
+            return _close_problem(args)
         stray = _given(
             ("--kind", args.kind),
             ("--model", args.model),
@@ -828,6 +916,8 @@ def main(argv: list[str] | None = None) -> int:
                 result = cancel_order(args.task_id, args.message, root=root, actor=sender)
             elif args.command == "remember":
                 result = remember_branch(args.key, args.message, root=root)
+            elif args.command == "close":
+                result = close_worktree(args.worktree, herdr=Herdr(), root=root, raw=raw)
             elif args.waiting:
                 # Imported on the call: awaiting imports this module (spec A0 §5).
                 from lean_herdr.workers.awaiting import AwaitRequest, await_task
