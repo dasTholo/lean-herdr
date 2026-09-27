@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from lean_herdr.plan import (
+from lean_herdr.plan.plan import (
     BRANCH_FILES,
     Finding,
     Plan,

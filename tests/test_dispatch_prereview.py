@@ -12,7 +12,7 @@ import pytest
 from lean_herdr.adapters.herdr import Herdr
 from lean_herdr.llm import PLAN_PREREVIEW_PROMPT
 from lean_herdr.orders.orderlog import append
-from lean_herdr.plancmd import PLAN_RULES_SUMMARY, PrereviewInput
+from lean_herdr.plan.plancmd import PLAN_RULES_SUMMARY, PrereviewInput
 from lean_herdr.settings import LlmSettings
 from lean_herdr.workers.awaiting import AwaitRequest, await_task
 from lean_herdr.workers.dispatch import build_parser, main, missing_flags
@@ -263,7 +263,7 @@ def test_a_plan_order_is_judged_with_what_plancmd_picks(herdr, tmp_path, monkeyp
         asked.update(order_id=order.id, **kwargs)
         return PrereviewInput(order="the rendered task 1", base="aaa1111")
 
-    monkeypatch.setattr("lean_herdr.plancmd.prereview_input", fake_input)
+    monkeypatch.setattr("lean_herdr.plan.plancmd.prereview_input", fake_input)
     runner, request = llm_doubles("PREREVIEW: pass", monkeypatch, tmp_path)
     seen, bodies = [], []
 
@@ -337,7 +337,7 @@ def test_a_plan_is_judged_against_its_spec_with_the_plan_prompt(herdr, tmp_path,
 
 def test_a_skip_from_plancmd_is_the_answer_and_nothing_runs(herdr, tmp_path, monkeypatch):
     monkeypatch.setattr(
-        "lean_herdr.plancmd.prereview_input",
+        "lean_herdr.plan.plancmd.prereview_input",
         lambda order, **_kw: PrereviewInput(skip="no_start_head"),
     )
 
@@ -355,7 +355,7 @@ def test_an_order_outside_a_plan_never_asks_plancmd(herdr, tmp_path, monkeypatch
     def refuse(*_a, **_kw):
         raise AssertionError("an order without a plan must not reach plancmd")
 
-    monkeypatch.setattr("lean_herdr.plancmd.prereview_input", refuse)
+    monkeypatch.setattr("lean_herdr.plan.plancmd.prereview_input", refuse)
     runner, request = llm_doubles("PREREVIEW: pass", monkeypatch, tmp_path)
     result = wait(herdr, completed_log(tmp_path), prereview=True, runner=runner, request=request)
     assert result["prereview"] == "pass"

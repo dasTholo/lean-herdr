@@ -37,7 +37,7 @@ VERBS = {
     "dispatch": "lean_herdr.workers.dispatch",
     "llm": "lean_herdr.llm",
     "models": "lean_herdr.catalog",
-    "plan": "lean_herdr.plancmd",
+    "plan": "lean_herdr.plan.plancmd",
     "plugin": "lean_herdr.__main__",
     "providers": "lean_herdr.providers.cli",
     "report": "lean_herdr.orders.report",

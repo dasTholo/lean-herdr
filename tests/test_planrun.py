@@ -1,8 +1,8 @@
 import pytest
 
 from lean_herdr.orders.orders import Order
-from lean_herdr.plan import Plan, Task
-from lean_herdr.planrun import next_step, task_summary
+from lean_herdr.plan.plan import Plan, Task
+from lean_herdr.plan.planrun import next_step, task_summary
 
 WORKER = "worker"
 SPEC = "docs/specs/shop-design.md"
