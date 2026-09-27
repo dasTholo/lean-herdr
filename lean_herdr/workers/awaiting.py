@@ -205,6 +205,9 @@ def await_task(
             return (result := order_result(False, req.task_id, error=str(exc)))
         deadline = now() + req.timeout_ms / 1000.0
         has_rung, captured, rang_at, missing = False, False, 0.0, 0
+        #: The worker's entry from the last answered round that listed it: the listing
+        #: that ends the wait no longer does, and claude's session id lives in it.
+        seen: dict[str, Any] | None = None
         state = ""
         while True:
             try:
@@ -266,11 +269,15 @@ def await_task(
             # into a dialog it would answer it.
             listing = _listing(herdr)
             if listing is not None:
-                missing = 0 if any(a.get("name") == name for a in listing) else missing + 1
+                entry = next((a for a in listing if a.get("name") == name), None)
+                missing = 0 if entry is not None else missing + 1
+                seen = entry if entry is not None else seen
                 if missing >= GONE_ROUNDS:
                     worker = _worker_root(req.worktree, herdr=herdr, root=root)
+                    # opencode reads its session from `<name>.session`, not the listing.
+                    last = [seen] if seen is not None and req.kind != "opencode" else listing
                     detail = opencode.last_error(
-                        herdr, req.kind, name, listing, worker, role=req.role, rang_at=rang_at
+                        herdr, req.kind, name, last, worker, role=req.role, rang_at=rang_at
                     )
                     gone = {"detail": detail} if detail else {}
                     return (

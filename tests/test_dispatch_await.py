@@ -1377,6 +1377,33 @@ def test_agent_gone_carries_the_sessions_error_as_detail(herdr, tmp_path, monkey
     assert result["detail"] == "APIError: User not found. (401)"
 
 
+def test_a_gone_claude_worker_carries_its_sessions_error_from_the_round_it_was_seen(
+    monkeypatch, tmp_path
+):
+    """The listing that ends the wait no longer names the worker, so its session id comes
+    from the last round that did -- `last_error` itself reads the real transcript."""
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
+    seen = {
+        "result": {
+            "agents": [{"name": WORKER, "pane_id": "w1:p6", "agent_session": {"value": "sid9"}}]
+        }
+    }
+    proc = ScriptedProc(script={("agent", "list"): (0.0, [seen, GONE, GONE])})
+    monkeypatch.setenv("HOME", str(tmp_path))
+    store = tmp_path / ".claude" / "projects" / str(ROOT.resolve()).replace("/", "-")
+    store.mkdir(parents=True)
+    failure = {"name": "APIError", "data": {"message": "User not found.", "statusCode": 401}}
+    (store / "sid9.jsonl").write_text(
+        json.dumps({"role": "assistant", "error": failure}) + "\n", encoding="utf-8"
+    )
+    clock = iter([0.0, 0.0, 0.0, 99.0])
+    result = wait(
+        (Herdr(runner=proc), proc), tmp_path, created(), timeout_ms=1_000, now=lambda: next(clock)
+    )
+    assert result["error"] == "agent_gone"
+    assert result["detail"] == "APIError: User not found. (401)"
+
+
 def test_a_worker_that_was_never_built_ends_in_agent_gone_not_at_the_deadline(herdr, tmp_path):
     _, proc = herdr
     clock = iter([0.0, 0.0, 99.0])
