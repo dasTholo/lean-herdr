@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from lean_herdr.checkcmd import COMMITTED_FILES, lean_md_warnings
+from lean_herdr.workspace.checkcmd import COMMITTED_FILES, lean_md_warnings
 from tests.doubles import Completed, FakeProc
 
 OUTLINE = {"phases": [], "macros": {}, "errors": []}

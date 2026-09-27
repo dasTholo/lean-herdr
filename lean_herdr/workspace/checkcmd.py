@@ -50,7 +50,8 @@ from lean_herdr.settings import (
     work_roles,
     workspace_settings,
 )
-from lean_herdr.templating import (
+from lean_herdr.workers.dispatch import LOG_COMMANDS
+from lean_herdr.workspace.templating import (
     LAYOUT,
     LOCK_PATH,
     LockError,
@@ -61,8 +62,7 @@ from lean_herdr.templating import (
     resolve_values,
     state_warnings,
 )
-from lean_herdr.workers.dispatch import LOG_COMMANDS
-from lean_herdr.workspace import INIT_HINT, OPENCODE_ORCHESTRATOR
+from lean_herdr.workspace.workspace import INIT_HINT, OPENCODE_ORCHESTRATOR
 
 #: The binaries a lean-herdr project leans on, and what each one is for.
 BINARIES = (

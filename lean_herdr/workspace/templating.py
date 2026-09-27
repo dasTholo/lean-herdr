@@ -28,7 +28,11 @@ import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 
-TEMPLATES = Path(__file__).resolve().parent / "templates"
+import lean_herdr
+
+#: Anchored at the package, not at this file: templates/ stays at lean_herdr/templates/
+#: while this module lives in workspace/ (spec A0 P6) -- as checkcmd.install_report does.
+TEMPLATES = Path(lean_herdr.__file__).resolve().parent / "templates"
 
 #: template inside the package -> where it goes in the target project.
 #: THE one truth: tests/test_templates.py imports this table to hold each

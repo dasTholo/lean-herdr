@@ -34,7 +34,6 @@ from typing import Any
 
 from lean_herdr.adapters.bus import BusError, GitUnusable, canonical_root
 from lean_herdr.adapters.dialogs import trust_root
-from lean_herdr.checkcmd import ROLES, machine_report
 from lean_herdr.settings import (
     SETTINGS_PATH,
     SettingsError,
@@ -45,7 +44,8 @@ from lean_herdr.settings import (
     work_roles,
     workspace_settings,
 )
-from lean_herdr.templating import (
+from lean_herdr.workspace.checkcmd import ROLES, machine_report
+from lean_herdr.workspace.templating import (
     EXECUTABLE,
     LAYOUT,
     LOCK_PATH,
@@ -60,7 +60,7 @@ from lean_herdr.templating import (
     state_warnings,
     write_lock,
 )
-from lean_herdr.workspace import OPENCODE_ORCHESTRATOR
+from lean_herdr.workspace.workspace import OPENCODE_ORCHESTRATOR
 
 #: The warm-up, and the one number it turns on. opencode's FIRST bootstrap
 #: in a project that carries a project plugin hangs -- and the plugin this

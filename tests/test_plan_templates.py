@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from lean_herdr.templating import DEFAULT_VALUES, EXECUTABLE, render
+from lean_herdr.workspace.templating import DEFAULT_VALUES, EXECUTABLE, render
 
 ROOT = Path(__file__).resolve().parents[1]
 BRIEFS = ("implement", "review", "plan", "plan-review")

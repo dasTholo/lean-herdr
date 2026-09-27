@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from lean_herdr.templating import (
+from lean_herdr.workspace.templating import (
     DEFAULT_VALUES,
     LAYOUT,
     LOCK_PATH,

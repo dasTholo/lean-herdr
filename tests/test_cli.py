@@ -79,7 +79,7 @@ def test_every_verb_names_a_module_that_actually_imports():
 def test_a_verb_whose_module_dies_on_import_is_still_one_json_line(monkeypatch, capsys):
     """A delegate's `except` ladder does not exist until it is imported.
 
-    `lean_herdr.workspace` reaches dispatch and from there ordercmd,
+    `lean_herdr.workspace.workspace` reaches dispatch and from there ordercmd,
     which binds `ORCHESTRATOR_AGENT` while the module body runs. A
     failure that deep happens before any of those clauses are in scope,
     and the router would hand the caller a traceback and a non-zero

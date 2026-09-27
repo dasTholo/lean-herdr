@@ -10,9 +10,10 @@ from pathlib import Path
 
 import pytest
 
-from lean_herdr import checkcmd
 from lean_herdr.adapters.bus import BusError, GitUnusable
-from lean_herdr.checkcmd import (
+from lean_herdr.settings import OVERLAY_PATH, SETTINGS_PATH, claude_settings_path, role_prompt_path
+from lean_herdr.workspace import checkcmd
+from lean_herdr.workspace.checkcmd import (
     PYCACHE_IGNORE,
     PYCACHE_PROBE,
     TEMP_IGNORE,
@@ -30,9 +31,8 @@ from lean_herdr.checkcmd import (
     install_report,
     workspace_check,
 )
-from lean_herdr.initcmd import workspace_init
-from lean_herdr.settings import OVERLAY_PATH, SETTINGS_PATH, claude_settings_path, role_prompt_path
-from lean_herdr.templating import LAYOUT, LOCK_PATH
+from lean_herdr.workspace.initcmd import workspace_init
+from lean_herdr.workspace.templating import LAYOUT, LOCK_PATH
 from tests.doubles import Completed, FakeProc, undecodable, which_stub
 
 

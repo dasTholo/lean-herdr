@@ -8,11 +8,11 @@ from typing import Any
 
 import pytest
 
-from lean_herdr.checkcmd import TEMP_IGNORE
-from lean_herdr.initcmd import WARM_TIMEOUT_S, workspace_init
 from lean_herdr.settings import OVERLAY_PATH, SETTINGS_PATH
-from lean_herdr.templating import DEFAULT_VALUES, LAYOUT, LOCK_PATH, digest
-from lean_herdr.workspace import OPENCODE_ORCHESTRATOR
+from lean_herdr.workspace.checkcmd import TEMP_IGNORE
+from lean_herdr.workspace.initcmd import WARM_TIMEOUT_S, workspace_init
+from lean_herdr.workspace.templating import DEFAULT_VALUES, LAYOUT, LOCK_PATH, digest
+from lean_herdr.workspace.workspace import OPENCODE_ORCHESTRATOR
 from tests.doubles import Completed, FakeProc, undecodable, which_stub
 
 
@@ -37,7 +37,7 @@ HEALTHY_INSTALL = {
 @pytest.fixture(autouse=True)
 def snapshot_install(monkeypatch):
     monkeypatch.setattr(
-        "lean_herdr.checkcmd.install_report",
+        "lean_herdr.workspace.checkcmd.install_report",
         lambda **_kwargs: (dict(HEALTHY_INSTALL), []),
     )
 
@@ -670,7 +670,7 @@ def test_the_install_lines_reach_the_warnings(monkeypatch, repo):
     """`init` hands the install report on through `machine_report`, not a list of its own."""
     quiet(monkeypatch)
     monkeypatch.setattr(
-        "lean_herdr.checkcmd.install_report",
+        "lean_herdr.workspace.checkcmd.install_report",
         lambda **_kwargs: (dict(HEALTHY_INSTALL), ["SENTINEL"]),
     )
     assert "SENTINEL" in workspace_init(root=repo)["warnings"]

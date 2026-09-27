@@ -16,11 +16,12 @@ itself, which runs before that delegate's own `except` clauses exist. For the
 two plain verbs that rung writes NO JSON line -- on `llm generate` it would
 become the commit message.
 
-The verb modules are imported ON THE CALL, not up here. `lean_herdr.
-workspace` reaches `lean_herdr.workers.dispatch` and from there `ordercmd`; a
-top-level import of all three would make this router the place where
-that whole chain resolves, and a bare `lean-herdr report next` -- the
-call a worker makes on every single step -- would pay for it.
+The verb modules are imported ON THE CALL, not up here.
+`lean_herdr.workspace.workspace` reaches `lean_herdr.workers.dispatch` and
+from there `ordercmd`; a top-level import of all three would make this
+router the place where that whole chain resolves, and a bare
+`lean-herdr report next` -- the call a worker makes on every single step --
+would pay for it.
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ VERBS = {
     "plugin": "lean_herdr.__main__",
     "providers": "lean_herdr.providers.cli",
     "report": "lean_herdr.orders.report",
-    "workspace": "lean_herdr.workspace",
+    "workspace": "lean_herdr.workspace.workspace",
 }
 
 #: The two verbs outside the JSON contract, and the exit code an import crash
@@ -76,7 +77,7 @@ def _crashed(verb: str, exc: BaseException) -> int:
     """The last rung of report.main's ladder, one level up.
 
     A verb's own main catches everything it can raise -- but only once
-    it is imported. `lean_herdr.workspace` reaches dispatch and from
+    it is imported. `lean_herdr.workspace.workspace` reaches dispatch and from
     there ordercmd, which binds `ORCHESTRATOR_AGENT` while the module
     body runs; a failure there happens before a single one of those
     `except` clauses is in scope. The verb is named in the message

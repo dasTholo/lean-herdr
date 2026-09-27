@@ -503,13 +503,13 @@ def main(argv: list[str] | None = None) -> int:
             result = workspace_up()
         elif args.command == "check":
             # Imported on the call, like `initcmd`: `up` needs none of it.
-            from lean_herdr.checkcmd import workspace_check
+            from lean_herdr.workspace.checkcmd import workspace_check
 
             result = workspace_check()
         else:
             # Imported on the call, not up top: `up` is what runs on every
             # start, and it needs none of this.
-            from lean_herdr.initcmd import workspace_init
+            from lean_herdr.workspace.initcmd import workspace_init
 
             result = workspace_init(
                 force=args.force,

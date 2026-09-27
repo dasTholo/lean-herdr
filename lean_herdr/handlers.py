@@ -230,7 +230,7 @@ def handle_bootstrap(cfg: Config) -> None:
     # 10.7 ms of a 42 ms `import lean_herdr.handlers` on 2026-09-04. Only
     # this one handler needs it -- the same trade `workspace.main` makes
     # for `initcmd`, and the one cli.py's docstring argues for the router.
-    from lean_herdr.workspace import start_orchestrator
+    from lean_herdr.workspace.workspace import start_orchestrator
 
     try:
         root = canonical_root(cwd)

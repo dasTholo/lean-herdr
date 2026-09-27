@@ -6,9 +6,9 @@ import tomllib
 
 import pytest
 
-from lean_herdr import templating
 from lean_herdr.settings import load_jsonc
-from lean_herdr.templating import (
+from lean_herdr.workspace import templating
+from lean_herdr.workspace.templating import (
     DEFAULT_VALUES,
     LAYOUT,
     LOCK_PATH,

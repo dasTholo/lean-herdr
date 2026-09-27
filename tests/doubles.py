@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, NoReturn, cast
 
 from lean_herdr.settings import claude_settings_path, role_prompt_path
-from lean_herdr.templating import DEFAULT_VALUES, render
+from lean_herdr.workspace.templating import DEFAULT_VALUES, render
 
 
 def write_opencode_config(root: Path) -> Path:

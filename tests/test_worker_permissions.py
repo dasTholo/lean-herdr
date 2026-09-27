@@ -19,7 +19,7 @@ import pytest
 
 from lean_herdr.orders.report import SUBCOMMANDS
 from lean_herdr.settings import load_jsonc
-from lean_herdr.templating import LAYOUT, read_lock, render, resolve_values
+from lean_herdr.workspace.templating import LAYOUT, read_lock, render, resolve_values
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKERS = ("builder", "reviewer", "plan-writer", "plan-reviewer")

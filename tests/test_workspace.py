@@ -10,7 +10,6 @@ from typing import Any
 
 import pytest
 
-from lean_herdr import workspace
 from lean_herdr.adapters import opencode
 from lean_herdr.adapters.bus import BusError
 from lean_herdr.adapters.herdr import FIRST_START_TIMEOUT_MS, Herdr
@@ -31,6 +30,7 @@ from lean_herdr.settings import (
     SettingsError,
     WorkspaceSettings,
 )
+from lean_herdr.workspace import workspace
 from tests.doubles import (
     STUB_SESSION,
     Completed,
@@ -869,7 +869,7 @@ def test_main_routes_init_and_hands_every_flag_on(monkeypatch, capsys):
     """`workspace_init` is imported ON THE CALL, so the seam is `initcmd`."""
     seen: list[dict[str, object]] = []
     monkeypatch.setattr(
-        "lean_herdr.initcmd.workspace_init",
+        "lean_herdr.workspace.initcmd.workspace_init",
         lambda **kwargs: (seen.append(kwargs), {"ok": True, "written": []})[1],
     )
     base = {
@@ -936,7 +936,7 @@ def test_check_refuses_every_init_flag(monkeypatch, capsys, flags):
     def refuse(*_args, **_kwargs):
         raise AssertionError("check ran with an init flag")
 
-    monkeypatch.setattr("lean_herdr.checkcmd.workspace_check", refuse)
+    monkeypatch.setattr("lean_herdr.workspace.checkcmd.workspace_check", refuse)
     assert workspace.main(["check", *flags]) == 0
     answer = json.loads(capsys.readouterr().out)
     assert answer == {"ok": False, "error": f"usage_error: check does not take {flags[0]}"}
@@ -949,8 +949,8 @@ def test_an_empty_init_flag_is_still_a_given_one(monkeypatch, capsys, command):
     def refuse(*_args, **_kwargs):
         raise AssertionError(f"{command} ran with an init flag")
 
-    monkeypatch.setattr("lean_herdr.checkcmd.workspace_check", refuse)
-    monkeypatch.setattr("lean_herdr.workspace.workspace_up", refuse)
+    monkeypatch.setattr("lean_herdr.workspace.checkcmd.workspace_check", refuse)
+    monkeypatch.setattr("lean_herdr.workspace.workspace.workspace_up", refuse)
     assert workspace.main([command, "--test", ""]) == 0
     answer = json.loads(capsys.readouterr().out)
     assert answer["error"] == f"usage_error: {command} does not take --test", answer
@@ -958,7 +958,9 @@ def test_an_empty_init_flag_is_still_a_given_one(monkeypatch, capsys, command):
 
 def test_main_routes_check_and_refuses_init_flags_there(monkeypatch, capsys):
     """`workspace_check` is imported ON THE CALL, so the seam is `checkcmd`."""
-    monkeypatch.setattr("lean_herdr.checkcmd.workspace_check", lambda: {"ok": True, "errors": []})
+    monkeypatch.setattr(
+        "lean_herdr.workspace.checkcmd.workspace_check", lambda: {"ok": True, "errors": []}
+    )
     assert workspace.main(["check"]) == 0
     assert json.loads(capsys.readouterr().out) == {"ok": True, "errors": []}
     assert workspace.main(["check", "--force"]) == 0
@@ -989,7 +991,7 @@ def test_main_routes_check_and_refuses_init_flags_there(monkeypatch, capsys):
 def test_main_gives_each_failure_its_own_rung(monkeypatch, capsys, raised, expected):
     """One JSON line, exit 0, and a prefix the orchestrator can tell apart."""
     monkeypatch.setattr(
-        "lean_herdr.workspace.workspace_up",
+        "lean_herdr.workspace.workspace.workspace_up",
         lambda: (_ for _ in ()).throw(raised),
     )
     assert workspace.main(["up"]) == 0

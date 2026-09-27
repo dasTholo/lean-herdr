@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from lean_herdr.templating import LAYOUT, TEMPLATES
+from lean_herdr.workspace.templating import LAYOUT, TEMPLATES
 
 ROOT = Path(__file__).resolve().parents[1]
 

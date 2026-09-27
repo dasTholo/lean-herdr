@@ -6,9 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from lean_herdr import handlers, workspace
+from lean_herdr import handlers
 from lean_herdr.config import Config
 from lean_herdr.settings import SETTINGS_PATH, ProvidersSettings
+from lean_herdr.workspace import workspace
 from tests.doubles import (
     FakeProc,
     agent_started,
@@ -291,17 +292,17 @@ def test_bootstrap_starts_the_orchestrator_in_its_own_workspace(
     }
     # The waiter is INJECTED, not patched at module level: `waiter` is a
     # default argument of start_orchestrator, bound when that function was
-    # defined, so monkeypatching lean_herdr.workspace.wait_for_agent_id would
+    # defined, so monkeypatching lean_herdr.workspace.workspace.wait_for_agent_id would
     # never reach it. Left alone the real waiter sleeps out the capped
     # KEYSTROKE_READY_TIMEOUT_S. An ("agent", "list") reply is no way out:
     # the same call carries the duplicate check and would skip the split.
     #
-    # The target is `lean_herdr.workspace`, not `lean_herdr.handlers`:
+    # The target is `lean_herdr.workspace.workspace`, not `lean_herdr.handlers`:
     # handle_bootstrap imports the name ON THE CALL, so `handlers` never
     # holds one to patch. test_bootstrap_resolves_start_orchestrator_at_
     # call_time keeps that seam honest.
     monkeypatch.setattr(
-        "lean_herdr.workspace.start_orchestrator",
+        "lean_herdr.workspace.workspace.start_orchestrator",
         functools.partial(workspace.start_orchestrator, waiter=lambda *a, **k: "mcp-42"),
     )
     handlers.handle_bootstrap(
@@ -331,7 +332,7 @@ def test_a_keystroke_whose_server_stays_silent_says_so(world, monkeypatch):
     }
     monkeypatch.setattr("lean_herdr.adapters.opencode.verify", lambda *a, **k: False)
     monkeypatch.setattr(
-        "lean_herdr.workspace.start_orchestrator",
+        "lean_herdr.workspace.workspace.start_orchestrator",
         functools.partial(
             workspace.start_orchestrator,
             waiter=lambda *a, **k: pytest.fail("no waiter without a server"),
@@ -443,13 +444,15 @@ def test_importing_handlers_does_not_drag_in_the_workspace_subtree():
     paid on every event for a name only `handle_bootstrap` ever uses.
 
     A subprocess, because `sys.modules` in this process is long past the
-    question: pytest has imported `lean_herdr.workspace` for other tests.
+    question: pytest has imported `lean_herdr.workspace.workspace` for other tests.
     """
     proc = subprocess.run(
         [
             sys.executable,
             "-c",
-            ("import lean_herdr.handlers, sys;print('lean_herdr.workspace' in sys.modules)"),
+            (
+                "import lean_herdr.handlers, sys;print('lean_herdr.workspace.workspace' in sys.modules)"
+            ),
         ],
         capture_output=True,
         text=True,
@@ -470,7 +473,7 @@ def test_bootstrap_resolves_start_orchestrator_at_call_time(world, monkeypatch):
     _, _, tmp_path = world
     seen: list[dict] = []
     monkeypatch.setattr(
-        "lean_herdr.workspace.start_orchestrator",
+        "lean_herdr.workspace.workspace.start_orchestrator",
         lambda **kwargs: (seen.append(kwargs), {"ok": True})[1],
     )
     handlers.handle_bootstrap(
@@ -499,7 +502,7 @@ def test_the_keystroke_asks_for_no_second_attempt(world, monkeypatch):
     _, _, tmp_path = world
     seen: list[dict] = []
     monkeypatch.setattr(
-        "lean_herdr.workspace.start_orchestrator",
+        "lean_herdr.workspace.workspace.start_orchestrator",
         lambda **kwargs: (seen.append(kwargs), {"ok": True})[1],
     )
     handlers.handle_bootstrap(
@@ -525,7 +528,7 @@ def test_the_keystroke_reads_the_runtime_out_of_the_same_table_up_does(world, mo
     _, _, tmp_path = world
     seen: list[dict] = []
     monkeypatch.setattr(
-        "lean_herdr.workspace.start_orchestrator",
+        "lean_herdr.workspace.workspace.start_orchestrator",
         lambda **kwargs: (seen.append(kwargs), {"ok": True})[1],
     )
     handlers.handle_bootstrap(
@@ -561,7 +564,7 @@ def test_the_keystroke_hands_the_providers_block_and_ranks_nothing(world, monkey
     _, _, tmp_path = world
     seen: list[dict] = []
     monkeypatch.setattr(
-        "lean_herdr.workspace.start_orchestrator",
+        "lean_herdr.workspace.workspace.start_orchestrator",
         lambda **kwargs: (seen.append(kwargs), {"ok": True})[1],
     )
     handlers.handle_bootstrap(
@@ -582,7 +585,7 @@ def test_a_broken_providers_block_is_a_notification_at_the_keystroke(world, monk
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text("[providers]\nauto = 1\n", encoding="utf-8")
     monkeypatch.setattr(
-        "lean_herdr.workspace.start_orchestrator",
+        "lean_herdr.workspace.workspace.start_orchestrator",
         lambda **kw: pytest.fail("no start past a broken [providers]"),
     )
     handlers.handle_bootstrap(
