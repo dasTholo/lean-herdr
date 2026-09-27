@@ -287,10 +287,9 @@ def create_workspace(
     """`herdr workspace create` for this root. Returns the id, or None.
 
     Measured against 0.8.2, `workspace create` takes --cwd, --label, --env
-    and --focus/--no-focus, and nothing else. The id ladder mirrors
-    worktree._open_workspace(): a nested `result.workspace.workspace_id`
-    first, the flat key as a fallback, so a shape shift does not read as
-    success.
+    and --focus/--no-focus, and nothing else. The id ladder: a nested
+    `result.workspace.workspace_id` first, the flat key as a fallback, so a
+    shape shift does not read as success.
     """
     args = [
         "workspace",

@@ -78,7 +78,7 @@ def verdict(message: str | None) -> str | None:
 def _worker_root(worktree: str | None, *, herdr: Herdr, root: Path) -> Path:
     """The directory a worker of this dispatch runs in.
 
-    The build mode splits its pane in `ensure_worktree(...).path` and
+    The build mode splits its pane in `ensure_worktree(...)` and
     `claude_session_path()` slugs exactly that cwd into
     `~/.claude/projects/<slug>`. Looking for a worktree worker's error under
     the repo-root slug would never find it, and every crash would come back

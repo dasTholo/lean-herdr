@@ -12,7 +12,7 @@ import json
 import re
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
@@ -32,11 +32,7 @@ from lean_herdr.adapters.herdr import (
 )
 from lean_herdr.adapters.join import resolve_agent_id
 from lean_herdr.adapters.leanctx import LeanCtx
-from lean_herdr.adapters.worktree import (
-    WorktreeOpenFailed,
-    WorktrunkMissing,
-    ensure_worktree,
-)
+from lean_herdr.adapters.worktree import WorktrunkMissing, ensure_worktree
 
 # The write path lives next door since this file grew past comfort (plan 3g).
 # Not because it crossed the 800-production-LOC ceiling -- it never has; the
@@ -63,6 +59,7 @@ from lean_herdr.settings import (
     ProvidersSettings,
     RoleSettings,
     SettingsError,
+    WorkspaceSettings,
     claude_settings_path,
     llm_settings,
     llm_settings_layered,
@@ -73,8 +70,10 @@ from lean_herdr.settings import (
     role_problem,
     role_prompt_path,
     settings_for,
+    work_roles,
+    workspace_settings,
 )
-from lean_herdr.workers.layout import anchor_pane
+from lean_herdr.workers import layout
 
 #: Derived, not copied: production reads `cfg.ready_timeout_s`, so a second
 #: literal here would drift away from the real default unnoticed.
@@ -237,8 +236,13 @@ def dispatch(
     waiter: Callable[..., str | None] = wait_for_agent_id,
     settings: RoleSettings | None = None,
     providers_cfg: ProvidersSettings | None = None,
+    works: Mapping[str, str] | None = None,
+    workspace_cfg: WorkspaceSettings | None = None,
 ) -> dict[str, Any]:
     """Build one worker. Never raises; the result carries `ok`.
+
+    `works` maps every work to its role (`work_roles`) and decides the column;
+    `workspace_cfg` labels a workspace the run has to create.
 
     Creates NO task and does not wait. This process can do neither:
     `ctx_task create` requires a registered, long-lived MCP agent
@@ -259,22 +263,12 @@ def dispatch(
     cfg = settings or RoleSettings(profile=PROFILE_BY_ROLE.get(req.role, DEFAULT_PROFILE))
     name = agent_name(req.role, req.worktree, settings=cfg)
     target_cwd = cwd if cwd is not None else root
-    # None means: split in our own workspace (--current). Only the worktree
-    # case sets an anchor.
-    target_pane: str | None = None
     if req.worktree:
+        # Only a directory now: the pane lands in the run's workspace (spec A 1).
         try:
-            target = ensure_worktree(req.worktree, herdr=herdr, cwd=root)
+            target_cwd = ensure_worktree(req.worktree, herdr=herdr, cwd=root)
         except WorktrunkMissing:
             return _result(False, None, None, error="worktrunk_missing")
-        except WorktreeOpenFailed as exc:
-            # Do not carry on: a pane in the right directory that teardown
-            # does not know about is worse than a clean abort.
-            return _result(False, None, None, error=f"worktree_open_failed: {exc}")
-        target_cwd = target.path
-        target_pane = anchor_pane(herdr, target.workspace_id)
-        if target_pane is None:
-            return _result(False, None, None, error="no_anchor_pane")
 
     # On the call, never at module level (spec 1.3): `report` imports this module on
     # every worker step. `feedback` answers only for opencode on an `openrouter/` model.
@@ -282,6 +276,7 @@ def dispatch(
 
     feedback: dict[str, Any] | None = None
     exclude: str | None = None
+    shape: dict[str, Any] = {}
     existing = next((a for a in herdr.agent_list() if a.get("name") == name), None)
     if existing:
         pane = str(existing.get("pane_id") or "")
@@ -310,30 +305,35 @@ def dispatch(
         launch = opencode.NO_SERVER
         if req.kind == "opencode":
             launch, feedback = hooks.launch(root, name, req.role, req.model, providers_cfg)
-        pane = (
-            herdr.pane_split(
-                target_cwd,
-                pane=target_pane,
-                direction=cfg.direction,
-                ratio=cfg.ratio,
-                focus=cfg.focus,
-                env={
-                    "LEAN_CTX_TOOL_PROFILE": profile_for(req.role, req.profile, settings=cfg),
-                    ROLE_ENV: req.role,
-                    # The worker's own name, so `lean-herdr report` does not have to
-                    # derive it. Derivation from role plus branch disagrees with
-                    # this side whenever the dispatch carried no `--worktree`:
-                    # here the agent is `builder`, there it would be
-                    # `builder-feat-x`, and an order under the wrong name
-                    # reaches nobody.
-                    AGENT_ENV: name,
-                    **launch.env,
-                },
-            )
-            or ""
+        # The run's workspace and the agent's column (spec A 2): `direction` and `ratio`
+        # no longer reach herdr (A10), `focus` still does.
+        placed = layout.place_worker(
+            herdr,
+            root,
+            layout.column_for(req.role, work_roles() if works is None else works),
+            cwd=target_cwd,
+            env={
+                "LEAN_CTX_TOOL_PROFILE": profile_for(req.role, req.profile, settings=cfg),
+                ROLE_ENV: req.role,
+                # The worker's own name, so `lean-herdr report` does not have to
+                # derive it. Derivation from role plus branch disagrees with
+                # this side whenever the dispatch carried no `--worktree`:
+                # here the agent is `builder`, there it would be
+                # `builder-feat-x`, and an order under the wrong name
+                # reaches nobody.
+                AGENT_ENV: name,
+                **launch.env,
+            },
+            settings=workspace_cfg or WorkspaceSettings(),
+            focus=cfg.focus,
         )
-        if not pane:
-            return _result(False, None, None, error="pane_split_failed")
+        if placed.pane is None:
+            return _result(False, None, None, error=placed.error or "pane_split_failed")
+        pane = placed.pane
+        if placed.degraded:
+            shape["layout"] = "degraded"
+        if placed.note:
+            shape["layout_note"] = placed.note
 
         # The password line, typed before the server starts; failing, it starts nothing.
         if launch.setup and not herdr.pane_run(pane, launch.setup):
@@ -366,7 +366,7 @@ def dispatch(
             rest = {key: value for key, value in started.items() if key != "ok"}
             return _result(False, pane, None, **rest)
 
-    extra = {} if feedback is None else {"providers": feedback}
+    extra = {**shape, **({} if feedback is None else {"providers": feedback})}
     agent_id = waiter(
         herdr, name, registry_path=registry_path, timeout_s=cfg.ready_timeout_s, exclude=exclude
     )
@@ -717,6 +717,8 @@ def _build(
         cwd=root,
         settings=settings,
         providers_cfg=providers_settings(raw),
+        works=work_roles(raw),
+        workspace_cfg=workspace_settings(raw),
     )
     result = {**result, "role": args.command}
     if notes:

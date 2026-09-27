@@ -311,6 +311,20 @@ class FakeLayout:
         return {"result": {"type": "pane_layout", "layout": snapshot}}
 
 
+#: `orch` as `run_layout` has it running: the left pane of w1.
+RUN_ORCH = {"name": "orch", "workspace_id": "w1", "pane_id": "w1:p4"}
+
+
+def run_layout(root: str) -> FakeLayout:
+    """The run's workspace a build lands in: `three_columns(root)` with `orch` running in
+    its left pane (RUN_ORCH). w1:p2 is the middle placeholder, w1:p3 the right one, and
+    the next pane a split makes is w1:p6 -- the pane the dispatch tests have always seen."""
+    fake = FakeLayout(agents=[dict(RUN_ORCH)])
+    fake.three_columns(root)
+    fake.counter += 1
+    return fake
+
+
 @dataclass
 class FakeProc:
     """Replaces subprocess.run. `replies` maps an argument prefix to a reply.

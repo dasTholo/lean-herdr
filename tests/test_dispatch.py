@@ -1,3 +1,4 @@
+import fcntl
 import json
 import shlex
 from itertools import pairwise
@@ -16,6 +17,7 @@ from lean_herdr.adapters.opencode import (
     serve_line,
     session_path,
 )
+from lean_herdr.orders.orderlog import state_dir
 from lean_herdr.orders.report import resolve_agent
 from lean_herdr.providers import store
 from lean_herdr.providers.hooks import Reuse
@@ -28,8 +30,10 @@ from lean_herdr.settings import (
     read_settings,
     role_prompt_path,
     settings_for,
+    work_roles,
 )
 from lean_herdr.workers import dispatch as dispatch_module
+from lean_herdr.workers import layout as layout_module
 from lean_herdr.workers.dispatch import (
     AGENT_ENV,
     AGENT_READY_TIMEOUT_S,
@@ -40,12 +44,16 @@ from lean_herdr.workers.dispatch import (
     main,
     profile_for,
 )
+from lean_herdr.workers.layout import LOCK_FILE
 from tests.doubles import (
+    RUN_ORCH,
     STUB_SESSION,
     Completed,
+    FakeLayout,
     FakeProc,
     agent_started,
     process_info,
+    run_layout,
     tui_argv,
     which_stub,
     write_role_fixture,
@@ -81,11 +89,8 @@ def registry() -> dict:
 @pytest.fixture
 def world(monkeypatch, tmp_path):
     monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
-    h_proc = FakeProc()
-    h_proc.replies = {
-        **STARTED,
-        ("pane", "split"): {"result": {"pane": {"pane_id": "w1:p6"}}},
-    }
+    # The run's workspace answers the layout commands itself; a new worker's pane is w1:p6.
+    h_proc = FakeProc(replies={**STARTED}, layout=run_layout(str(ROOT)))
     return h_proc, tmp_path / "registry.json"
 
 
@@ -198,14 +203,10 @@ def test_the_pane_carries_the_agent_name_in_its_environment(world):
     h_proc, _ = world
     h_proc.replies = {
         **STARTED,
-        ("pane", "split"): {"result": {"pane": {"pane_id": "w2:p2"}}},
-        ("pane", "list"): {"result": {"panes": [{"pane_id": "w2:p1"}]}},
         ("worktree", "list"): {
             "result": {
                 "source": {"repo_root": "/repo"},
-                "worktrees": [
-                    {"branch": "feat/auth", "path": "/repo.feat-auth", "open_workspace_id": "w2"}
-                ],
+                "worktrees": [{"branch": "feat/auth", "path": "/repo.feat-auth"}],
             }
         },
     }
@@ -229,14 +230,10 @@ def test_the_worker_resolves_its_name_out_of_the_env_the_pane_was_given(world):
     h_proc, _ = world
     h_proc.replies = {
         **STARTED,
-        ("pane", "split"): {"result": {"pane": {"pane_id": "w2:p2"}}},
-        ("pane", "list"): {"result": {"panes": [{"pane_id": "w2:p1"}]}},
         ("worktree", "list"): {
             "result": {
                 "source": {"repo_root": "/repo"},
-                "worktrees": [
-                    {"branch": "feat/auth", "path": "/repo.feat-auth", "open_workspace_id": "w2"}
-                ],
+                "worktrees": [{"branch": "feat/auth", "path": "/repo.feat-auth"}],
             }
         },
     }
@@ -266,12 +263,13 @@ def test_dispatch_with_no_settings_still_gives_the_orchestrator_its_minimal_prof
     assert h_proc.called_with("--env", "LEAN_CTX_TOOL_PROFILE=minimal")
 
 
-def test_layout_from_the_config_reaches_herdr(world):
+def test_direction_and_ratio_no_longer_reach_herdr(world):
+    """A10: the run's layout places every pane; the two keys stay valid and do nothing."""
     h_proc, _ = world
-    run_dispatch(world, reg=registry(), settings=RoleSettings(direction="down", ratio=0.3))
+    run_dispatch(world, reg=registry(), settings=RoleSettings(direction="right", ratio=0.3))
     split = next(c for c in h_proc.calls if c[1:3] == ["pane", "split"])
-    assert "--direction" in split and split[split.index("--direction") + 1] == "down"
-    assert "--ratio" in split and split[split.index("--ratio") + 1] == "0.3"
+    assert split[split.index("--direction") + 1] == "down"
+    assert "--ratio" not in split
 
 
 def test_the_configured_ready_timeout_reaches_the_waiter(world):
@@ -310,12 +308,9 @@ def test_focus_true_drops_the_no_focus_flag(world):
     assert "--no-focus" in unfocused, "the default must not steal the focus"
 
 
-def test_without_a_config_file_the_split_is_the_one_from_before(world, tmp_path):
-    """Global constraint: no `.lean-ctx/lean-herdr/config.toml` -- byte-identical.
-
-    The expected argv is the one this project sent before the config existed;
-    a `--ratio` or a `--focus` sneaking in would show up here.
-    """
+def test_without_a_config_file_the_split_takes_the_middle_placeholder(world, tmp_path):
+    """Global constraint: no config.toml -- the argv is the placeholder's split, and
+    nothing sneaks in."""
     h_proc, _ = world
     missing = tmp_path / SETTINGS_PATH
     assert not missing.exists()
@@ -326,9 +321,10 @@ def test_without_a_config_file_the_split_is_the_one_from_before(world, tmp_path)
         "herdr",
         "pane",
         "split",
-        "--current",
+        "--pane",
+        "w1:p2",
         "--direction",
-        "right",
+        "down",
         "--cwd",
         "/repo",
         "--no-focus",
@@ -1349,14 +1345,10 @@ def test_a_worktree_dispatch_starts_the_pane_in_the_worktree(world, monkeypatch)
     h_proc, _ = world
     h_proc.replies = {
         **STARTED,
-        ("pane", "split"): {"result": {"pane": {"pane_id": "w2:p2"}}},
-        ("pane", "list"): {"result": {"panes": [{"pane_id": "w2:p1"}]}},
         ("worktree", "list"): {
             "result": {
                 "source": {"repo_root": "/repo"},
-                "worktrees": [
-                    {"branch": "feat/auth", "path": "/repo.feat-auth", "open_workspace_id": "w2"}
-                ],
+                "worktrees": [{"branch": "feat/auth", "path": "/repo.feat-auth"}],
             }
         },
     }
@@ -1367,26 +1359,98 @@ def test_a_worktree_dispatch_starts_the_pane_in_the_worktree(world, monkeypatch)
     assert "builder-feat-auth" in start
 
 
-def test_a_worktree_dispatch_splits_a_pane_of_that_workspace(world):
-    """Otherwise the worker would sit in the orchestrator workspace and survive teardown."""
+def test_a_worktree_worker_gets_the_worktree_as_cwd_and_no_workspace_of_its_own(world):
     h_proc, _ = world
-    h_proc.replies = {
-        **STARTED,
-        ("pane", "split"): {"result": {"pane": {"pane_id": "w2:p2"}}},
-        ("pane", "list"): {"result": {"panes": [{"pane_id": "w2:p1"}]}},
-        ("worktree", "list"): {
-            "result": {
-                "source": {"repo_root": "/repo"},
-                "worktrees": [
-                    {"branch": "feat/auth", "path": "/repo.feat-auth", "open_workspace_id": "w2"}
-                ],
-            }
-        },
+    h_proc.replies[("worktree", "list")] = {
+        "result": {
+            "source": {"repo_root": "/repo"},
+            "worktrees": [{"branch": "feat/auth", "path": "/repo.feat-auth"}],
+        }
     }
-    run_dispatch(world, reg=registry(), request=req(worktree="feat/auth"))
+    result = run_dispatch(world, reg=registry(), request=req(worktree="feat/auth"))
+    assert result["ok"] is True, result
     split = next(c for c in h_proc.calls if c[1:3] == ["pane", "split"])
-    assert "--pane" in split and "w2:p1" in split
-    assert "--current" not in split
+    assert split[split.index("--cwd") + 1] == "/repo.feat-auth"
+    assert split[split.index("--pane") + 1] == "w1:p2", "the run's middle placeholder"
+    assert not h_proc.called_with("worktree", "open")
+    assert not h_proc.called_with("workspace", "create")
+
+
+def test_a_new_worker_lands_in_the_runs_workspace_whatever_its_cwd(monkeypatch, tmp_path):
+    """Spec A 1: not the caller's workspace (`--current` is gone), not one per branch."""
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
+    fake = FakeLayout()
+    workspace, _slot, _middle, _right = fake.three_columns(str(ROOT))
+    fake.add_workspace("/repo.feat-x")
+    h_proc = FakeProc(replies={**STARTED}, layout=fake)
+    result = run_dispatch(
+        (h_proc, tmp_path / "registry.json"), reg=registry(), cwd=Path("/repo.feat-x")
+    )
+    assert result["ok"] is True, result
+    assert fake.panes[result["pane"]]["workspace_id"] == workspace
+    assert fake.panes[result["pane"]]["cwd"] == "/repo.feat-x"
+
+
+def test_reusing_a_worker_leaves_the_layout_alone(world):
+    h_proc, _ = world
+    idle = {"name": "builder", "pane_id": "w1:p6", "agent_status": "idle"}
+    h_proc.replies[("agent", "list")] = {"result": {"agents": [RUN_ORCH, idle]}}
+    result = run_dispatch(world, reg=registry())
+    assert result["ok"] is True, result
+    touched = [c[1:3] for c in h_proc.calls if c[1] == "pane"]
+    for verb in (["pane", "split"], ["pane", "layout"], ["pane", "close"]):
+        assert verb not in touched, touched
+
+
+def test_a_reviewer_goes_right_a_builder_in_the_middle(world):
+    h_proc, _ = world
+    run_dispatch(world, reg=registry(), request=req(role="reviewer"))
+    run_dispatch(world, reg=registry())
+    targets = [c[c.index("--pane") + 1] for c in h_proc.calls if c[1:3] == ["pane", "split"]]
+    assert targets == ["w1:p3", "w1:p2"]
+
+
+def test_the_projects_routing_puts_its_review_role_right(world):
+    h_proc, _ = world
+    works = work_roles({"routing": {"review": "auditor"}})
+    run_dispatch(world, reg=registry(), request=req(role="auditor"), works=works)
+    split = next(c for c in h_proc.calls if c[1:3] == ["pane", "split"])
+    assert split[split.index("--pane") + 1] == "w1:p3"
+
+
+def test_a_held_layout_lock_builds_no_pane(world, monkeypatch):
+    monkeypatch.setattr(layout_module, "LOCK_TIMEOUT_S", 0.0)
+    h_proc, _ = world
+    with (state_dir(ROOT).parent / LOCK_FILE).open("a") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        result = run_dispatch(world, reg=registry())
+    assert result == {"ok": False, "pane": None, "agent_id": None, "error": "layout_busy"}
+    assert not h_proc.called_with("pane", "split")
+
+
+def test_a_foreign_layout_is_named_degraded_in_the_answer(monkeypatch, tmp_path):
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
+    fake = FakeLayout()
+    fake.add_workspace(str(ROOT))
+    h_proc = FakeProc(replies={**STARTED}, layout=fake)
+    result = run_dispatch((h_proc, tmp_path / "registry.json"), reg=registry())
+    assert result["ok"] is True and result["layout"] == "degraded", result
+
+
+def test_main_hands_dispatch_the_routing_and_the_workspace_table(monkeypatch, tmp_path, capsys):
+    root = tmp_path / "repo"
+    write_role_fixture(root, "auditor")
+    _write_config(root, '[routing]\nreview = "auditor"\n\n[workspace]\nlabel = "lh {repo}"\n')
+    seen: list[dict] = []
+
+    def spy(_request, **kwargs):
+        seen.append(kwargs)
+        return {"ok": True, "pane": "w1:p6", "agent_id": AGENT_ID}
+
+    monkeypatch.setattr("lean_herdr.workers.dispatch.dispatch", spy)
+    _line(["--work", "review", "--kind", "claude", "--model", "sonnet"], root, monkeypatch, capsys)
+    assert seen[0]["works"]["review"] == "auditor"
+    assert seen[0]["workspace_cfg"].label == "lh {repo}"
 
 
 def test_a_worktree_dispatch_hands_the_roots_claude_settings_not_the_worktrees(
@@ -1403,8 +1467,6 @@ def test_a_worktree_dispatch_hands_the_roots_claude_settings_not_the_worktrees(
     h_proc = FakeProc(
         replies={
             **STARTED,
-            ("pane", "split"): {"result": {"pane": {"pane_id": "w2:p2"}}},
-            ("pane", "list"): {"result": {"panes": [{"pane_id": "w2:p1"}]}},
             ("worktree", "list"): {
                 "result": {
                     "source": {"repo_root": str(tmp_path)},
@@ -1412,12 +1474,12 @@ def test_a_worktree_dispatch_hands_the_roots_claude_settings_not_the_worktrees(
                         {
                             "branch": "feat/auth",
                             "path": str(worktree_path),
-                            "open_workspace_id": "w2",
                         }
                     ],
                 }
             },
-        }
+        },
+        layout=run_layout(str(tmp_path)),
     )
     registry_path = tmp_path / "registry.json"
     registry_path.write_text(json.dumps(registry()), encoding="utf-8")
@@ -1436,23 +1498,6 @@ def test_a_worktree_dispatch_hands_the_roots_claude_settings_not_the_worktrees(
     settings_arg = start[start.index("--settings") + 1]
     assert settings_arg == str(claude_settings_path(tmp_path, "builder")), start
     assert settings_arg != str(claude_settings_path(worktree_path, "builder"))
-
-
-def test_a_worktree_without_an_anchor_pane_aborts(world):
-    h_proc, _ = world
-    h_proc.replies = {
-        ("pane", "list"): {"result": {"panes": []}},
-        ("worktree", "list"): {
-            "result": {
-                "source": {"repo_root": "/repo"},
-                "worktrees": [
-                    {"branch": "feat/auth", "path": "/repo.feat-auth", "open_workspace_id": "w2"}
-                ],
-            }
-        },
-    }
-    result = run_dispatch(world, reg=registry(), request=req(worktree="feat/auth"))
-    assert result["ok"] is False and result["error"] == "no_anchor_pane"
 
 
 def test_a_missing_worktrunk_reports_worktrunk_missing(world, monkeypatch):
@@ -1630,18 +1675,11 @@ def test_a_worktree_worker_gets_the_roles_agent_and_config_and_the_worktrees_dir
 ):
     """Here name and role differ (`builder-feat-auth` vs `builder`), and so do worktree and root."""
     h_proc, _ = world
-    h_proc.replies = {
-        **STARTED,
-        ("pane", "split"): {"result": {"pane": {"pane_id": "w2:p2"}}},
-        ("pane", "list"): {"result": {"panes": [{"pane_id": "w2:p1"}]}},
-        ("worktree", "list"): {
-            "result": {
-                "source": {"repo_root": "/repo"},
-                "worktrees": [
-                    {"branch": "feat/auth", "path": "/repo.feat-auth", "open_workspace_id": "w2"}
-                ],
-            }
-        },
+    h_proc.replies[("worktree", "list")] = {
+        "result": {
+            "source": {"repo_root": "/repo"},
+            "worktrees": [{"branch": "feat/auth", "path": "/repo.feat-auth"}],
+        }
     }
     result = run_dispatch(world, reg=registry(), request=oc_req(worktree="feat/auth"))
     assert result["ok"] is True and result["agent"] == "builder-feat-auth", result

@@ -186,10 +186,9 @@ class Herdr:
 
         The only place for --env: `agent start` doesn't know --env (H9).
 
-        `pane` selects the pane being split — and thus the workspace the new
-        one lands in. Without it, Herdr splits `--current`, i.e. ALWAYS the
-        caller's workspace. For a worker in a worktree that's wrong:
-        `workspace close <worktree_workspace>` would not terminate it.
+        `pane` selects the pane being split -- and thus the workspace the new one lands
+        in. Without it, Herdr splits `--current`, the caller's workspace; lean-herdr
+        always names the pane (spec A 2).
         """
         target = ["--pane", pane] if pane else ["--current"]
         args = ["pane", "split", *target, "--direction", direction, "--cwd", str(cwd)]
@@ -393,12 +392,6 @@ class Herdr:
 
     def worktree_list(self, cwd: str | Path) -> dict[str, Any]:
         return self.run("worktree", "list", "--cwd", str(cwd))
-
-    def worktree_open(self, *, cwd: str | Path, path: str | Path, label: str) -> dict[str, Any]:
-        """`--cwd` MUST be the repo root, never a linked-worktree path (H8)."""
-        return self.run(
-            "worktree", "open", "--cwd", str(cwd), "--path", str(path), "--label", label
-        )
 
 
 def free_pane(

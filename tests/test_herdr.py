@@ -205,11 +205,6 @@ def test_report_metadata_builds_the_token_pair(fake):
     assert "--workspace" not in fake.calls[0]
 
 
-def test_worktree_open_takes_the_repo_root_as_cwd(fake):
-    h(fake).worktree_open(cwd="/repo", path="/repo.feat", label="feat/auth")
-    assert fake.called_with("--cwd", "/repo", "--path", "/repo.feat", "--label", "feat/auth")
-
-
 def test_pane_layout_reads_the_snapshot_of_that_panes_tab(fake):
     snapshot = {"workspace_id": "w1", "tab_id": "w1:t1", "zoomed": False, "panes": []}
     fake.replies = {("pane", "layout"): {"result": {"type": "pane_layout", "layout": snapshot}}}

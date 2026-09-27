@@ -273,9 +273,7 @@ def test_a_crashed_worktree_worker_becomes_agent_error_too(herdr, tmp_path, monk
         ("worktree", "list"): {
             "result": {
                 "source": {"repo_root": str(ROOT)},
-                "worktrees": [
-                    {"branch": "feat/auth", "path": str(worktree), "open_workspace_id": "w2"}
-                ],
+                "worktrees": [{"branch": "feat/auth", "path": str(worktree)}],
             }
         },
     }
