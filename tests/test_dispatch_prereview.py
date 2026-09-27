@@ -10,11 +10,11 @@ from pathlib import Path
 import pytest
 
 from lean_herdr.adapters.herdr import Herdr
-from lean_herdr.dispatch import AwaitRequest, await_task, build_parser, main, missing_flags
 from lean_herdr.llm import PLAN_PREREVIEW_PROMPT
 from lean_herdr.orders.orderlog import append
 from lean_herdr.plancmd import PLAN_RULES_SUMMARY, PrereviewInput
 from lean_herdr.settings import LlmSettings
+from lean_herdr.workers.dispatch import AwaitRequest, await_task, build_parser, main, missing_flags
 from tests.doubles import Completed, FakeProc, which_stub
 
 ROOT = Path("/repo")

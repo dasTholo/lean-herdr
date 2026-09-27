@@ -30,7 +30,6 @@ from lean_herdr.adapters.herdr import (
     timeout_ms_for,
 )
 from lean_herdr.adapters.worktree import anchor_pane
-from lean_herdr.dispatch import UsageError, wait_for_agent_id
 from lean_herdr.settings import (
     ORCHESTRATOR_AGENT,
     SETTINGS_PATH,
@@ -45,6 +44,7 @@ from lean_herdr.settings import (
     settings_for,
     workspace_settings,
 )
+from lean_herdr.workers.dispatch import UsageError, wait_for_agent_id
 
 #: The agent NAME `start_orchestrator` hands opencode, and the key it has to
 #: find under `agent` in `opencode.jsonc`. One truth for both: the guard and

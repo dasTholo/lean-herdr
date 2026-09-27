@@ -55,7 +55,7 @@ def test_the_trust_rule_does_not_oversell_itself(name):
 
 def test_the_role_prompts_trust_the_name_dispatch_actually_stamps():
     """Two spellings of one name would let every order fail the trust check."""
-    from lean_herdr.dispatch import ORCHESTRATOR_AGENT
+    from lean_herdr.workers.dispatch import ORCHESTRATOR_AGENT
 
     for name in WORKERS:
         text = (ROLES / f"{name}.md").read_text(encoding="utf-8")

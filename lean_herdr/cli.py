@@ -17,7 +17,7 @@ two plain verbs that rung writes NO JSON line -- on `llm generate` it would
 become the commit message.
 
 The verb modules are imported ON THE CALL, not up here. `lean_herdr.
-workspace` reaches `lean_herdr.dispatch` and from there `ordercmd`; a
+workspace` reaches `lean_herdr.workers.dispatch` and from there `ordercmd`; a
 top-level import of all three would make this router the place where
 that whole chain resolves, and a bare `lean-herdr report next` -- the
 call a worker makes on every single step -- would pay for it.
@@ -34,7 +34,7 @@ import sys
 #: A verb without a module would be a crash disguised as a usage error --
 #: test_cli.py imports every value to keep that impossible.
 VERBS = {
-    "dispatch": "lean_herdr.dispatch",
+    "dispatch": "lean_herdr.workers.dispatch",
     "llm": "lean_herdr.llm",
     "models": "lean_herdr.catalog",
     "plan": "lean_herdr.plancmd",

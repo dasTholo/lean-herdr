@@ -1,4 +1,4 @@
-"""Closes four proven test gaps in lean_herdr/dispatch.py (review findings).
+"""Closes four proven test gaps in lean_herdr/workers/dispatch.py (review findings).
 
 1. dispatch()'s `cwd` parameter was never checked against what actually
    reaches Herdr.pane_split() -- every existing test leaves it at its
@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 
 from lean_herdr.adapters.herdr import Herdr
-from lean_herdr.dispatch import (
+from lean_herdr.workers.dispatch import (
     DispatchRequest,
     dispatch,
     main,
@@ -116,7 +116,7 @@ def test_main_success_path_never_touches_a_real_subprocess(monkeypatch, tmp_path
     monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     root = tmp_path / "repo"
     write_role_fixture(root, "builder")
-    monkeypatch.setattr("lean_herdr.dispatch.canonical_root", lambda *a, **kw: root)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.canonical_root", lambda *a, **kw: root)
 
     h_proc = FakeProc()
     h_proc.replies = {
@@ -124,8 +124,8 @@ def test_main_success_path_never_touches_a_real_subprocess(monkeypatch, tmp_path
         ("pane", "process-info"): {"result": {"process_info": {"shell_pid": 4242}}},
     }
     registry = {"agents": [{"agent_id": AGENT_ID, "pid": 4242}]}
-    monkeypatch.setattr("lean_herdr.dispatch.Herdr", lambda *a, **kw: Herdr(runner=h_proc))
-    monkeypatch.setattr("lean_herdr.dispatch.read_registry", lambda *a, **kw: registry)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.Herdr", lambda *a, **kw: Herdr(runner=h_proc))
+    monkeypatch.setattr("lean_herdr.workers.dispatch.read_registry", lambda *a, **kw: registry)
 
     code = main(["builder", "--kind", "claude", "--model", "sonnet"])
 

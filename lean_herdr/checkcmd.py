@@ -31,7 +31,6 @@ from typing import Any
 import lean_herdr
 from lean_herdr.adapters.bus import BusError, GitUnusable, canonical_root
 from lean_herdr.adapters.dialogs import claude_trusts
-from lean_herdr.dispatch import LOG_COMMANDS
 from lean_herdr.settings import (
     ORCHESTRATOR_AGENT,
     OVERLAY_PATH,
@@ -62,6 +61,7 @@ from lean_herdr.templating import (
     resolve_values,
     state_warnings,
 )
+from lean_herdr.workers.dispatch import LOG_COMMANDS
 from lean_herdr.workspace import INIT_HINT, OPENCODE_ORCHESTRATOR
 
 #: The binaries a lean-herdr project leans on, and what each one is for.

@@ -9,9 +9,9 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from lean_herdr.dispatch import verdict
 from lean_herdr.orders.orders import PLAN_TASK_RE, Order, message_from
 from lean_herdr.plan import Plan
+from lean_herdr.workers.dispatch import verdict
 
 #: `worktree.changes` flags that mean work was left uncommitted. `untracked` is not one:
 #: files the builder did not name stay out of its commits; one git does not ignore is the

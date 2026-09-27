@@ -23,7 +23,6 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from lean_herdr.adapters.bus import BusError, canonical_root
-from lean_herdr.dispatch import AGENT_ENV, ROLE_ENV, agent_name
 from lean_herdr.orders.orderlog import (
     OrderLogError,
     append,
@@ -38,6 +37,7 @@ from lean_herdr.settings import (
     read_settings,
     settings_for,
 )
+from lean_herdr.workers.dispatch import AGENT_ENV, ROLE_ENV, agent_name
 
 GIT_TIMEOUT_S = 5.0
 

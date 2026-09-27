@@ -34,7 +34,7 @@ def test_the_store_pulls_no_other_module_of_the_package():
     "module",
     [
         "lean_herdr.orders.report",
-        "lean_herdr.dispatch",
+        "lean_herdr.workers.dispatch",
         "lean_herdr.workspace",
         "lean_herdr.handlers",
     ],

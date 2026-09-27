@@ -34,7 +34,6 @@ from typing import Any
 from lean_herdr import llm
 from lean_herdr.adapters import openrouter
 from lean_herdr.adapters.bus import BusError, canonical_root
-from lean_herdr.dispatch import UsageError, _Parser
 from lean_herdr.settings import (
     OVERLAY_PATH,
     SETTINGS_PATH,
@@ -45,6 +44,7 @@ from lean_herdr.settings import (
     models_settings,
     read_settings,
 )
+from lean_herdr.workers.dispatch import UsageError, _Parser
 
 CATALOG_URL = f"{openrouter.BASE_URL}/models"
 

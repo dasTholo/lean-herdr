@@ -20,7 +20,6 @@ from typing import Any
 
 from lean_herdr.adapters.bus import BusError, canonical_root
 from lean_herdr.adapters.worktree import find_worktree
-from lean_herdr.dispatch import UsageError, _Parser
 from lean_herdr.orders.orderlog import OrderLogError, read_events, state_dir, task_ids
 from lean_herdr.orders.orders import PLAN_SLUG_RE, Order, fold
 from lean_herdr.orders.report import order_text
@@ -45,6 +44,7 @@ from lean_herdr.settings import (
     settings_for,
     work_roles,
 )
+from lean_herdr.workers.dispatch import UsageError, _Parser
 
 SUBCOMMANDS = ("check", "next", "show", "brief")
 

@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pytest
 
-from lean_herdr import dispatch as dispatch_module
 from lean_herdr.adapters import opencode as opencode_module
 from lean_herdr.adapters.herdr import FIRST_START_TIMEOUT_MS, Herdr, timeout_ms_for
 from lean_herdr.adapters.opencode import (
@@ -16,16 +15,6 @@ from lean_herdr.adapters.opencode import (
     secret_path,
     serve_line,
     session_path,
-)
-from lean_herdr.dispatch import (
-    AGENT_ENV,
-    AGENT_READY_TIMEOUT_S,
-    DispatchRequest,
-    agent_args,
-    agent_name,
-    dispatch,
-    main,
-    profile_for,
 )
 from lean_herdr.orders.report import resolve_agent
 from lean_herdr.providers import store
@@ -39,6 +28,17 @@ from lean_herdr.settings import (
     read_settings,
     role_prompt_path,
     settings_for,
+)
+from lean_herdr.workers import dispatch as dispatch_module
+from lean_herdr.workers.dispatch import (
+    AGENT_ENV,
+    AGENT_READY_TIMEOUT_S,
+    DispatchRequest,
+    agent_args,
+    agent_name,
+    dispatch,
+    main,
+    profile_for,
 )
 from tests.doubles import (
     STUB_SESSION,
@@ -515,7 +515,7 @@ def test_without_an_agent_id_the_script_reports_an_error(world):
 
 def test_main_writes_one_json_line_and_exits_0(capsys, monkeypatch):
     monkeypatch.setattr(
-        "lean_herdr.dispatch.canonical_root",
+        "lean_herdr.workers.dispatch.canonical_root",
         lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("no repo")),
     )
     code = main(
@@ -548,15 +548,15 @@ def test_main_loads_the_config_once_for_both_modes(monkeypatch, tmp_path):
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)
-    monkeypatch.setattr("lean_herdr.dispatch.canonical_root", lambda *a, **kw: root)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.canonical_root", lambda *a, **kw: root)
     seen: list[RoleSettings] = []
 
     def spy(_request, **kwargs):
         seen.append(kwargs["settings"])
         return {"ok": True}
 
-    monkeypatch.setattr("lean_herdr.dispatch.dispatch", spy)
-    monkeypatch.setattr("lean_herdr.dispatch.await_task", spy)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.dispatch", spy)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.await_task", spy)
 
     base = ["builder", "--kind", "claude", "--worktree", "feat/auth"]
     main([*base, "--model", "sonnet"])
@@ -591,7 +591,7 @@ def test_main_reads_config_toml_exactly_once_per_call(monkeypatch, tmp_path, cap
         reads.append(Path(path).name)
         return real(path, *args, **kwargs)
 
-    monkeypatch.setattr("lean_herdr.dispatch.read_settings", counting)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.read_settings", counting)
     monkeypatch.setattr("lean_herdr.settings.read_settings", counting)
     _spy_dispatch(monkeypatch)
 
@@ -621,8 +621,8 @@ def _no_launch(monkeypatch):
     def stop(*_a, **_kw):
         raise AssertionError("main() reached the launch path past a config error")
 
-    monkeypatch.setattr("lean_herdr.dispatch.dispatch", stop)
-    monkeypatch.setattr("lean_herdr.dispatch.await_task", stop)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.dispatch", stop)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.await_task", stop)
 
 
 def test_a_broken_config_is_one_json_line_with_ok_false(monkeypatch, tmp_path, capsys):
@@ -636,7 +636,7 @@ def test_a_broken_config_is_one_json_line_with_ok_false(monkeypatch, tmp_path, c
     """
     root = tmp_path / "repo"
     _write_config(root, '[default]\ndirection = "links"\n')
-    monkeypatch.setattr("lean_herdr.dispatch.canonical_root", lambda *a, **kw: root)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.canonical_root", lambda *a, **kw: root)
     _no_launch(monkeypatch)
 
     code = main(
@@ -657,7 +657,7 @@ def test_a_broken_config_is_a_config_error_in_await_mode_too(monkeypatch, tmp_pa
     file must not wear the `dispatch_crashed:` label there either."""
     root = tmp_path / "repo"
     _write_config(root, '[default]\ndirection = "links"\n')
-    monkeypatch.setattr("lean_herdr.dispatch.canonical_root", lambda *a, **kw: root)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.canonical_root", lambda *a, **kw: root)
     _no_launch(monkeypatch)
 
     code = main(["builder", "--kind", "claude", "--await", "--task-id", "T1"])
@@ -681,7 +681,7 @@ def test_a_broken_llm_block_is_a_config_error_too(monkeypatch, tmp_path, capsys)
     """
     root = tmp_path / "repo"
     _write_config(root, '[llm]\neffort = "enormous"\n')
-    monkeypatch.setattr("lean_herdr.dispatch.canonical_root", lambda *a, **kw: root)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.canonical_root", lambda *a, **kw: root)
     _no_launch(monkeypatch)
 
     code = main(
@@ -701,7 +701,7 @@ def test_a_broken_routing_line_fails_a_call_by_role_name_too(monkeypatch, tmp_pa
     """`[routing]` is checked on load, so the builder call meets the broken line."""
     root = tmp_path / "repo"
     _write_config(root, '[routing]\nrename = "Refactorer"\n')
-    monkeypatch.setattr("lean_herdr.dispatch.canonical_root", lambda *a, **kw: root)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.canonical_root", lambda *a, **kw: root)
     _no_launch(monkeypatch)
 
     assert main(["builder", "--kind", "claude", "--model", "sonnet"]) == 0
@@ -722,7 +722,7 @@ def test_a_broken_overlay_is_a_config_error_too(monkeypatch, tmp_path, capsys):
     root = tmp_path / "repo"
     _write_config(root, "")
     (root / OVERLAY_PATH).write_text('[llm]\neffort = "enormous"\n', encoding="utf-8")
-    monkeypatch.setattr("lean_herdr.dispatch.canonical_root", lambda *a, **kw: root)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.canonical_root", lambda *a, **kw: root)
     _no_launch(monkeypatch)
 
     code = main(["builder", "--kind", "claude", "--await", "--task-id", "T1"])
@@ -748,15 +748,15 @@ def test_the_overlay_reaches_dispatch_under_config_toml(monkeypatch, tmp_path):
     root = tmp_path / "repo"
     _write_config(root, '[llm]\nprereview_model = "by/hand"\n')
     (root / OVERLAY_PATH).write_text('[llm]\nmodel = "auto/pick"\n', encoding="utf-8")
-    monkeypatch.setattr("lean_herdr.dispatch.canonical_root", lambda *a, **kw: root)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.canonical_root", lambda *a, **kw: root)
     seen = []
 
     def spy(_request, **kwargs):
         seen.append(kwargs["llm_cfg"])
         return {"ok": True}
 
-    monkeypatch.setattr("lean_herdr.dispatch.dispatch", spy)
-    monkeypatch.setattr("lean_herdr.dispatch.await_task", spy)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.dispatch", spy)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.await_task", spy)
 
     main(["builder", "--kind", "claude", "--await", "--task-id", "T1"])
 
@@ -781,7 +781,7 @@ def test_the_log_commands_do_not_read_the_overlay(monkeypatch, tmp_path, capsys,
     root = tmp_path / "repo"
     _write_config(root, "")
     (root / OVERLAY_PATH).write_text("[llm]\nmodel = 5\n", encoding="utf-8")
-    monkeypatch.setattr(f"lean_herdr.dispatch.{seam}", lambda *a, **kw: {"ok": True})
+    monkeypatch.setattr(f"lean_herdr.workers.dispatch.{seam}", lambda *a, **kw: {"ok": True})
     assert _line(argv, root, monkeypatch, capsys) == {"ok": True}
 
 
@@ -797,7 +797,7 @@ def test_a_broken_config_wins_over_a_usage_error(monkeypatch, tmp_path, capsys):
     """
     root = tmp_path / "repo"
     _write_config(root, '[default]\ndirection = "links"\n')
-    monkeypatch.setattr("lean_herdr.dispatch.canonical_root", lambda *a, **kw: root)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.canonical_root", lambda *a, **kw: root)
 
     code = main(["builder", "--kind", "claude"])  # also missing --model
 
@@ -829,7 +829,7 @@ def _line(argv, root, monkeypatch, capsys):
     # touches the store does -- otherwise it lands in the operator's own
     # lean-ctx data directory and the next run inherits it.
     monkeypatch.setenv("LEAN_CTX_DATA_DIR", str(root.parent / "data"))
-    monkeypatch.setattr("lean_herdr.dispatch.canonical_root", lambda *a, **kw: root)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.canonical_root", lambda *a, **kw: root)
     assert main(argv) == 0
     return json.loads(capsys.readouterr().out.strip())
 
@@ -842,8 +842,8 @@ def _spy_dispatch(monkeypatch) -> list[DispatchRequest]:
         seen.append(request)
         return {"ok": True, "pane": "w1:p6", "agent_id": AGENT_ID}
 
-    monkeypatch.setattr("lean_herdr.dispatch.dispatch", spy)
-    monkeypatch.setattr("lean_herdr.dispatch.await_task", spy)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.dispatch", spy)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.await_task", spy)
     return seen
 
 
@@ -961,7 +961,7 @@ def test_a_role_that_cannot_run_is_refused_before_any_pane(
         (root / "opencode.jsonc").write_text('{"agent": {"reviewer": {}}}\n', encoding="utf-8")
     monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     proc = FakeProc()
-    monkeypatch.setattr("lean_herdr.dispatch.Herdr", lambda *a, **kw: Herdr(runner=proc))
+    monkeypatch.setattr("lean_herdr.workers.dispatch.Herdr", lambda *a, **kw: Herdr(runner=proc))
 
     got = _line(["builder", "--kind", kind, "--model", "sonnet"], root, monkeypatch, capsys)
 
@@ -1079,7 +1079,8 @@ def test_a_role_and_work_exclude_each_other(monkeypatch, tmp_path, capsys, argv,
     _write_config(root, "")
     _no_launch(monkeypatch)
     monkeypatch.setattr(
-        "lean_herdr.dispatch.create_order", lambda *a, **kw: pytest.fail("an order was written")
+        "lean_herdr.workers.dispatch.create_order",
+        lambda *a, **kw: pytest.fail("an order was written"),
     )
 
     got = _line(argv, root, monkeypatch, capsys)
@@ -1094,7 +1095,8 @@ def test_a_work_routed_to_a_log_command_is_a_config_error(monkeypatch, tmp_path,
     _write_config(root, '[routing]\nsend = "order"\n')
     _no_launch(monkeypatch)
     monkeypatch.setattr(
-        "lean_herdr.dispatch.create_order", lambda *a, **kw: pytest.fail("an order was written")
+        "lean_herdr.workers.dispatch.create_order",
+        lambda *a, **kw: pytest.fail("an order was written"),
     )
 
     got = _line(["--work", "send", "--to", "b", "--message", "x"], root, monkeypatch, capsys)
@@ -1922,7 +1924,7 @@ def test_the_build_mode_hands_dispatch_the_providers_block(monkeypatch, tmp_path
         seen.update(kwargs)
         return {"ok": True, "pane": "w1:p6", "agent_id": AGENT_ID}
 
-    monkeypatch.setattr("lean_herdr.dispatch.dispatch", spy)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.dispatch", spy)
     _line(BUILD_ARGS, root, monkeypatch, capsys)
     assert seen["providers_cfg"] == ProvidersSettings(auto=True, min_uptime=95.0)
 

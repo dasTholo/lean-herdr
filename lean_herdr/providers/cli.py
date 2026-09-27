@@ -23,7 +23,6 @@ from typing import Any
 from lean_herdr.adapters import openrouter
 from lean_herdr.adapters.bus import BusError, canonical_root
 from lean_herdr.adapters.herdr import Herdr
-from lean_herdr.dispatch import UsageError, _Parser
 from lean_herdr.providers import hooks, observe, rank, store
 from lean_herdr.providers.hooks import Consumer
 from lean_herdr.providers.rank import Candidate, Ranking
@@ -34,6 +33,7 @@ from lean_herdr.settings import (
     providers_settings,
     read_settings,
 )
+from lean_herdr.workers.dispatch import UsageError, _Parser
 
 #: What `list` says about each endpoint (spec 7.4).
 ENDPOINT_FIELDS = (

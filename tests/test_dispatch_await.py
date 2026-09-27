@@ -10,7 +10,10 @@ from lean_herdr.adapters.bus import parse_time
 from lean_herdr.adapters.herdr import Herdr
 from lean_herdr.adapters.leanctx import CtxResponse, LeanCtx
 from lean_herdr.adapters.opencode import ensure_files_dir, secret_path, session_path
-from lean_herdr.dispatch import (
+from lean_herdr.orders.orderlog import append, read_events, state_dir, task_ids
+from lean_herdr.orders.orders import fold, message_from
+from lean_herdr.providers import store
+from lean_herdr.workers.dispatch import (
     DEFAULT_TIMEOUT_MS,
     ORCHESTRATOR_AGENT,
     AwaitRequest,
@@ -23,9 +26,6 @@ from lean_herdr.dispatch import (
     remember_branch,
     verdict,
 )
-from lean_herdr.orders.orderlog import append, read_events, state_dir, task_ids
-from lean_herdr.orders.orders import fold, message_from
-from lean_herdr.providers import store
 from tests.doubles import FakeProc, ScriptedProc, process_info, tui_argv, which_stub
 
 ROOT = Path("/repo")
@@ -614,7 +614,7 @@ def test_build_mode_without_model_is_a_usage_error(capsys, monkeypatch, tmp_path
     for a reason that has nothing to do with what it asserts. `tmp_path`
     has no config, so the flag is genuinely missing.
     """
-    monkeypatch.setattr("lean_herdr.dispatch.canonical_root", lambda *a, **kw: tmp_path)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.canonical_root", lambda *a, **kw: tmp_path)
     code = main(["builder", "--kind", "claude"])
     assert code == 0
     result = json.loads(capsys.readouterr().out.strip())
@@ -662,7 +662,7 @@ def test_a_flag_of_the_other_mode_is_a_usage_error(argv, offender, capsys, monke
     def _forbidden(*args, **kwargs):
         pytest.fail(f"a usage error must never reach a real subprocess: {args!r}")
 
-    monkeypatch.setattr("lean_herdr.dispatch.canonical_root", lambda *a, **kw: tmp_path)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.canonical_root", lambda *a, **kw: tmp_path)
     monkeypatch.setattr("subprocess.run", _forbidden)
     monkeypatch.setattr("subprocess.Popen", _forbidden)
 
@@ -686,8 +686,8 @@ def test_await_without_timeout_ms_still_gets_the_default(monkeypatch, capsys):
         seen.append(request)
         return {"ok": True}
 
-    monkeypatch.setattr("lean_herdr.dispatch.canonical_root", lambda *a, **kw: ROOT)
-    monkeypatch.setattr("lean_herdr.dispatch.await_task", spy)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.canonical_root", lambda *a, **kw: ROOT)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.await_task", spy)
 
     main(["builder", "--kind", "claude", "--await", "--task-id", TASK_ID])
     capsys.readouterr()
@@ -876,7 +876,7 @@ def test_the_modes_do_not_take_each_others_flags(argv, expected, capsys, monkeyp
     `--kind is required` row would be answered by a checked-in
     `[default].kind` instead of failing, and this test is about the flags,
     not about the operator's file."""
-    monkeypatch.setattr("lean_herdr.dispatch.canonical_root", lambda *a, **kw: tmp_path)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.canonical_root", lambda *a, **kw: tmp_path)
     assert main(argv) == 0
     answer = json.loads(capsys.readouterr().out)
     assert answer["ok"] is False
@@ -953,7 +953,7 @@ def main_root(tmp_path, monkeypatch):
     root = tmp_path / "repo"
     root.mkdir()
     monkeypatch.setenv("LEAN_CTX_DATA_DIR", str(tmp_path / "data"))
-    monkeypatch.setattr("lean_herdr.dispatch.canonical_root", lambda *a, **kw: root)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.canonical_root", lambda *a, **kw: root)
     return root
 
 
@@ -1114,7 +1114,7 @@ def test_main_routes_remember_into_remember_branch(main_root, capsys, monkeypatc
             calls.append({"key": key, "value": value, "category": category})
             return CtxResponse(True)
 
-    monkeypatch.setattr("lean_herdr.dispatch.LeanCtx", Recording)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.LeanCtx", Recording)
 
     code = main(["remember", "--key", "lean-herdr/feat-x", "--message", "one sentence"])
 
