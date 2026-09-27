@@ -3,13 +3,19 @@ name = "lean-herdr"
 version = "0.1.0"
 description = "Orchestrator workspace between Herdr and lean-ctx"
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "ty==0.0.80",
+]
 
 [project.scripts]
 lean-herdr = "lean_herdr.cli:main"
+pylsp = "lean_herdr.adapters.pylsp:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.6", "ty==0.0.80"]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+]
 
 [build-system]
 requires = ["hatchling"]

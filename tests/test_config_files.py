@@ -92,9 +92,9 @@ def test_install_names_every_runtime_dependency():
         "--reinstall",
         # The hooks this repository gates its own commits and pushes with.
         "pre-commit install",
-        # Plan runs: lean-md reads the plan's structure, ty serves Python workers.
+        # Plan runs: lean-md reads the plan's structure, pylsp serves Python workers.
         "`lean-md` >= 0.2.4",
-        "uv tool install ty",
+        "pylsp",
         "eight verbs",
     ):
         assert requirement in text, f"INSTALL.md does not name {requirement!r}"

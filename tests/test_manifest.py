@@ -20,9 +20,9 @@ FLAT = {"__init__.py", "__main__.py", "cli.py", "settings.py"}
 #: Every Python package under lean_herdr/. Named, not globbed: templates/ and plugin/ are data.
 PACKAGES = {"adapters", "orders", "workers", "plan", "workspace", "llm", "herdrplugin", "providers"}
 
-#: The one line that turns this package into the `lean-herdr` an operator
-#: and every role prompt actually type.
-ENTRY_POINT = {"lean-herdr": "lean_herdr.cli:main"}
+#: The two lines that turn this package into the `lean-herdr` an operator and every role
+#: prompt type, and into the `pylsp` lean-ctx starts.
+ENTRY_POINT = {"lean-herdr": "lean_herdr.cli:main", "pylsp": "lean_herdr.adapters.pylsp:main"}
 
 #: Confirmed via `plugin link` without warning. `layout.updated` does NOT exist.
 VALID_EVENTS = {
@@ -161,6 +161,14 @@ def test_the_entry_point_still_points_at_a_callable_main():
     for target in ENTRY_POINT.values():
         module, _, attribute = target.partition(":")
         assert callable(getattr(importlib.import_module(module), attribute)), target
+
+
+def test_ty_is_a_runtime_dependency_pinned_once():
+    """`pylsp` starts the `ty` of its own install, so `uv tool install` has to bring it."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert "ty==0.0.80" in project["project"]["dependencies"]
+    dev = project["dependency-groups"]["dev"]
+    assert not any(dep.partition("=")[0] == "ty" for dep in dev), dev
 
 
 @pytest.mark.integration
