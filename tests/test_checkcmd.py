@@ -705,6 +705,18 @@ def test_what_stops_up_or_dispatch_is_an_error(monkeypatch, repo, snapshot, conf
     assert any(e.startswith("config_error:") and names in e for e in answer["errors"]), answer
 
 
+def test_direction_and_ratio_are_named_as_keys_without_effect(monkeypatch, repo, snapshot):
+    initialised(monkeypatch, repo)
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    (repo / SETTINGS_PATH).write_text(
+        '[default]\nratio = 0.4\n\n[roles.reviewer]\ndirection = "down"\n', encoding="utf-8"
+    )
+    warnings = workspace_check(root=repo)["warnings"]
+    tail = "has no effect any more -- the run's layout places every pane (README: One workspace per run)"
+    assert f"[default].ratio {tail}" in warnings
+    assert f"[roles.reviewer].direction {tail}" in warnings
+
+
 @pytest.mark.parametrize("text", ["not json", "[" * 200000], ids=["no-json", "nested-too-deep"])
 def test_a_broken_lock_guesses_no_state(monkeypatch, repo, snapshot, text):
     initialised(monkeypatch, repo)

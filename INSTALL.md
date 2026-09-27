@@ -18,7 +18,7 @@ Herdr installs no toolchains — these things must be present:
 | `uv` | development: test runner and dev dependencies | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
 | `python3` | runs the Claude-Code hooks of the policy adapter | your distribution |
 | `worktrunk` (`wt`) >= 0.75.0 | one worktree per branch, merge, cleanup | `cargo install worktrunk` |
-| Herdr plugin `devashish2203/herdr-worktrunk` | binds worktrees to workspaces; needs `fzf` and `jq` | `herdr plugin install devashish2203/herdr-worktrunk` |
+| Herdr plugin `devashish2203/herdr-worktrunk` | optional: `dispatch` needs it no longer -- lean-herdr runs no `herdr worktree open`, and `wt switch` opens no workspace (measured); it needs `fzf` and `jq` | `herdr plugin install devashish2203/herdr-worktrunk` |
 | `opencode` >= 2.0.6 | orchestrator and reviewer; every pane runs its own `opencode serve` (measured on 2.0.6) | see the opencode project |
 | Claude Code >= 2.1.252 | builder | see the Claude Code project |
 

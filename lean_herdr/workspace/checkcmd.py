@@ -722,6 +722,25 @@ def _claude_trust_warnings(root: Path, data: dict[str, Any]) -> list[str]:
     ]
 
 
+def _layout_key_warnings(data: dict[str, Any]) -> list[str]:
+    """`direction` and `ratio` wherever config.toml sets them: still valid, no longer read (A10).
+
+    `dispatch` places every pane by the run's layout and `workspace up` builds it; a key
+    that silently does nothing is what `check` exists to name.
+    """
+    roles = data.get("roles") or {}
+    blocks = [("default", data.get("default"))]
+    blocks += [(f"roles.{role}", block) for role, block in sorted(roles.items())]
+    return [
+        f"[{where}].{key} has no effect any more -- the run's layout places every pane "
+        "(README: One workspace per run)"
+        for where, block in blocks
+        if isinstance(block, dict)
+        for key in ("direction", "ratio")
+        if key in block
+    ]
+
+
 def _retired_line(root: Path, relative: str, locked: str | None) -> str | None:
     """A retired template still on disk: `init --update` removes it, or the operator does."""
     target = root / relative
@@ -892,6 +911,7 @@ def workspace_check(*, root: Path | None = None, runner: Any = subprocess.run) -
         "warnings": warnings
         + _role_warnings(base, data)
         + _claude_trust_warnings(base, data)
+        + _layout_key_warnings(data)
         + providers_check(base, data)
         + template_lines
         + lean_md_warnings(base, runner=runner),

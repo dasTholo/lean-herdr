@@ -25,8 +25,9 @@ One task, start to finish:
    Herdr workspace. You give it the task in its terminal.
 2. It builds a worker with `lean-herdr dispatch --work implement --worktree <branch>`:
    `[routing]` in the config names the role for that work -- the builder,
-   unless you route it elsewhere. worktrunk creates the worktree, Herdr opens
-   a workspace on it, and the agent starts in a pane there.
+   unless you route it elsewhere. worktrunk creates the worktree, and the agent
+   starts in a pane of the run's workspace with the worktree as its directory
+   (see [One workspace per run](#one-workspace-per-run)).
 3. It writes the order into the event log (`lean-herdr dispatch order`) and
    waits with `--await`. The wait runs inside the script, not inside the
    model, so a long run costs the orchestrator one step. The worker takes its
@@ -37,9 +38,10 @@ One task, start to finish:
    reject, never approve.
 5. The reviewer runs on the same branch (`--work review`). On `result` the orchestrator
    squashes and merges into `main` with `wt merge --no-remove`, whose pre-merge gate runs
-   the project's test and lint commands. Only then does it close the worktree's workspace,
-   and only after that does `wt remove` take the worktree -- no pane ever loses its
-   directory, and a merge that fails leaves the workspace open for you to look at. The
+   the project's test and lint commands. Only then does `lean-herdr dispatch close
+   --worktree <branch>` close the branch's panes, and only after that does `wt remove`
+   take the worktree -- no pane ever loses its directory, and a merge that fails leaves
+   the panes standing for you to look at. The
    commit message comes from `lean-herdr llm generate`. Pushing stays with you.
 6. Once the branch is done, one or two sentences about it go into lean-ctx's
    project memory (`lean-herdr dispatch remember`).
@@ -63,7 +65,7 @@ A spec becomes a plan, and the plan runs task by task, serially, on one branch `
    change -- `wt step diff` from the head the task started on.
 5. A review of the whole branch, then the merge into `main`, without a squash: every task
    commit passed its own review. The teardown keeps the same order: merge, close the
-   workspace, remove the worktree.
+   branch's panes, remove the worktree.
 
 `lean-herdr plan next <slug>` names each step from the order log, so the orchestrator counts
 nothing. Two failed checks or two rejections in a row end in an escalation. Every worker
@@ -82,12 +84,49 @@ and the same when a worker it would reuse waits in a dialog, instead of sending 
 while it waits, `dispatch --await` answers `agent_blocked` in the round the dialog appears in,
 instead of `no_reply` after the timeout. The orchestrator escalates it with the dialog's text
 and sends no key into a worker's pane: of `herdr` an opencode orchestrator may run
-`worktree list`, `workspace close` and `workspace report-metadata`, and nothing else; a claude
+`worktree list` and `workspace report-metadata`, and nothing else; a claude
 orchestrator is denied `herdr agent` and `herdr pane`.
 
 `workspace up` does the same for the orchestrator's own pane: when a dialog waits there as it
 starts, `up` answers `{"ok": false, "error": "agent_blocked", "dialog": "<screen text>", "workspace": …, "pane": …}`
 instead of reading it as a hang.
+
+### One workspace per run
+
+Every agent of a run shares one Herdr workspace, in three columns:
+
+    +------------+----------+------------------------+
+    |            | agent    | reviewer               |
+    |   orch     +----------+                        |
+    |            | agent    +------------------------+
+    |            |          | reviewer               |
+    +------------+----------+------------------------+
+        ~30 %       ~20 %            ~50 %
+
+`lean-herdr workspace up` -- and the keystroke -- builds this skeleton before the orchestrator
+starts, in a workspace with exactly one pane: `orch` left, a placeholder `lean-herdr: agents` in
+the middle and `lean-herdr: reviewers` on the right. The right column takes every role behind a
+work whose name has `review` as a dash-separated part (`review`, `plan-review`, `review-final`);
+every other role goes in the middle. The first agent of a column takes its placeholder's place,
+every further one splits the column's tallest pane in half; when the last one goes, a placeholder
+holds the column open again. A worker with `--worktree` runs in this workspace with the worktree
+as its directory -- `dispatch` opens no workspace per branch any more.
+
+`dispatch` finds the run's workspace in this order: the one `orch` runs in, else the one of the
+repository, else a new one with the skeleton and an empty slot `lean-herdr: orch` that a later
+`workspace up` fills. A layout rebuilt by hand is not repaired: `dispatch` then splits the largest
+pane and answers `"layout": "degraded"`, and `workspace up` in a workspace of several panes and no
+free slot does the same. `direction` and `ratio` in the config have no effect any more; `focus`
+still does.
+
+Worker panes stay until the teardown and take the next order after `/clear`.
+`lean-herdr dispatch close --worktree <branch>` closes the panes of that branch's agents, and an
+opencode server dies with its pane; while one of them holds an open order it closes nothing and
+answers `open_orders` -- `lean-herdr dispatch cancel` ends such an order; when herdr gives no
+answer to `agent list` it closes nothing either and answers `no_herdr_server`. A worker whose pane
+is gone -- closed by hand, crashed -- ends `dispatch --await` with `agent_gone` once it is missing
+from two rounds of `herdr agent list` in a row, with `detail` when its session left an error; the
+orchestrator escalates it and builds nothing anew.
 
 ### A server in each opencode pane
 
@@ -539,6 +578,13 @@ the price alone:
 
 `providers apply` answers `switched`, `reordered`, `repriced` or `unchanged`; `written` is gone,
 so a script that reads its JSON reads the new reasons.
+
+One workspace per run: after `workspace init --update` the orchestrator's prompt tears down with
+`lean-herdr dispatch close --worktree <branch>` instead of `herdr workspace close`. Close the
+project's old workspace and every branch workspace, then run `lean-herdr workspace up`: the
+skeleton is only built in a workspace with exactly one pane, and in any other the layout runs
+`degraded`. `direction` and `ratio` in `config.toml` have no effect any more; `workspace check`
+names every place they are set.
 
 ## Bootstrap
 

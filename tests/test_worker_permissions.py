@@ -53,10 +53,9 @@ CLAUDE_WRITERS = (
 #: What stays a human gesture, whatever a role may otherwise run (plan spec 5.3).
 PUSH_AND_MERGE = ("Bash(git push:*)", "Bash(wt merge:*)", "Bash(wt step push:*)")
 
-#: What the orchestrator may run of herdr: find the worktree, close its workspace, set `esc=`.
+#: What the orchestrator may run of herdr: find the worktree, set `esc=`.
 ORCHESTRATOR_HERDR = (
     "herdr worktree list *",
-    "herdr workspace close *",
     "herdr workspace report-metadata *",
 )
 

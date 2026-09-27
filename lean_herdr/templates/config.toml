@@ -7,8 +7,8 @@
 # [roles.<role>].
 
 # [default]
-# direction = "right"          # right | down -- herdr pane split --direction
-# ratio = 0.5                  # 0 < r < 1 -- herdr pane split --ratio
+# direction = "right"          # no effect since one workspace per run (README)
+# ratio = 0.5                  # no effect since one workspace per run (README)
 # focus = false                # true: the new pane takes focus
 # name_template = "{role}-{branch}"   # both placeholders are mandatory
 # profile = "standard"         # minimal 2711 / standard 4920 / power 11559 tokens
@@ -22,12 +22,10 @@
 # model = "openrouter/xiaomi/mimo-v2.6-pro"  # instead of "": tested, see README
 
 # [roles.builder]
-# direction = "down"
 # kind  = "claude"     # workers have no built-in kind -- say it here or
 # model = "sonnet"     # pass --kind/--model on every dispatch
 
 # [roles.reviewer]
-# ratio = 0.3
 # kind  = "opencode"
 # model = ""           # a DIFFERENT model than the builder: different
 #                      # blind spots is the whole point of the second pass

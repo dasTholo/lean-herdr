@@ -42,16 +42,13 @@ def test_both_opencode_agents_have_role_text_a_cap_and_a_guard():
         assert perm["bash"]["*"] == "deny", "Guard applies only here (B4)"
 
 
-def test_orchestrator_may_dispatch_wt_and_three_herdr_subcommands():
+def test_orchestrator_may_dispatch_wt_and_two_herdr_subcommands():
     bash = opencode()["agent"]["orchestrator"]["permission"]["bash"]
     assert bash["lean-herdr dispatch *"] == "allow"
     assert bash["wt *"] == "allow"
     assert "herdr *" not in bash, "E3: no herdr agent, no herdr pane"
-    for pattern in (
-        "herdr worktree list *",
-        "herdr workspace close *",
-        "herdr workspace report-metadata *",
-    ):
+    assert "herdr workspace close *" not in bash, "A 3.4: dispatch close closes a branch's panes"
+    for pattern in ("herdr worktree list *", "herdr workspace report-metadata *"):
         assert bash[pattern] == "allow", pattern
 
 

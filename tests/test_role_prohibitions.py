@@ -339,7 +339,7 @@ MANDATORY_SENTENCES = [
     (
         "orchestrator.md",
         "wt -C <repo_root> remove <branch> --yes",
-        "E4: the worktree goes only once its workspace is closed",
+        "A 3.4: the worktree goes only once its panes are closed",
     ),
     (
         "orchestrator.md",
@@ -348,8 +348,13 @@ MANDATORY_SENTENCES = [
     ),
     (
         "orchestrator.md",
-        "`<id>` is the worker's `open_workspace_id` from `herdr worktree list --cwd <repo_root>`",
-        "E4: the escalation token lands on the worker's workspace, which is still open",
+        "`<id>` is `$HERDR_WORKSPACE_ID`, the run's workspace: herdr sets it in every pane, yours included.",
+        "A 3.4: the escalation token lands on the run's workspace",
+    ),
+    (
+        "orchestrator.md",
+        "`agent_gone` means the worker's pane is gone",
+        "A 4: a vanished worker is an escalation, never a rebuild",
     ),
     (
         "orchestrator.md",
@@ -425,27 +430,29 @@ def test_the_orchestrator_dispatches_by_work_and_names_no_role():
 
 
 @pytest.mark.parametrize(
-    ("start", "end", "remove"),
+    ("start", "end", "close", "remove"),
     [
         pytest.param(
             "## Teardown and merge",
             "## Plan mode",
+            "lean-herdr dispatch close --worktree <branch>",
             "wt -C <repo_root> remove <branch> --yes",
             id="single task",
         ),
         pytest.param(
             "**Teardown for a plan -- no squash.**",
             "## Termination",
+            "lean-herdr dispatch close --worktree plan/<slug>",
             "wt -C <repo_root> remove plan/<slug> --yes",
             id="plan",
         ),
     ],
 )
-def test_the_teardown_merges_with_the_workspace_open_and_removes_after_closing_it(
-    start, end, remove
+def test_the_teardown_merges_with_the_panes_standing_and_removes_after_closing_them(
+    start, end, close, remove
 ):
-    """E4: merge with `--no-remove`, close the workspace, only then `wt remove` -- in both."""
+    """A 3.4: merge with `--no-remove`, `dispatch close`, only then `wt remove` -- in both."""
     section = _normalized("orchestrator.md").split(start, 1)[1].split(end, 1)[0]
     merge = section.index("wt -C <path> merge main --yes --no-commit --no-remove")
-    close = section.index("herdr workspace close <workspace_id>")
-    assert merge < close < section.index(remove), section
+    assert merge < section.index(close) < section.index(remove), section
+    assert "herdr workspace close" not in section
