@@ -39,7 +39,7 @@ VERBS = {
     "llm": "lean_herdr.llm.llm",
     "models": "lean_herdr.llm.catalog",
     "plan": "lean_herdr.plan.plancmd",
-    "plugin": "lean_herdr.__main__",
+    "plugin": "lean_herdr.herdrplugin.main",
     "providers": "lean_herdr.providers.cli",
     "report": "lean_herdr.orders.report",
     "workspace": "lean_herdr.workspace.workspace",

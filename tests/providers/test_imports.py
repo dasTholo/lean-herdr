@@ -36,7 +36,7 @@ def test_the_store_pulls_no_other_module_of_the_package():
         "lean_herdr.orders.report",
         "lean_herdr.workers.dispatch",
         "lean_herdr.workspace.workspace",
-        "lean_herdr.handlers",
+        "lean_herdr.herdrplugin.handlers",
     ],
 )
 def test_the_worker_path_loads_nothing_of_the_package(module):

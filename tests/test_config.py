@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from lean_herdr.config import DEFAULT_HOOKS_DIR, Config
+from lean_herdr.herdrplugin.config import DEFAULT_HOOKS_DIR, Config
 
 
 def test_from_env_reads_the_herdr_variables():

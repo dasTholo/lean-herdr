@@ -15,8 +15,8 @@ from typing import Any
 from lean_herdr.adapters.bus import BusError, canonical_root
 from lean_herdr.adapters.herdr import Herdr
 from lean_herdr.adapters.leanctx import LeanCtx, newest_handoff
-from lean_herdr.config import Config
-from lean_herdr.digest import render_digest, summary_token
+from lean_herdr.herdrplugin.config import Config
+from lean_herdr.herdrplugin.digest import render_digest, summary_token
 from lean_herdr.settings import (
     SETTINGS_PATH,
     SettingsError,
@@ -227,7 +227,7 @@ def handle_bootstrap(cfg: Config) -> None:
     # Imported on the call, not up top. This module is imported by EVERY
     # plugin event, and `pane.agent_status_changed` fires constantly; the
     # `workspace -> dispatch -> ordercmd -> orderlog/llm` subtree measured
-    # 10.7 ms of a 42 ms `import lean_herdr.handlers` on 2026-09-04. Only
+    # 10.7 ms of a 42 ms `import lean_herdr.herdrplugin.handlers` on 2026-09-04. Only
     # this one handler needs it -- the same trade `workspace.main` makes
     # for `initcmd`, and the one cli.py's docstring argues for the router.
     from lean_herdr.workspace.workspace import start_orchestrator

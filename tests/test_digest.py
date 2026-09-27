@@ -1,4 +1,4 @@
-from lean_herdr.digest import render_digest, strip_frame, summary_token
+from lean_herdr.herdrplugin.digest import render_digest, strip_frame, summary_token
 
 #: The shape of a real `lean-ctx call ctx_session {"action":"resume"}`. The
 #: wording is synthetic; the LINES are what matters, because render_digest()

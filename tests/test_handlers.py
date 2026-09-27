@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from lean_herdr import handlers
-from lean_herdr.config import Config
+from lean_herdr.herdrplugin import handlers
+from lean_herdr.herdrplugin.config import Config
 from lean_herdr.settings import SETTINGS_PATH, ProvidersSettings
 from lean_herdr.workspace import workspace
 from tests.doubles import (
@@ -74,7 +74,9 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     monkeypatch.setattr("lean_herdr.adapters.leanctx.shutil.which", which_stub(True))
     write_opencode_config(project(tmp_path))
-    monkeypatch.setattr("lean_herdr.handlers.canonical_root", lambda cwd: project(tmp_path))
+    monkeypatch.setattr(
+        "lean_herdr.herdrplugin.handlers.canonical_root", lambda cwd: project(tmp_path)
+    )
     h_proc, l_proc = FakeProc(), FakeProc()
     h_proc.replies = {**STARTED}
     l_proc.replies = {
@@ -82,13 +84,13 @@ def world(monkeypatch, tmp_path):
         ("call", "ctx_handoff"): LEDGER,
     }
     monkeypatch.setattr(
-        "lean_herdr.handlers.Herdr",
+        "lean_herdr.herdrplugin.handlers.Herdr",
         lambda *a, **kw: __import__("lean_herdr.adapters.herdr", fromlist=["Herdr"]).Herdr(
             runner=h_proc
         ),
     )
     monkeypatch.setattr(
-        "lean_herdr.handlers.LeanCtx",
+        "lean_herdr.herdrplugin.handlers.LeanCtx",
         lambda root, **kw: __import__("lean_herdr.adapters.leanctx", fromlist=["LeanCtx"]).LeanCtx(
             root, runner=l_proc
         ),
@@ -134,7 +136,7 @@ def test_the_cwd_goes_through_canonical_root(world, monkeypatch):
     _, l_proc, tmp_path = world
     seen: list[Path] = []
     monkeypatch.setattr(
-        "lean_herdr.handlers.canonical_root",
+        "lean_herdr.herdrplugin.handlers.canonical_root",
         lambda cwd: (seen.append(Path(cwd)), Path("/repo"))[1],
     )
     handlers.handle_pane_detected(
@@ -157,16 +159,16 @@ def test_the_cwd_goes_through_canonical_root(world, monkeypatch):
 def test_without_lean_ctx_nothing_happens_and_nothing_breaks(monkeypatch, tmp_path):
     monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     monkeypatch.setattr("lean_herdr.adapters.leanctx.shutil.which", which_stub(False))
-    monkeypatch.setattr("lean_herdr.handlers.canonical_root", lambda cwd: Path("/repo"))
+    monkeypatch.setattr("lean_herdr.herdrplugin.handlers.canonical_root", lambda cwd: Path("/repo"))
     h_proc, l_proc = FakeProc(), FakeProc()
     monkeypatch.setattr(
-        "lean_herdr.handlers.Herdr",
+        "lean_herdr.herdrplugin.handlers.Herdr",
         lambda *a, **kw: __import__("lean_herdr.adapters.herdr", fromlist=["Herdr"]).Herdr(
             runner=h_proc
         ),
     )
     monkeypatch.setattr(
-        "lean_herdr.handlers.LeanCtx",
+        "lean_herdr.herdrplugin.handlers.LeanCtx",
         lambda root, **kw: __import__("lean_herdr.adapters.leanctx", fromlist=["LeanCtx"]).LeanCtx(
             root, runner=l_proc
         ),
@@ -297,7 +299,7 @@ def test_bootstrap_starts_the_orchestrator_in_its_own_workspace(
     # KEYSTROKE_READY_TIMEOUT_S. An ("agent", "list") reply is no way out:
     # the same call carries the duplicate check and would skip the split.
     #
-    # The target is `lean_herdr.workspace.workspace`, not `lean_herdr.handlers`:
+    # The target is `lean_herdr.workspace.workspace`, not `lean_herdr.herdrplugin.handlers`:
     # handle_bootstrap imports the name ON THE CALL, so `handlers` never
     # holds one to patch. test_bootstrap_resolves_start_orchestrator_at_
     # call_time keeps that seam honest.
@@ -419,7 +421,7 @@ def test_bootstrap_without_git_on_the_path_notifies_like_every_other_failure(wor
     """
     h_proc, _, tmp_path = world
     monkeypatch.setattr(
-        "lean_herdr.handlers.canonical_root",
+        "lean_herdr.herdrplugin.handlers.canonical_root",
         lambda cwd: (_ for _ in ()).throw(FileNotFoundError(2, "No such file or directory", "git")),
     )
     handlers.handle_bootstrap(
@@ -439,7 +441,7 @@ def test_importing_handlers_does_not_drag_in_the_workspace_subtree():
 
     `pane.agent_status_changed` runs `python3 -m lean_herdr <sub>` again and
     again, and each run imports this module. Measured 2026-09-04:
-    `import lean_herdr.handlers` cost 42.2 ms, of which the
+    `import lean_herdr.herdrplugin.handlers` cost 42.2 ms, of which the
     workspace -> dispatch -> ordercmd -> orderlog/llm subtree was 10.7 ms --
     paid on every event for a name only `handle_bootstrap` ever uses.
 
@@ -451,7 +453,7 @@ def test_importing_handlers_does_not_drag_in_the_workspace_subtree():
             sys.executable,
             "-c",
             (
-                "import lean_herdr.handlers, sys;print('lean_herdr.workspace.workspace' in sys.modules)"
+                "import lean_herdr.herdrplugin.handlers, sys;print('lean_herdr.workspace.workspace' in sys.modules)"
             ),
         ],
         capture_output=True,
@@ -549,7 +551,7 @@ def test_main_catches_every_exception_and_ends_with_0(monkeypatch, capsys):
     Were HANDLERS to hold the function object, main() would still pull the old
     function -- the test would run green without checking anything.
     """
-    from lean_herdr.__main__ import main
+    from lean_herdr.herdrplugin.main import main
 
     monkeypatch.setattr(
         handlers,

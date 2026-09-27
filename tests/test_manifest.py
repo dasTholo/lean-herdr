@@ -44,7 +44,7 @@ def test_every_event_is_known_and_in_dot_notation():
 
 
 def test_no_handler_without_subcommand():
-    from lean_herdr.__main__ import HANDLERS
+    from lean_herdr.herdrplugin.main import HANDLERS
 
     for entry in manifest()["events"] + manifest()["actions"]:
         sub = entry["command"][-1]
@@ -64,7 +64,7 @@ def test_main_survives_a_missing_handlers_module(monkeypatch, capsys):
     """Task 13 must pass without Task 15: the import only happens on the call."""
     import importlib
 
-    from lean_herdr.__main__ import main
+    from lean_herdr.herdrplugin.main import main
 
     def no_module(name):
         raise ModuleNotFoundError(name)
@@ -75,7 +75,7 @@ def test_main_survives_a_missing_handlers_module(monkeypatch, capsys):
 
 
 def test_an_unknown_subcommand_is_not_a_crash(capsys):
-    from lean_herdr.__main__ import main
+    from lean_herdr.herdrplugin.main import main
 
     assert main(["does-not-exist"]) == 0
     assert "unknown subcommand" in capsys.readouterr().err

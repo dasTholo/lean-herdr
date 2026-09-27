@@ -149,7 +149,7 @@ class LeanCtx:
         """The finished resume report: project, findings, archives, stats.
 
         The text is the result, not raw material. It is neither taken apart
-        nor rebuilt -- lean_herdr/digest.py only unframes it.
+        nor rebuilt -- lean_herdr/herdrplugin/digest.py only unframes it.
         """
         return self.call("ctx_session", {"action": "resume"})
 
