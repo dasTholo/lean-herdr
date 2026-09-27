@@ -392,7 +392,8 @@ def test_a_binary_outside_the_prefix_is_a_shadowing_venv(tmp_path):
     venv.parent.mkdir(parents=True)
     venv.write_text("", encoding="utf-8")
     _, lines = report(prefix, package, binary=venv)
-    assert any(line.startswith("`lean-herdr` on PATH resolves to") for line in lines), lines
+    named = f"`lean-herdr` on PATH resolves to {venv.resolve()}, outside {prefix.resolve()} -- "
+    assert any(line.startswith(named) for line in lines), lines
 
 
 def test_no_binary_on_path_is_named(tmp_path):
@@ -780,6 +781,23 @@ def test_an_edited_retired_template_is_left_to_the_operator(monkeypatch, repo, s
     warnings = workspace_check(root=repo)["warnings"]
     line = f"{PYLSP} is retired and was edited or is unknown -- delete it by hand"
     assert line in warnings, warnings
+
+
+def test_a_symlinked_retired_template_is_left_to_the_operator(
+    monkeypatch, repo, snapshot, tmp_path_factory
+):
+    """The link's target holds what init wrote, and still no `init --update` is offered."""
+    initialised(monkeypatch, repo)
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    plant_pylsp(repo, locked=OLD_PYLSP)
+    outside = tmp_path_factory.mktemp("outside-bin") / "pylsp"
+    outside.write_bytes(OLD_PYLSP)
+    (repo / PYLSP).unlink()
+    (repo / PYLSP).symlink_to(outside)
+    warnings = workspace_check(root=repo)["warnings"]
+    line = f"{PYLSP} is retired and was edited or is unknown -- delete it by hand"
+    assert line in warnings, warnings
+    assert not any(w.startswith(f"{PYLSP} is retired: ") for w in warnings), warnings
 
 
 @pytest.mark.parametrize("auto", [False, True], ids=["auto-off", "auto-on"])

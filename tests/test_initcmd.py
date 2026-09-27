@@ -854,7 +854,7 @@ def test_a_retired_template_nobody_touched_goes_with_its_entry(monkeypatch, repo
     quiet(monkeypatch)
     workspace_init(root=repo)
     plant_pylsp(repo, on_disk=OLD_PYLSP)
-    answer = workspace_init(root=repo, **{flag: True})  # ty: ignore[invalid-argument-type]
+    answer = workspace_init(root=repo, update=flag == "update", force=flag == "force")
     assert answer["removed"] == [PYLSP]
     assert PYLSP not in answer["skipped"]
     assert not (repo / PYLSP).exists()
@@ -906,6 +906,35 @@ def test_a_retired_template_behind_a_symlinked_parent_is_never_deleted(
     answer = workspace_init(root=repo, update=True)
     assert PYLSP in answer["skipped"]
     assert (outside / "pylsp").read_bytes() == OLD_PYLSP
+    assert PYLSP not in _lock(repo)["files"]
+
+
+def test_a_symlinked_retired_template_is_never_deleted(monkeypatch, repo, tmp_path_factory):
+    """The link's target holds what init wrote; neither the link nor its target goes."""
+    quiet(monkeypatch)
+    workspace_init(root=repo)
+    outside = tmp_path_factory.mktemp("outside-bin") / "pylsp"
+    outside.write_bytes(OLD_PYLSP)
+    plant_pylsp(repo, on_disk=None)
+    (repo / PYLSP).parent.mkdir(parents=True, exist_ok=True)
+    (repo / PYLSP).symlink_to(outside)
+    answer = workspace_init(root=repo, update=True)
+    assert answer["removed"] == []
+    assert PYLSP in answer["skipped"]
+    assert (repo / PYLSP).is_symlink()
+    assert outside.read_bytes() == OLD_PYLSP
+    assert PYLSP not in _lock(repo)["files"]
+
+
+def test_a_directory_where_a_retired_template_was_stays(monkeypatch, repo):
+    quiet(monkeypatch)
+    workspace_init(root=repo)
+    plant_pylsp(repo, on_disk=None)
+    (repo / PYLSP).mkdir(parents=True)
+    answer = workspace_init(root=repo, update=True)
+    assert answer["removed"] == []
+    assert PYLSP in answer["skipped"]
+    assert (repo / PYLSP).is_dir()
     assert PYLSP not in _lock(repo)["files"]
 
 

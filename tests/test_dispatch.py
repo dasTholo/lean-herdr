@@ -1590,7 +1590,6 @@ def test_an_opencode_worker_gets_its_config_on_the_split_and_its_password_by_fil
 
 def test_the_password_line_comes_first_then_the_server(world, opencode_server, tmp_path):
     h_proc, path = world
-    (tmp_path / ".lean-ctx" / "lean-herdr" / "bin").mkdir(parents=True)
     path.write_text(json.dumps(registry()), encoding="utf-8")
     dispatch(
         oc_req(),
