@@ -10,7 +10,6 @@ from lean_herdr.adapters.worktree import (
     WorktreeTarget,
     WorktrunkMissing,
     _open_workspace,
-    anchor_pane,
     ensure_worktree,
     find_worktree,
     repo_root_from,
@@ -209,21 +208,6 @@ def test_failed_worktree_open_is_an_error_not_a_target(h, monkeypatch):
     runner = lambda *a, **k: Completed(stdout=json.dumps({"path": "/repo.feat-auth"}))
     with pytest.raises(WorktreeOpenFailed, match="linked_worktree_source"):
         ensure_worktree("feat/auth", herdr=herdr, cwd="/repo", runner=runner)
-
-
-def test_anchor_pane_takes_a_pane_from_the_target_workspace(h):
-    herdr, proc = h
-    proc.replies = {
-        ("pane", "list"): {"result": {"panes": [{"pane_id": "w2:p1", "workspace_id": "w2"}]}}
-    }
-    assert anchor_pane(herdr, "w2") == "w2:p1"
-    assert proc.called_with("--workspace", "w2")
-
-
-def test_anchor_pane_is_none_when_the_workspace_is_empty(h):
-    herdr, proc = h
-    proc.replies = {("pane", "list"): {"result": {"panes": []}}}
-    assert anchor_pane(herdr, "w2") is None
 
 
 def test_open_workspace_reads_the_measured_reply_shape(h):

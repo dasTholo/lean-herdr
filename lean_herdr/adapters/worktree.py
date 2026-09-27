@@ -187,22 +187,6 @@ def _object(result: dict[str, Any], key: str) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def anchor_pane(herdr: Herdr, workspace_id: str) -> str | None:
-    """Any pane in this workspace — the anchor point for splitting.
-
-    `pane split --current` splits the caller's workspace, i.e. the
-    orchestrator's. A worker created that way would sit in the wrong
-    workspace: `workspace close <worktree_workspace>` wouldn't close it, and
-    teardown would leave an orphan behind. So a pane of the worktree's own
-    workspace is split deliberately instead.
-    """
-    for pane in herdr.pane_list(workspace_id):
-        pane_id = pane.get("pane_id")
-        if pane_id:
-            return str(pane_id)
-    return None
-
-
 def ensure_worktree(
     branch: str, *, herdr: Herdr, cwd: str | Path, runner: Any = subprocess.run
 ) -> WorktreeTarget:

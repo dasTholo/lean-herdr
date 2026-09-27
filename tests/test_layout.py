@@ -1,26 +1,34 @@
 """The run's layout: three columns in one workspace (spec A 2), checked on geometry."""
 
 import fcntl
+import shutil
+from pathlib import Path
 
 import pytest
 
 from lean_herdr.adapters.herdr import Herdr
 from lean_herdr.orders.orderlog import OrderLogError, state_dir
-from lean_herdr.settings import ROUTING_BUILTIN, work_roles
+from lean_herdr.settings import ROUTING_BUILTIN, WorkspaceSettings, work_roles
 from lean_herdr.workers import layout
 from lean_herdr.workers.layout import (
     LABELS,
     LOCK_FILE,
     MIDDLE,
+    ORCH_LABEL,
     RIGHT,
     LayoutError,
     PlaceResult,
     ReleaseResult,
     RunWorkspace,
+    SkeletonResult,
+    anchor_pane,
+    build_skeleton,
     column_for,
     locked,
     place,
+    place_worker,
     release,
+    run_workspace,
 )
 from tests.doubles import Completed, FakeLayout, FakeProc, which_stub
 
@@ -231,3 +239,209 @@ def test_the_lock_is_free_again_after_its_block(tmp_path):
         pass
     with locked(tmp_path):
         pass
+
+
+# -- the skeleton ---------------------------------------------------------------------
+
+
+def test_the_skeleton_is_three_columns_with_orch_left(monkeypatch):
+    herdr, _, fake = world(monkeypatch)
+    workspace, root = fake.add_workspace("/repo")
+    env = {"LEAN_CTX_ROLE": "orchestrator"}
+    built = build_skeleton(herdr, workspace, cwd=Path("/repo"), env=env, own_root=True)
+    assert built.pane is not None and built == SkeletonResult(built.pane)
+    by_label = {fake.panes[p]["label"]: rect for p, rect in fake.rects_of(root).items()}
+    assert by_label == {
+        ORCH_LABEL: (0, 0, 97, 81),
+        LABELS[MIDDLE]: (97, 0, 65, 81),
+        LABELS[RIGHT]: (162, 0, 161, 81),
+    }
+    assert fake.panes[built.pane]["label"] == ORCH_LABEL
+    assert fake.panes[built.pane]["env"] == env
+    assert fake.panes[root]["label"] == LABELS[MIDDLE], "lean-herdr's own root shell"
+
+
+def test_a_foreign_root_pane_gets_no_label_and_is_never_closed(monkeypatch):
+    herdr, _, fake = world(monkeypatch)
+    workspace, root = fake.add_workspace("/repo")
+    built = build_skeleton(herdr, workspace, cwd=Path("/repo"), env={}, own_root=False)
+    assert fake.panes[root]["label"] == ""
+    run = RunWorkspace(workspace, anchor=built.pane, left=built.pane)
+    agent = str(place(herdr, run, MIDDLE, cwd="/repo", env={}).pane)
+    release(herdr, [agent], cwd="/repo")
+    assert root in fake.panes
+    assert not any(info["label"] == LABELS[MIDDLE] for info in fake.panes.values())
+
+
+def test_a_free_slot_takes_orch_split_with_its_env_and_closed(monkeypatch):
+    herdr, _, fake = world(monkeypatch)
+    workspace, slot, _middle, _right = fake.three_columns("/repo")
+    env = {"LEAN_CTX_ROLE": "orchestrator"}
+    built = build_skeleton(herdr, workspace, cwd=Path("/repo"), env=env, own_root=False)
+    assert built.pane is not None and built.degraded is False
+    assert slot not in fake.panes
+    assert fake.panes[built.pane]["label"] == ORCH_LABEL
+    assert fake.panes[built.pane]["env"] == env
+    assert fake.rects_of(built.pane)[built.pane] == (0, 0, 97, 81)
+
+
+def test_a_slot_with_an_agent_in_it_is_no_free_slot(monkeypatch):
+    herdr, proc, fake = world(monkeypatch)
+    workspace, slot, _middle, _right = fake.three_columns("/repo")
+    proc.replies[("agent", "list")] = {"result": {"agents": [{"name": "stray", "pane_id": slot}]}}
+    built = build_skeleton(herdr, workspace, cwd=Path("/repo"), env={}, own_root=False)
+    assert built.degraded is True and slot in fake.panes
+
+
+def test_several_panes_without_a_slot_split_the_first_degraded(monkeypatch):
+    herdr, proc, fake = world(monkeypatch)
+    workspace, root = fake.add_workspace("/repo")
+    fake.split(root, "right", 0.5, "/repo", {})
+    built = build_skeleton(herdr, workspace, cwd=Path("/repo"), env={}, own_root=False)
+    assert built.pane is not None and built.degraded is True
+    split = next(c for c in proc.calls if c[1:3] == ["pane", "split"])
+    assert split[split.index("--pane") + 1] == root
+
+
+def test_a_failed_swap_leaves_orch_in_the_middle_degraded(monkeypatch):
+    herdr, proc, fake = world(monkeypatch)
+    proc.replies[("pane", "swap")] = Completed(returncode=1, stderr="refused")
+    workspace, _root = fake.add_workspace("/repo")
+    built = build_skeleton(herdr, workspace, cwd=Path("/repo"), env={}, own_root=True)
+    assert built.pane is not None and built.degraded is True
+    assert fake.rects_of(built.pane)[built.pane][0] == 97
+
+
+def test_a_workspace_without_a_pane_is_no_anchor_pane(monkeypatch):
+    herdr, proc, _ = world(monkeypatch)
+    proc.replies[("pane", "list")] = {"result": {"panes": []}}
+    built = build_skeleton(herdr, "w7", cwd=Path("/repo"), env={}, own_root=True)
+    assert built == SkeletonResult(None, error="no_anchor_pane")
+
+
+# -- the run's workspace --------------------------------------------------------------
+
+
+def test_a_running_orch_decides_the_workspace(monkeypatch):
+    herdr, proc, fake = world(monkeypatch)
+    fake.add_workspace("/repo")
+    workspace, orch, _middle, _right = fake.three_columns("/elsewhere")
+    proc.replies[("agent", "list")] = {
+        "result": {"agents": [{"name": "orch", "workspace_id": workspace, "pane_id": orch}]}
+    }
+    run = run_workspace(herdr, Path("/repo"), settings=WorkspaceSettings())
+    assert run == RunWorkspace(workspace, anchor=orch, left=orch)
+
+
+def test_without_orch_the_workspace_of_the_root_through_its_slot(monkeypatch):
+    herdr, _, fake = world(monkeypatch)
+    workspace, slot, _middle, _right = fake.three_columns("/repo")
+    run = run_workspace(herdr, Path("/repo"), settings=WorkspaceSettings())
+    assert run == RunWorkspace(workspace, anchor=slot, left=slot)
+
+
+def test_a_workspace_of_the_root_without_a_slot_is_read_through_its_first_pane(monkeypatch):
+    herdr, _, fake = world(monkeypatch)
+    workspace, root = fake.add_workspace("/repo")
+    run = run_workspace(herdr, Path("/repo"), settings=WorkspaceSettings())
+    assert run == RunWorkspace(workspace, anchor=root, left=None)
+
+
+def test_with_no_workspace_a_new_one_gets_the_skeleton_and_an_empty_slot(monkeypatch):
+    herdr, proc, fake = world(monkeypatch)
+    run = run_workspace(herdr, Path("/repo"), settings=WorkspaceSettings())
+    assert run.error is None and run.anchor is not None and run.anchor == run.left
+    assert proc.called_with("workspace", "create", "--cwd", "/repo")
+    labels = sorted(info["label"] for info in fake.panes.values())
+    assert labels == sorted([ORCH_LABEL, *LABELS.values()])
+    assert fake.panes[run.anchor]["label"] == ORCH_LABEL and fake.panes[run.anchor]["env"] == {}
+    assert fake.rects_of(run.anchor)[run.anchor] == (0, 0, 97, 81)
+
+
+def test_a_workspace_herdr_would_not_create_is_no_run_workspace(monkeypatch):
+    herdr, proc, _ = world(monkeypatch)
+    proc.replies[("workspace", "create")] = {}
+    run = run_workspace(herdr, Path("/repo"), settings=WorkspaceSettings())
+    assert run == RunWorkspace(None, anchor=None, error="no_run_workspace")
+
+
+def test_anchor_pane_takes_a_pane_from_the_target_workspace(monkeypatch):
+    herdr, proc, _ = world(monkeypatch)
+    proc.replies[("pane", "list")] = {
+        "result": {"panes": [{"pane_id": "w2:p1", "workspace_id": "w2"}]}
+    }
+    assert anchor_pane(herdr, "w2") == "w2:p1"
+    assert proc.called_with("--workspace", "w2")
+
+
+def test_anchor_pane_is_none_when_the_workspace_is_empty(monkeypatch):
+    herdr, proc, _ = world(monkeypatch)
+    proc.replies[("pane", "list")] = {"result": {"panes": []}}
+    assert anchor_pane(herdr, "w2") is None
+
+
+def test_place_worker_places_in_the_run_workspace_under_the_lock(monkeypatch, tmp_path):
+    herdr, _, fake = world(monkeypatch)
+    _workspace, _slot, _middle, right = fake.three_columns(str(tmp_path))
+    placed = place_worker(herdr, tmp_path, RIGHT, cwd="/wt", env={}, settings=WorkspaceSettings())
+    assert placed.pane is not None and right not in fake.panes
+    assert (state_dir(tmp_path).parent / LOCK_FILE).is_file()
+
+
+def test_place_worker_under_a_held_lock_splits_nothing(monkeypatch, tmp_path):
+    monkeypatch.setattr(layout, "LOCK_TIMEOUT_S", 0.0)
+    herdr, proc, fake = world(monkeypatch)
+    fake.three_columns(str(tmp_path))
+    with (state_dir(tmp_path).parent / LOCK_FILE).open("a") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        placed = place_worker(
+            herdr, tmp_path, MIDDLE, cwd="/wt", env={}, settings=WorkspaceSettings()
+        )
+    assert placed == PlaceResult(None, error="layout_busy")
+    assert not proc.called_with("pane", "split")
+
+
+# -- against a real herdr (-m integration) --------------------------------------------
+
+
+@pytest.mark.integration
+def test_skeleton_place_and_release_against_a_real_herdr(tmp_path):
+    """Spec A 8: a throwaway workspace, two agents in the middle, three on the right, all released."""
+    if shutil.which("herdr") is None:
+        pytest.skip("herdr not installed")
+    herdr = Herdr()
+    if not herdr.run("workspace", "list"):
+        pytest.skip("no herdr server")
+    created = herdr.run(
+        "workspace",
+        "create",
+        "--cwd",
+        str(tmp_path),
+        "--label",
+        "lean-herdr layout probe",
+        "--no-focus",
+    )
+    workspace = ((created.get("result") or {}).get("workspace") or {}).get("workspace_id")
+    assert workspace, created
+    try:
+        built = build_skeleton(herdr, workspace, cwd=tmp_path, env={}, own_root=True)
+        assert built.pane is not None and built == SkeletonResult(built.pane), built
+        run = RunWorkspace(workspace, anchor=built.pane, left=built.pane)
+        middle = [str(place(herdr, run, MIDDLE, cwd=tmp_path, env={}).pane) for _ in range(2)]
+        right = [str(place(herdr, run, RIGHT, cwd=tmp_path, env={}).pane) for _ in range(3)]
+        snapshot = herdr.pane_layout(built.pane)
+        assert snapshot is not None
+        rects = {entry["pane_id"]: entry["rect"] for entry in snapshot["panes"]}
+        columns = sorted({rect["x"] for rect in rects.values()})
+        assert len(columns) == 3, rects
+        assert {rects[p]["x"] for p in middle} == {columns[1]}
+        assert {rects[p]["x"] for p in right} == {columns[2]}
+        heights = [rects[p]["height"] for p in sorted(right, key=lambda p: rects[p]["y"])]
+        assert abs(heights[0] - heights[1]) <= 1, heights
+        assert abs(heights[2] - heights[0] - heights[1]) <= 1, heights
+        released = release(herdr, [*middle, *right], cwd=tmp_path)
+        assert released.failed == [] and len(released.closed) == 5
+        labels = sorted(str(p.get("label") or "") for p in herdr.pane_list(workspace))
+        assert labels == sorted([ORCH_LABEL, *LABELS.values()])
+    finally:
+        herdr.workspace_close(workspace)

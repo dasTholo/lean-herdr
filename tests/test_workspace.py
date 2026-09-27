@@ -30,10 +30,12 @@ from lean_herdr.settings import (
     SettingsError,
     WorkspaceSettings,
 )
+from lean_herdr.workers.layout import LABELS, ORCH_LABEL, RIGHT
 from lean_herdr.workspace import workspace
 from tests.doubles import (
     STUB_SESSION,
     Completed,
+    FakeLayout,
     FakeProc,
     agent_started,
     which_stub,
@@ -89,9 +91,9 @@ SPLIT = {"result": {"pane": {"pane_id": "w3:p9"}}}
 STARTED = {("agent", "start"): agent_started("orch", "w3:p9")}
 
 
-def herdr_with(monkeypatch, replies, *, available=True):
+def herdr_with(monkeypatch, replies, *, available=True, layout=None):
     monkeypatch.setattr("shutil.which", which_stub(available))
-    proc = FakeProc(replies={**STARTED, **replies})
+    proc = FakeProc(replies={**STARTED, **replies}, layout=layout)
     return Herdr(runner=proc), proc
 
 
@@ -203,6 +205,60 @@ def test_a_failed_split_says_so(monkeypatch):
     }
     herdr, _ = herdr_with(monkeypatch, replies)
     assert core(herdr)["error"] == "pane_split_failed"
+
+
+def test_up_builds_the_skeleton_and_starts_orch_left(monkeypatch):
+    fake = FakeLayout()
+    workspace, _root = fake.add_workspace(str(ROOT))
+    herdr, proc = herdr_with(monkeypatch, {("agent", "list"): NO_AGENTS}, layout=fake)
+    answer = core(herdr)
+    assert answer["ok"] is True and "layout" not in answer, answer
+    assert answer["workspace"] == workspace
+    pane = answer["pane"]
+    assert fake.panes[pane]["label"] == ORCH_LABEL
+    assert fake.rects_of(pane)[pane] == (0, 0, 97, 81)
+    assert fake.panes[pane]["env"]["LEAN_CTX_ROLE"] == "orchestrator"
+    start = next(c for c in proc.calls if c[1:3] == ["agent", "start"])
+    assert start[start.index("--pane") + 1] == pane
+
+
+def test_a_failed_swap_still_starts_orch_and_says_degraded(monkeypatch):
+    fake = FakeLayout()
+    fake.add_workspace(str(ROOT))
+    replies = {("agent", "list"): NO_AGENTS, ("pane", "swap"): Completed(returncode=1)}
+    herdr, _ = herdr_with(monkeypatch, replies, layout=fake)
+    answer = core(herdr)
+    assert answer["ok"] is True and answer["layout"] == "degraded", answer
+
+
+def test_several_panes_without_a_slot_start_orch_beside_the_first_degraded(monkeypatch):
+    fake = FakeLayout()
+    _workspace, root = fake.add_workspace(str(ROOT))
+    fake.split(root, "right", 0.5, str(ROOT), {})
+    herdr, _ = herdr_with(monkeypatch, {("agent", "list"): NO_AGENTS}, layout=fake)
+    answer = core(herdr)
+    assert answer["ok"] is True and answer["layout"] == "degraded", answer
+
+
+def test_up_into_a_skeleton_without_orch_takes_its_slot(monkeypatch):
+    fake = FakeLayout()
+    _workspace, slot, _middle, _right = fake.three_columns(str(ROOT))
+    herdr, _ = herdr_with(monkeypatch, {("agent", "list"): NO_AGENTS}, layout=fake)
+    answer = core(herdr)
+    assert answer["ok"] is True and "layout" not in answer, answer
+    assert slot not in fake.panes and fake.panes[answer["pane"]]["label"] == ORCH_LABEL
+
+
+def test_the_keystroke_builds_the_same_skeleton_in_its_own_workspace(monkeypatch):
+    fake = FakeLayout()
+    workspace, pressed = fake.add_workspace("/somewhere")
+    herdr, proc = herdr_with(monkeypatch, {("agent", "list"): NO_AGENTS}, layout=fake)
+    answer = core(herdr, workspace_id=workspace, retry_on_hang=False)
+    assert answer["ok"] is True and answer["workspace"] == workspace, answer
+    assert fake.panes[pressed]["label"] == "", "the pane the key was pressed in stays unlabelled"
+    labels = sorted(info["label"] for info in fake.panes.values())
+    assert labels == sorted(["", ORCH_LABEL, LABELS[RIGHT]])
+    assert not proc.called_with("workspace", "create")
 
 
 def test_a_refused_agent_start_is_reported_instead_of_waited_out(monkeypatch):
@@ -440,7 +496,9 @@ def test_an_opencode_orchestrator_gets_its_config_on_the_split_only(monkeypatch)
     herdr, proc = herdr_with(monkeypatch, CREATED)
     assert core(herdr)["ok"] is True
     create = next(c for c in proc.calls if c[1:3] == ["workspace", "create"])
-    split = next(c for c in proc.calls if c[1:3] == ["pane", "split"])
+    split = next(
+        c for c in proc.calls if c[1:3] == ["pane", "split"] and "LEAN_CTX_ROLE=orchestrator" in c
+    )
     assert not any(CONFIG_ENV in arg or PASSWORD_ENV in arg for arg in create), (
         "the workspace-wide env carries neither"
     )

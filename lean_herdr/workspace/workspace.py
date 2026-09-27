@@ -29,7 +29,6 @@ from lean_herdr.adapters.herdr import (
     Herdr,
     timeout_ms_for,
 )
-from lean_herdr.adapters.worktree import anchor_pane
 from lean_herdr.settings import (
     ORCHESTRATOR_AGENT,
     SETTINGS_PATH,
@@ -45,6 +44,13 @@ from lean_herdr.settings import (
     workspace_settings,
 )
 from lean_herdr.workers.dispatch import UsageError, wait_for_agent_id
+from lean_herdr.workers.layout import (
+    LayoutError,
+    build_skeleton,
+    create_workspace,
+    find_workspace,
+    locked,
+)
 
 #: The agent NAME `start_orchestrator` hands opencode, and the key it has to
 #: find under `agent` in `opencode.jsonc`. One truth for both: the guard and
@@ -75,62 +81,6 @@ class _Parser(argparse.ArgumentParser):
 
     def error(self, message: str) -> NoReturn:
         raise UsageError(message)
-
-
-def find_workspace(herdr: Herdr, root: Path, listing: dict[str, Any]) -> str | None:
-    """The workspace for `root` -- by worktree first, by pane cwd second.
-
-    `worktree` is optional AND nullable in WorkspaceInfo
-    (herdr-api.schema.json:1113-1133): a workspace that `workspace create
-    --cwd` made itself can carry `worktree: null`. Searching
-    `checkout_path` alone would never find that one again and would create
-    a second workspace on the next call -- as soon as the orchestrator
-    pane is closed and the duplicate check no longer bites.
-
-    The pane fallback is deliberately SECOND, not equal. Measured against
-    0.8.2, a workspace carries panes with foreign `cwd` too: `w1` of this
-    repo held a pane sitting in another repository entirely. The mapping
-    is fuzzy, so it only runs when the exact rule found nothing.
-    """
-    for entry in (listing.get("result") or {}).get("workspaces") or ():
-        if not isinstance(entry, dict):
-            continue
-        worktree = entry.get("worktree")
-        if isinstance(worktree, dict) and worktree.get("checkout_path") == str(root):
-            return str(entry.get("workspace_id") or "") or None
-    for pane in herdr.pane_list():
-        if pane.get("cwd") == str(root) and pane.get("workspace_id"):
-            return str(pane["workspace_id"])
-    return None
-
-
-def create_workspace(
-    herdr: Herdr, root: Path, *, settings: WorkspaceSettings, env: dict[str, str]
-) -> str | None:
-    """`herdr workspace create` for this root. Returns the id, or None.
-
-    Measured against 0.8.2, `workspace create` takes --cwd, --label, --env
-    and --focus/--no-focus, and nothing else. The id ladder mirrors
-    worktree._open_workspace(): a nested `result.workspace.workspace_id`
-    first, the flat key as a fallback, so a shape shift does not read as
-    success.
-    """
-    args = [
-        "workspace",
-        "create",
-        "--cwd",
-        str(root),
-        "--label",
-        settings.label.format(repo=root.name),
-        "--focus",
-    ]
-    for key, value in env.items():
-        args += ["--env", f"{key}={value}"]
-    result = herdr.run(*args).get("result") or {}
-    nested = result.get("workspace")
-    nested = nested if isinstance(nested, dict) else {}
-    workspace = nested.get("workspace_id") or result.get("workspace_id")
-    return str(workspace) if workspace else None
 
 
 def _bind(kind: str) -> bool | None:
@@ -170,7 +120,8 @@ def start_orchestrator(
 
     `workspace_id=None` means "find the workspace for `root`, or create
     one" -- the `up` path. A given id means "use exactly this one and
-    create nothing" -- the keystroke path.
+    create nothing" -- the keystroke path. Either way the pane `orch` starts in comes from
+    `layout.build_skeleton`, under the layout lock.
 
     `retry_on_hang=False` takes the second attempt away: a silent server, a
     session it would not make or a hung TUI start is then reported at once
@@ -237,21 +188,16 @@ def start_orchestrator(
         }
 
     env = {"LEAN_CTX_TOOL_PROFILE": profile, "LEAN_CTX_ROLE": "orchestrator"}
-    target = (
-        workspace_id
-        or find_workspace(herdr, root, listing)
-        or create_workspace(herdr, root, settings=settings, env=env)
-    )
+    target = workspace_id or find_workspace(herdr, root, listing)
+    # A workspace made right here: its root pane is lean-herdr's own empty shell and
+    # becomes the skeleton's middle placeholder (spec A 2.2).
+    created = False
+    if not target:
+        target = create_workspace(herdr, root, settings=settings, env=env)
+        created = target is not None
     if not target:
         return {"ok": False, "error": "no_workspace"}
 
-    # Always split, never take the workspace's root pane. One path, shared
-    # with the keystroke, and it is the one that is measured.
-    anchor = anchor_pane(herdr, target)
-    if anchor is None:
-        # A workspace without a pane -- possible after a server restart.
-        # Same error name dispatch() uses for the same situation.
-        return {"ok": False, "error": "no_anchor_pane", "workspace": target}
     # opencode only: a password and a port for the pane's server. The config path
     # rides on the split's env; `create_workspace` above got neither -- its env is
     # workspace-wide -- and the password reaches no env at all.
@@ -270,9 +216,21 @@ def start_orchestrator(
             refresh=refresh_providers,
         )
     extra = {} if feedback is None else {"providers": feedback}
-    pane = herdr.pane_split(root, pane=anchor, env={**env, **launch.env})
-    if not pane:
-        return {"ok": False, "error": "pane_split_failed", "workspace": target}
+    # Never the workspace's root pane: `orch` starts in a pane split for it -- the left
+    # column of a fresh skeleton, a free slot, or beside the first pane (spec A 2.2). A
+    # workspace without a pane -- possible after a server restart -- is `no_anchor_pane`.
+    try:
+        with locked(root):
+            skeleton = build_skeleton(
+                herdr, target, cwd=root, env={**env, **launch.env}, own_root=created
+            )
+    except LayoutError as exc:
+        return {"ok": False, "error": str(exc), "workspace": target}
+    if skeleton.pane is None:
+        return {"ok": False, "error": skeleton.error, "workspace": target}
+    pane = skeleton.pane
+    if skeleton.degraded:
+        extra = {**extra, "layout": "degraded"}
     if launch.setup and not herdr.pane_run(pane, launch.setup):
         return {"ok": False, "error": "pane_run_failed", "workspace": target, "pane": pane}
 

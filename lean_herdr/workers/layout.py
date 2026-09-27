@@ -6,6 +6,9 @@ equal `x` in `herdr pane layout`. Only the placeholders carry a label anybody re
 `pane layout` reports none -- the labels come out of `pane list` (M8). Reading and
 splitting runs under one lock per repository (`locked`), so two dispatches never split
 the same pane.
+
+`build_skeleton` lays the columns out before `orch` starts, `run_workspace` finds the
+run's workspace, `place_worker` is `dispatch`'s one entry.
 """
 
 from __future__ import annotations
@@ -16,9 +19,11 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from lean_herdr.adapters.herdr import Herdr
 from lean_herdr.orders.orderlog import OrderLogError, state_dir
+from lean_herdr.settings import ORCHESTRATOR_AGENT, WorkspaceSettings
 
 #: The label of the pane `orch` runs in, and of the slot a skeleton without `orch` keeps.
 ORCH_LABEL = "lean-herdr: orch"
@@ -29,6 +34,10 @@ LABELS = {MIDDLE: "lean-herdr: agents", RIGHT: "lean-herdr: reviewers"}
 
 #: A column's tallest pane is split in half (A4).
 HALF = 0.5
+
+#: `pane split --ratio` is the share the split pane keeps (M2): R keeps 0.5, then 0.6 of
+#: that -- `orch` 30 %, the middle 20 %, the right 50 % of the width.
+SKELETON_RATIOS = (0.5, 0.6)
 
 #: Beside the `orders` directory `state_dir()` names -- the repository's own state.
 LOCK_FILE = "layout.lock"
@@ -71,6 +80,15 @@ class PlaceResult:
 class ReleaseResult:
     closed: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class SkeletonResult:
+    """The pane `orch` starts in, or the error; `degraded` when `orch` does not end up left."""
+
+    pane: str | None
+    error: str | None = None
+    degraded: bool = False
 
 
 @dataclass(frozen=True)
@@ -224,3 +242,197 @@ def release(herdr: Herdr, panes: Iterable[str], *, cwd: str | Path) -> ReleaseRe
                 herdr.pane_rename(holder, LABELS[(MIDDLE, RIGHT)[index - 1]])
         (result.closed if herdr.pane_close(pane) else result.failed).append(pane)
     return result
+
+
+def anchor_pane(herdr: Herdr, workspace_id: str) -> str | None:
+    """The first pane of this workspace -- the one a foreign layout is split beside
+    (spec A 2.2), and the anchor of a workspace found without `orch` or its slot (2.6)."""
+    for pane in herdr.pane_list(workspace_id):
+        pane_id = pane.get("pane_id")
+        if pane_id:
+            return str(pane_id)
+    return None
+
+
+def find_workspace(herdr: Herdr, root: Path, listing: dict[str, Any]) -> str | None:
+    """The workspace for `root` -- by worktree first, by pane cwd second.
+
+    `worktree` is optional AND nullable in WorkspaceInfo
+    (herdr-api.schema.json:1113-1133): a workspace that `workspace create
+    --cwd` made itself can carry `worktree: null`. Searching
+    `checkout_path` alone would never find that one again and would create
+    a second workspace on the next call -- as soon as the orchestrator
+    pane is closed and the duplicate check no longer bites.
+
+    The pane fallback is deliberately SECOND, not equal. Measured against
+    0.8.2, a workspace carries panes with foreign `cwd` too: `w1` of this
+    repo held a pane sitting in another repository entirely. The mapping
+    is fuzzy, so it only runs when the exact rule found nothing.
+    """
+    for entry in (listing.get("result") or {}).get("workspaces") or ():
+        if not isinstance(entry, dict):
+            continue
+        worktree = entry.get("worktree")
+        if isinstance(worktree, dict) and worktree.get("checkout_path") == str(root):
+            return str(entry.get("workspace_id") or "") or None
+    for pane in herdr.pane_list():
+        if pane.get("cwd") == str(root) and pane.get("workspace_id"):
+            return str(pane["workspace_id"])
+    return None
+
+
+def create_workspace(
+    herdr: Herdr, root: Path, *, settings: WorkspaceSettings, env: dict[str, str]
+) -> str | None:
+    """`herdr workspace create` for this root. Returns the id, or None.
+
+    Measured against 0.8.2, `workspace create` takes --cwd, --label, --env
+    and --focus/--no-focus, and nothing else. The id ladder mirrors
+    worktree._open_workspace(): a nested `result.workspace.workspace_id`
+    first, the flat key as a fallback, so a shape shift does not read as
+    success.
+    """
+    args = [
+        "workspace",
+        "create",
+        "--cwd",
+        str(root),
+        "--label",
+        settings.label.format(repo=root.name),
+        "--focus",
+    ]
+    for key, value in env.items():
+        args += ["--env", f"{key}={value}"]
+    result = herdr.run(*args).get("result") or {}
+    nested = result.get("workspace")
+    nested = nested if isinstance(nested, dict) else {}
+    workspace = nested.get("workspace_id") or result.get("workspace_id")
+    return str(workspace) if workspace else None
+
+
+def build_skeleton(
+    herdr: Herdr,
+    workspace_id: str,
+    *,
+    cwd: str | Path,
+    env: dict[str, str],
+    own_root: bool,
+) -> SkeletonResult:
+    """`[orch | agents | reviewers]`, about 30/20/50, and the pane `orch` starts in (spec A 2.2).
+
+    Only in a workspace with exactly one pane, R: R is split right twice -- 0.5, then 0.6
+    of what it kept (M2) -- the second split carrying `orch`'s cwd and env, and the two
+    shells swap (M3), so `orch` stands left. R becomes the middle placeholder only with
+    `own_root`, when lean-herdr just created the workspace and R is its empty root shell;
+    a foreign R -- the shell `up` was typed in, the pane the key was pressed in -- stays
+    unlabelled in the middle and is never closed. A failed swap leaves `orch` in the
+    middle, `degraded`.
+
+    More than one pane: a slot labelled ORCH_LABEL with no agent in it is split down with
+    `orch`'s env and closed -- `pane split --env` is the only way into a pane's
+    environment -- else the first pane is split, `degraded`. Call it under `locked`.
+    """
+    panes = [p for p in herdr.pane_list(workspace_id) if p.get("pane_id")]
+    if not panes:
+        return SkeletonResult(None, error="no_anchor_pane")
+    if len(panes) > 1:
+        return _into_slot(herdr, panes, cwd=cwd, env=env)
+    root = str(panes[0]["pane_id"])
+    right = herdr.pane_split(cwd, pane=root, direction="right", ratio=SKELETON_RATIOS[0])
+    if not right:
+        return SkeletonResult(None, error="pane_split_failed")
+    orch = herdr.pane_split(cwd, pane=root, direction="right", ratio=SKELETON_RATIOS[1], env=env)
+    if not orch:
+        return SkeletonResult(None, error="pane_split_failed")
+    swapped = herdr.pane_swap(orch, root)
+    herdr.pane_rename(orch, ORCH_LABEL)
+    herdr.pane_rename(right, LABELS[RIGHT])
+    if own_root:
+        herdr.pane_rename(root, LABELS[MIDDLE])
+    return SkeletonResult(orch, degraded=not swapped)
+
+
+def _into_slot(
+    herdr: Herdr, panes: list[dict[str, Any]], *, cwd: str | Path, env: dict[str, str]
+) -> SkeletonResult:
+    """`orch` into a free slot, else beside the first pane, `degraded` (spec A 2.2)."""
+    busy = {str(a.get("pane_id")) for a in herdr.agent_list()}
+    slot = next(
+        (
+            str(p["pane_id"])
+            for p in panes
+            if p.get("label") == ORCH_LABEL and str(p["pane_id"]) not in busy
+        ),
+        None,
+    )
+    if slot is None:
+        pane = herdr.pane_split(cwd, pane=str(panes[0]["pane_id"]), env=env)
+        if not pane:
+            return SkeletonResult(None, error="pane_split_failed")
+        return SkeletonResult(pane, degraded=True)
+    pane = herdr.pane_split(cwd, pane=slot, direction="down", env=env)
+    if not pane:
+        return SkeletonResult(None, error="pane_split_failed")
+    herdr.pane_rename(pane, ORCH_LABEL)
+    herdr.pane_close(slot)
+    return SkeletonResult(pane)
+
+
+def run_workspace(herdr: Herdr, root: Path, *, settings: WorkspaceSettings) -> RunWorkspace:
+    """The workspace of this run (spec A 2.6), in this order. Call it under `locked`.
+
+    1. `orch` runs: its workspace, read through its pane -- wherever the key was pressed.
+    2. A workspace for `root` (`find_workspace`): read through the slot ORCH_LABEL, else
+       through its first pane -- a layout nobody built for this run.
+    3. Neither: a new workspace with the skeleton and no `orch`; the slot stays a shell a
+       later `workspace up` splits (2.2). `no_run_workspace` when herdr made none.
+    """
+    orch = next((a for a in herdr.agent_list() if a.get("name") == ORCHESTRATOR_AGENT), None)
+    if orch is not None and orch.get("workspace_id") and orch.get("pane_id"):
+        pane = str(orch["pane_id"])
+        return RunWorkspace(str(orch["workspace_id"]), anchor=pane, left=pane)
+    found = find_workspace(herdr, root, herdr.run("workspace", "list"))
+    if found is not None:
+        slot = next(
+            (
+                str(p["pane_id"])
+                for p in herdr.pane_list(found)
+                if p.get("label") == ORCH_LABEL and p.get("pane_id")
+            ),
+            None,
+        )
+        if slot is not None:
+            return RunWorkspace(found, anchor=slot, left=slot)
+        first = anchor_pane(herdr, found)
+        if first is None:
+            return RunWorkspace(found, anchor=None, error="no_anchor_pane")
+        return RunWorkspace(found, anchor=first)
+    created = create_workspace(herdr, root, settings=settings, env={})
+    if created is None:
+        return RunWorkspace(None, anchor=None, error="no_run_workspace")
+    skeleton = build_skeleton(herdr, created, cwd=root, env={}, own_root=True)
+    if skeleton.pane is None:
+        return RunWorkspace(created, anchor=None, error=skeleton.error)
+    return RunWorkspace(created, anchor=skeleton.pane, left=skeleton.pane)
+
+
+def place_worker(
+    herdr: Herdr,
+    root: Path,
+    column: str,
+    *,
+    cwd: str | Path,
+    env: dict[str, str],
+    settings: WorkspaceSettings,
+    focus: bool = False,
+) -> PlaceResult:
+    """`dispatch`'s one call: the run's workspace, then a pane in `column` -- one lock for
+    both, so two dispatches into a repository without a workspace create one, not two."""
+    try:
+        with locked(root):
+            run = run_workspace(herdr, root, settings=settings)
+            if run.error is not None:
+                return PlaceResult(None, error=run.error)
+            return place(herdr, run, column, cwd=cwd, env=env, focus=focus)
+    except LayoutError as exc:
+        return PlaceResult(None, error=str(exc))

@@ -315,9 +315,12 @@ def test_bootstrap_starts_the_orchestrator_in_its_own_workspace(
             ),
         )
     )
-    split = next(c for c in h_proc.calls if c[1:3] == ["pane", "split"])
+    split = next(
+        c
+        for c in h_proc.calls
+        if c[1:3] == ["pane", "split"] and "LEAN_CTX_TOOL_PROFILE=minimal" in c
+    )
     assert "--pane" in split and "w2:p1" in split, "the pane belongs in THIS workspace"
-    assert "LEAN_CTX_TOOL_PROFILE=minimal" in split
     start = next(c for c in h_proc.calls if c[1:3] == ["agent", "start"])
     assert "orch" in start and "opencode" in start
     assert f"http://127.0.0.1:{opencode_server.port}" in start, "on the pane's own server"

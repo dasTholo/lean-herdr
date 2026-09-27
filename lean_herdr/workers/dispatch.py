@@ -35,7 +35,6 @@ from lean_herdr.adapters.leanctx import LeanCtx
 from lean_herdr.adapters.worktree import (
     WorktreeOpenFailed,
     WorktrunkMissing,
-    anchor_pane,
     ensure_worktree,
 )
 
@@ -75,6 +74,7 @@ from lean_herdr.settings import (
     role_prompt_path,
     settings_for,
 )
+from lean_herdr.workers.layout import anchor_pane
 
 #: Derived, not copied: production reads `cfg.ready_timeout_s`, so a second
 #: literal here would drift away from the real default unnoticed.
