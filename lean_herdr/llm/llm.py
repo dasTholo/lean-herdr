@@ -707,15 +707,15 @@ def prereview_result(
 
     Resolves the path ITSELF via find_worktree(), and deliberately NOT
     via `awaiting._worker_root()`: that one falls back to the repo root
-    when the branch does not resolve (dispatch.py:338-345), which is
+    when the branch does not resolve, which is
     right for its own purpose -- finding a crash log on the timeout
     path -- and wrong here. `wt step diff` would then run in the
     orchestrator's own checkout, and a dirty tree there could reject a
     STRANGER's diff. "Not found" is `skipped`: a visibly withheld
     ruling instead of a false one.
 
-    This function lives here and not in dispatch.py for a second
-    reason: dispatch.py carries the wait mode already, and the judge is
+    This function lives here and not in workers/awaiting.py for a second
+    reason: workers/awaiting.py carries the wait mode already, and the judge is
     a job of its own -- the module that owns the model call owns this
     too.
     """

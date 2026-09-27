@@ -42,7 +42,7 @@ from lean_herdr.settings import ORCHESTRATOR_AGENT
 
 def order_result(ok: bool, task_id: str, **rest: Any) -> dict[str, Any]:
     """The shape every order answer takes -- the write side's and the wait
-    mode's alike. Public: dispatch.py imports it."""
+    mode's alike. Public: awaiting.py imports it."""
     return {"ok": ok, "task_id": task_id, **rest}
 
 

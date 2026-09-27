@@ -127,13 +127,16 @@ def test_no_module_lies_flat_in_the_package_but_four():
 
 
 def test_the_packages_are_named_and_the_new_ones_import_nothing():
-    """One `__init__.py` per package, and the new ones stay empty (P3): a package loads no module."""
+    """One `__init__.py` per package, and the new ones stay empty (P3): a
+    package loads no module and its `__init__.py` is empty (0 bytes)."""
     package = ROOT / "lean_herdr"
     assert {path.parent.name for path in package.glob("*/__init__.py")} == PACKAGES
     for name in sorted(PACKAGES - {"providers"}):
-        tree = ast.parse((package / name / "__init__.py").read_text(encoding="utf-8"))
+        init_path = package / name / "__init__.py"
+        tree = ast.parse(init_path.read_text(encoding="utf-8"))
         imports = [node for node in ast.walk(tree) if isinstance(node, ast.Import | ast.ImportFrom)]
         assert not imports, name
+        assert init_path.stat().st_size == 0, name
 
 
 def test_the_templates_resolve_from_the_package_root():
