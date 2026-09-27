@@ -1,12 +1,20 @@
-# lean-herdr: Befunde des FastAPI-Laufs, Teil A — ein Workspace pro Lauf, Lebensdauer der Worker — Design v1.0
+# lean-herdr: Befunde des FastAPI-Laufs, Teil A — ein Workspace pro Lauf, Lebensdauer der Worker — Design v1.1
 
 **Datum:** 2026-09-27 · **Status:** abgestimmt, nicht gebaut
+**v1.1:** M1 bis M9 sind beim Schreiben des Plans gemessen (§7, herdr 0.9.1). Nach M1 stirbt
+`opencode serve` mit seinem Pane, auch ohne Trap. A9 entfällt deshalb auf Entscheidung des Operators,
+und mit ihm `guard_line`, die `.pid`-Datei und `reap` (§5). Die `PATH`-Zeile gibt es seit ty-pylsp
+(`04ba69f`) nicht mehr (§3.1). `dispatch` löst den Workspace des Laufs erst auf, wenn es einen neuen
+Pane braucht (§3.1). Ein Fehler von `state_dir` unter der Sperre heißt `layout_lock_failed` (§2.5).
+Der vorhandene Pane R wird nur Platzhalter, wenn lean-herdr den Workspace selbst angelegt hat; der
+Slot von `orch` wird geteilt und geschlossen statt benutzt (§2.2, Operator, 2026-09-27).
 **Zweck:** Die Befunde des FastAPI-Laufs beheben, die im Workspace-Layout und in der Lebensdauer der
 Worker liegen:
 - Die Agenten eines Laufs verteilen sich über viele Workspaces, und die Panes werden unlesbar schmal
   (C-2).
 - `await_task` bemerkt einen verschwundenen Worker nicht (C-3).
-- Ein opencode-Server überlebt seinen geschlossenen Pane und arbeitet weiter (C-4).
+- Ein opencode-Server überlebt seinen geschlossenen Pane und arbeitet weiter (C-4). Unter herdr 0.9.1
+  nicht mehr nachzustellen (§5).
 
 **Refs:**
 - `docs/runs/2026-09-21-lean-herdr-fastapi-run-befunde.md` (Befund-IDs)
@@ -16,10 +24,8 @@ Worker liegen:
 
 **Berührt:**
 - `workers/layout.py` (neu), `workers/dispatch.py`, `workers/awaiting.py`
-- `adapters/opencode.py`, `adapters/worktree.py`, `adapters/herdr.py`, `adapters/dialogs.py`
-- `providers/observe.py` (`_forget_files`)
-- nur falls M6 es verlangt: `plan/plancmd.py`, `llm/llm.py`
-- `workspace/workspace.py`, `workspace/checkcmd.py`, `herdrplugin/handlers.py`, `settings.py`
+- `adapters/worktree.py`, `adapters/herdr.py`, `adapters/dialogs.py`
+- `workspace/workspace.py`, `workspace/checkcmd.py`, `herdrplugin/handlers.py`
 - `templates/roles/orchestrator.md`, `templates/opencode.jsonc`, `templates/claude/orchestrator.json`,
   `templates/config.toml`
 - `README.md`, `INSTALL.md`
@@ -52,9 +58,9 @@ Worker liegen:
 | A6 | Layout lesen und teilen läuft unter `flock` auf `<state_dir>/layout.lock`, höchstens 10 s, sonst `layout_busy`. |
 | A7 | Worker-Panes bleiben bis zum Teardown ihres Branches und werden wie heute per `/clear` wiederverwendet. Der neue Befehl `lean-herdr dispatch close --worktree <branch>` schließt sie und ersetzt `herdr workspace close` im Teardown von `orch` (§3.3). |
 | A8 | `await_task` meldet `agent_gone`, sobald `order.to_agent` in zwei aufeinanderfolgenden gültigen Runden in `herdr agent list` fehlt. `orch` eskaliert und baut nichts selbst nach (§4). |
-| A9 | Die Lebensdauer von `opencode serve` hängt am Pane: eine Schutzzeile nach `serve_line` mit `.pid`-Datei und `EXIT`-Trap, auch für den Server von `orch`, dazu `reap` als Netz in Python (§5). |
+| A9 | *Entfällt (v1.1).* War: die Lebensdauer von `opencode serve` an den Pane binden, mit Schutzzeile, `.pid`-Datei und `reap`. M1 zeigt, dass der Server mit seinem Pane stirbt, auch ohne Trap (§5). |
 | A10 | `direction` und `ratio` wirken für keine Rolle mehr, auch nicht für den Orchestrator. Sie bleiben gültige Schlüssel, damit keine Config bricht, und `workspace check` warnt, wenn sie gesetzt sind. `focus` bleibt. |
-| A11 | Neun Annahmen werden gemessen, bevor Code entsteht (§7). Fällt eine anders aus, wird ihr Punkt angepasst. |
+| A11 | Neun Annahmen sind gemessen, bevor Code entsteht (§7). M1 fiel anders aus als erwartet, deshalb entfällt A9. |
 
 ## 2. C-2 · Das Layout (A1–A6)
 
@@ -81,24 +87,33 @@ Der Workspace bleibt damit nur eine Anzeige-Einheit. Jedes Projekt hat seinen ei
 
 ### 2.2 Das Gerüst
 
-`layout.build_skeleton(herdr, workspace_id, *, cwd, env) -> SkeletonResult` baut das Gerüst in einem
-Aufruf, **bevor** `orch` startet, und gibt den Pane zurück, in dem `orch` starten soll:
+`layout.build_skeleton(herdr, workspace_id, *, cwd, env, own_root) -> SkeletonResult` baut das Gerüst in
+einem Aufruf, **bevor** `orch` startet, und gibt den Pane zurück, in dem `orch` starten soll:
 
 1. Das Gerüst entsteht nur in einem Workspace mit **genau einem** Pane. Dieser Pane ist R.
 2. R nach rechts teilen: `[R | X]`.
 3. R noch einmal nach rechts teilen, mit `cwd` und `env` von `orch` (heute `workspace.py:273`:
    `LEAN_CTX_TOOL_PROFILE`, `LEAN_CTX_ROLE`, `launch.env`): `[R | Y | X]`.
 4. `pane swap` Y ↔ R: `[Y | R | X]`. Getauscht werden zwei Shells, noch läuft dort kein Agent.
-5. `pane rename`: Y bekommt `lean-herdr: orch`, R `lean-herdr: agents`, X `lean-herdr: reviewers`.
+5. `pane rename`: Y bekommt `lean-herdr: orch`, X `lean-herdr: reviewers`. R bekommt
+   `lean-herdr: agents` nur mit `own_root`, also nur, wenn lean-herdr den Workspace eben selbst
+   angelegt hat und R dessen leere Root-Shell ist. Sonst ist R ein fremder Pane: die Shell, in der
+   `workspace up` getippt wurde, oder der Pane, in dem die Taste gedrückt wurde. Er bleibt ohne Label
+   in der Mitte stehen, wird nie Platzhalter und nie geschlossen, und Agenten der Mitte teilen ihn nach
+   unten (§2.4).
 6. Die Antwort nennt Y. `start_orchestrator` startet `orch` darin wie heute („nie im Root-Pane“ bleibt
    wahr: Y ist ein geteilter Pane).
 
-- Die `--ratio`-Werte für 30/20/50 legt M2 fest.
+- `--ratio` ist der Anteil, den der **geteilte** Pane behält (M2). Schritt 2 teilt mit 0.5, Schritt 3 mit
+  0.6: R behält 0.6 × 0.5 = 30 %, Y bekommt 20 %, X 50 %. Nach dem Tausch (M3) steht `orch` links auf
+  30 %. `swap` legt den Fokus auf Y, also auf den Pane von `orch`.
 - Läuft `orch` schon (`already_running`), wird nichts umgebaut.
 - **Hat der Workspace mehr als einen Pane**, entsteht kein Gerüst. Trägt ein Pane das Label
   `lean-herdr: orch` und läuft darin kein Agent (ein Gerüst ohne `orch`, §2.6, oder ein beendeter
-  `orch`), startet `orch` dort. Sonst wird der erste Pane des Workspaces geteilt, wie heute
-  `anchor_pane`, und das Ergebnis trägt `layout: "degraded"`.
+  `orch`), wird dieser Slot nach unten geteilt, mit `cwd` und `env` von `orch`, und danach geschlossen.
+  Der neue Pane füllt die linke Spalte und bekommt das Label. Direkt im Slot zu starten ginge nicht: Die
+  Umgebung von `orch` kommt nur über `pane split --env` in einen Pane. Gibt es keinen Slot, wird der erste
+  Pane des Workspaces geteilt, wie heute `anchor_pane`, und das Ergebnis trägt `layout: "degraded"`.
 - Ein Workspace **ohne** Pane ergibt `no_anchor_pane` wie heute.
 - Scheitert `swap`, startet `orch` trotzdem in Y, eben in der Mitte: `ok: true`, `layout: "degraded"`.
 - Der Tastenweg (`handle_bootstrap`) nimmt dieselbe Funktion für den Workspace, in dem die Taste
@@ -152,6 +167,8 @@ schon aus `dispatch.py` (`workspace.py:27`), und `dispatch` braucht die Funktion
 
 - `fcntl.flock` auf `<state_dir>/layout.lock`, also im Zustandsverzeichnis des Repos (`state_dir(root)`),
   mit einer Frist von 10 s. Danach gibt es `layout_busy`, und nichts wird geteilt.
+- Lässt sich `state_dir` nicht auflösen (`OrderLogError`, etwa `state_root_mismatch`), gibt es
+  `layout_lock_failed: <Grund>`, und nichts wird geteilt.
 - Stirbt ein Prozess mit der Sperre, gibt der Kernel sie frei.
 - Das deckt die parallelen Dispatches aus Phase 2 ab (Lauf-Spec F3).
 
@@ -166,10 +183,10 @@ Reihenfolge:
 2. **Kein `orch`, aber ein Workspace für `root`:** `find_workspace(root)` wie heute (erst
    `worktree.checkout_path`, dann `cwd` eines Panes). Anker ist der Slot `lean-herdr: orch`, wenn es ihn
    gibt, sonst der erste Pane.
-3. **Weder noch:** `create_workspace` und `build_skeleton` ohne `orch`. Der Slot bleibt eine Shell mit dem
-   Label `lean-herdr: orch`. So bekommt ein Projekt ohne eigenen `orch`, etwa `lh-controller` im
-   FastAPI-Lauf mit einem Supervisor von außen, trotzdem das Layout. Ein späteres `workspace up` startet
-   `orch` im Slot (§2.2).
+3. **Weder noch:** `create_workspace` und `build_skeleton(own_root=True)` ohne `orch`. Der Slot bleibt
+   eine Shell mit dem Label `lean-herdr: orch`. So bekommt ein Projekt ohne eigenen `orch`, etwa
+   `lh-controller` im FastAPI-Lauf mit einem Supervisor von außen, trotzdem das Layout. Ein späteres
+   `workspace up` teilt den Slot und startet `orch` im neuen Pane (§2.2).
 
 `dispatch` nimmt immer diese Funktion. `start_orchestrator` nimmt Schritt 2 und 3, weil es selbst `orch`
 startet.
@@ -178,18 +195,16 @@ startet.
 
 ### 3.1 `dispatch --work W [--worktree B]`
 
-1. Ziel ist `layout.run_workspace(root)` (§2.6), mit dem kanonischen Haupt-Checkout als `root`. Scheitert
-   das Anlegen, gibt es `no_run_workspace` mit herdrs Fehlertext.
-2. `--worktree B`: `adapters/worktree.ensure_worktree` legt ihn per `wt switch` an oder findet ihn in
-   `herdr worktree list`. Das Ergebnis ist nur noch ein Pfad. `_open_workspace` entfällt, ebenso
+1. `--worktree B`: `adapters/worktree.ensure_worktree` legt ihn per `wt switch` an oder findet ihn in
+   `herdr worktree list` (M6). Das Ergebnis ist nur noch ein Pfad. `_open_workspace` entfällt, ebenso
    `WorktreeOpenFailed` und der Fehler `worktree_open_failed`. `anchor_pane` zieht nach `layout.py` (§2.2).
-3. Einen bestehenden Agenten gleichen Namens verwendet `dispatch` wie heute per `/clear` wieder. Sein
-   Pane bleibt, wo er ist.
-4. Vor einem neuen Agenten läuft `opencode.reap()` ohne Namen (§5.3): Es beendet nur Server, deren Shell
-   tot ist.
-5. Ein neuer Agent bekommt seinen Pane aus `layout.place(column_for(role))`. Danach bleibt der Ablauf wie
-   heute: `PATH`-Zeile, `launch.setup`, bei opencode `serve_line` und direkt danach `guard_line` (§5.2),
-   dann der Start.
+2. Einen bestehenden Agenten gleichen Namens verwendet `dispatch` wie heute per `/clear` wieder. Sein
+   Pane bleibt, wo er ist, und der Workspace des Laufs wird gar nicht erst aufgelöst.
+3. Nur für einen neuen Agenten: Ziel ist `layout.run_workspace(root)` (§2.6), mit dem kanonischen
+   Haupt-Checkout als `root`. Scheitert das Anlegen, gibt es `no_run_workspace`.
+4. Der neue Agent bekommt seinen Pane aus `layout.place(column_for(role))`. Danach bleibt der Ablauf wie
+   heute: `launch.setup`, bei opencode `serve_line`, dann der Start. (Die `PATH`-Zeile gibt es seit
+   ty-pylsp nicht mehr.)
 
 ### 3.2 `dispatch --await`
 
@@ -208,13 +223,9 @@ Wie heute, dazu `agent_gone` nach §4.
    (`orders.py:109-111`). Ein offener Auftrag nach `agent_gone` oder aus einem abgebrochenen Lauf
    blockiert also den Teardown, bis ihn jemand mit `lean-herdr dispatch cancel` schließt. Die Antwort
    nennt diesen Befehl.
-4. Sonst zuerst `layout.release` für ihre Panes, danach `reap(agents=<Getroffene>, force=True)`. Die
-   Reihenfolge ist Absicht: Vor dem Schließen leben Shell und Agent noch, und die Waisenregel aus §5.3
-   griffe nicht. `force` beendet die Server der genannten Agenten auch dann, wenn ihre Shell noch lebt,
-   aber nur nach der `cmdline`-Prüfung. Hängt das Ende eines Servers am Trap und läuft der nicht (M1),
-   räumt `force` ihn trotzdem ab.
+4. Sonst `layout.release` für ihre Panes. Mit dem Pane stirbt der Server eines opencode-Workers (M1).
 5. Die Antwort nach Hauskontrakt, eine JSON-Zeile mit Exit 0:
-   `{"ok": true, "closed": [{"agent": …, "pane": …}], "reaped": [...]}`.
+   `{"ok": true, "closed": [{"agent": …, "pane": …}]}`.
 6. Ohne getroffene Agenten: `ok: true`, `closed: []`. Der Befehl ist idempotent.
 
 `missing_flags` verlangt für `close` genau `--worktree`.
@@ -262,14 +273,13 @@ nach der Frist mit `no_reply`.
   weiter, also kein zweiter Aufruf. `blocked_dialog` (`adapters/dialogs.py`) bekommt dazu einen
   Parameter `listing`.
 - Eine Runde ist gültig, wenn herdr geantwortet hat. `Herdr.agent_list()` macht aus einem toten Socket
-  (`{}`) eine leere Liste (`herdr.py:310-312`), wie `workspace_list()`. `await_task` und `reap` lesen
-  deshalb roh (`herdr.run("agent", "list")`), so wie `start_orchestrator` es für `workspace list` tut.
-  Eine Runde ohne Antwort zählt nicht (M5).
+  (`{}`) eine leere Liste (`herdr.py:310-312`), wie `workspace_list()`. `await_task` liest deshalb roh
+  (`herdr.run("agent", "list")`), so wie `start_orchestrator` es für `workspace list` tut. Eine Runde
+  ohne Antwort zählt nicht (M5).
 - Fehlt `order.to_agent` in zwei aufeinanderfolgenden gültigen Runden, endet das Warten mit
   `order_result(False, task_id, state=…, error="agent_gone")`.
   - Findet `opencode.last_error` einen Fehler in der Session, kommt er als `detail` dazu. So wird ein
     Absturz von einem geschlossenen Pane unterscheidbar.
-  - `reap` läuft für genau diesen Agenten.
   - `bound` steht wie bei jedem anderen Ausgang dabei (C-Spec §7).
 - Ein Auftrag, dessen Worker nie gebaut wurde, endet ebenso mit `agent_gone`, statt bis zur Frist zu
   warten.
@@ -281,72 +291,26 @@ nach der Frist mit `no_reply`.
 - Die Eskalation nennt den Weg zurück: `lean-herdr dispatch --work <work> --worktree <branch>` baut
   einen Worker gleichen Namens, und `report next` gibt ihm den offenen Auftrag (Befund C-3).
 
-## 5. C-4 · Lebensdauer von `opencode serve` (A9)
-
-### 5.1 Heute
+## 5. C-4 · Lebensdauer von `opencode serve` (A9, entfällt)
 
 - `serve_line` startet `opencode serve --hostname 127.0.0.1 --port <p> > /dev/null 2>&1 &` als
-  Hintergrundjob der Pane-Shell (`adapters/opencode.py`).
-- Die Session läuft im Server, das TUI ist nur ein Client. Im Lauf schloss der Operator den Pane des
-  Reviewers, der Server arbeitete weiter, und der Review wurde sieben Minuten später fertig.
-- Warum zsh den Job nicht per HUP beendet hat, ist offen (M1).
-
-### 5.2 Die Schutzzeile
-
-Direkt nach `serve_line` tippt lean-herdr `opencode.guard_line(agent, port)` in die Pane-Shell. Das
-geschieht in `_first_session`, das Worker und `orch` teilen. Auch der Server von `orch` ist damit
-geschützt:
-
-```sh
-lh_srv=$!; printf '%s %s %s\n' "$lh_srv" "$$" <port> > '<files_dir>/<agent>.pid'; trap 'kill "$lh_srv" 2>/dev/null' EXIT
-```
-
-- Die Zeile besteht nur aus POSIX und Builtins: `printf`, Umleitung, `trap`, `kill`, `$!`, `$$`.
-- Die Pane-Shell ist das interaktive `$SHELL` des Operators (herdr `default_shell` leer). lean-ctx
-  sperrt dort nichts: Seine Allowlist gilt für die Werkzeuge der Agenten, und `shell-hook.zsh` legt nur
-  komprimierende Aliase für `cat`, `ls`, `grep`, `git`, `uv` usw. an. Keiner davon kommt in der Zeile vor.
-- `$!` steht erst beim Ausführen fest. Die Zeile hält ihn deshalb in `lh_srv` fest, schreibt ihn in die
-  Datei, und der Trap liest dieselbe Variable. Die genaue Form legt der Plan nach M1 fest.
-- Kein `HUP`-Trap: Er ersetzte das Standardverhalten „Shell beendet sich“.
-- `<agent>.pid` liegt in `files_dir()` neben `<agent>.secret`. Die Umleitung legt die Datei mit der
-  `umask` der Shell an, nicht mit 0600. Geschützt ist sie durch das Verzeichnis (0700,
-  `ensure_files_dir`), und sie enthält kein Geheimnis. Das Aufräumen nach `history_days`
-  (`providers/observe.py`, `_forget_files`, `observe.py:422-430`) bezieht sie ein, wie `.secret` und
-  `.session`.
-- Bei einem Neustart nach `KILL_JOB_LINE` (zweiter Versuch) wird die Zeile erneut getippt und
-  überschreibt Datei und Trap.
-
-### 5.3 Das Netz: `reap`
-
-`opencode.reap(*, agents=None, force=False) -> list[dict]`:
-- liest `<files_dir>/*.pid`, bei gegebenem `agents` nur deren Dateien;
-- ohne `force` gilt ein Server nur dann als verwaist, wenn seine Shell-PID nicht mehr lebt
-  (`/proc/<shell>` fehlt). Ein fehlender Agent in `agent list` zählt **nicht**: Ein paralleler
-  `dispatch` tippt `serve_line` und `guard_line` bis zu 2 × (45 + 12) s, bevor `start_agent` seinen
-  Agenten registriert, und ein „Agent fehlt“ würde dessen Server mitten im Start beenden. Die
-  Shell-Regel gilt ohne Ansehen des Projekts: Die `.pid`-Dateien anderer Projekte liegen im selben
-  `files_dir()`, aber ein Server mit toter Shell ist überall verwaist;
-- mit `force` (nur mit `agents`) zählt jeder genannte Server als verwaist, unabhängig von seiner Shell;
-- vor jedem Signal prüft es, dass `/proc/<pid>/cmdline` `opencode` und `serve` und `--port <port>`
-  enthält. Eine fremde oder wiederverwendete PID fasst es nicht an;
-- dann `SIGTERM`, und die `.pid`-Datei wird gelöscht;
-- es wirft nie. Jeder Eintrag der Antwort nennt `agent`, `pid` und `result` (`terminated`, `gone`,
-  `foreign`, `alive`).
-
-Aufrufer:
-- `dispatch` vor jedem neuen Agenten: `reap()`, nur tote Shells.
-- `dispatch close`: `reap(agents=<Branch>, force=True)`, nach dem Schließen der Panes (§3.3).
-- `await_task` bei `agent_gone`: `reap(agents=[<Agent>], force=True)`. Der Agent ist weg, sein Server
-  hat keinen Grund mehr zu laufen, auch wenn die Shell noch lebt, etwa nach einem Absturz des TUI.
-
-Kein `ps`, kein `pgrep`: lean-herdr liest `/proc` selbst. Beide Befehle sind unter lean-ctx gesperrt
-(Befund T-2), gelten aber ohnehin nur für die Werkzeuge der Agenten.
+  Hintergrundjob der Pane-Shell (`adapters/opencode.py`). Im Lauf (herdr 0.8.x) schloss der Operator den
+  Pane des Reviewers, der Server arbeitete weiter, und der Review wurde sieben Minuten später fertig.
+- M1 (2026-09-27, herdr 0.9.1, zsh): Beim `pane close` stirbt der Server sofort, auch ohne Trap. Das gilt
+  im Leerlauf, mit laufender Session und mit dem angehängten TUI im Vordergrund, also im Aufbau aus dem
+  Lauf. Ein `trap … EXIT` in der Pane-Shell läuft beim Schließen.
+- Was überlebt, sind die Kindprozesse des Bash-Werkzeugs einer laufenden Session. Sie laufen in einer
+  eigenen Session (`setsid`, Elternprozess wird `systemd --user`) und beenden ihren Befehl, rufen aber
+  kein Modell mehr auf.
+- Deshalb entfällt A9 (Operator, 2026-09-27): keine Schutzzeile, keine `.pid`-Datei, kein `reap`.
+  `dispatch close` und `agent_gone` verlassen sich darauf, dass der Server mit seinem Pane stirbt. Zeigt
+  ein künftiger Lauf wieder einen überlebenden Server, ist das ein neuer Befund.
 
 ## 6. Fehlerfälle
 
 | Fall | Verhalten |
 |---|---|
-| `herdr agent list` antwortet `{}` | Die Runde zählt nicht für `agent_gone`. `reap` hängt ohnehin nicht an der Liste. |
+| `herdr agent list` antwortet `{}` | Die Runde zählt nicht für `agent_gone`. |
 | Split in `place` scheitert | `pane_split_failed` wie heute, nichts ist gestartet. |
 | Platzhalter lässt sich nicht schließen | Er bleibt, und das Ergebnis trägt `layout_note`. |
 | `swap` in `build_skeleton` scheitert | `ok: true`, `layout: "degraded"`. |
@@ -355,24 +319,24 @@ Kein `ps`, kein `pgrep`: lean-herdr liest `/proc` selbst. Beide Befehle sind unt
 | `workspace up` oder Taste in einem Workspace mit mehreren Panes | Slot `lean-herdr: orch` ohne Agent → `orch` startet dort; sonst Split des ersten Panes und `layout: "degraded"` (§2.2). |
 | `dispatch close` mit offenem Auftrag | `open_orders`, nichts geschlossen. |
 | `dispatch close` ohne Agenten | `ok: true`, `closed: []`. |
-| `reap` findet eine fremde PID | `foreign`, kein Signal. |
-| Tastenweg (Budget `KEYSTROKE_READY_TIMEOUT_S`, 6 s) | Das Gerüst kostet fünf lokale herdr-Aufrufe. M2 misst die Dauer. |
+| Tastenweg (Budget `KEYSTROKE_READY_TIMEOUT_S`, 6 s) | Das Gerüst kostet fünf lokale herdr-Aufrufe; zwei Splits und ein `pane layout` brauchten 31 ms (M2). |
 
 ## 7. Messungen vor dem Code (A11)
 
-Task 1 des Plans misst neun Annahmen, alle ohne Änderung am Repo, in einem Wegwerf-Workspace:
+Gemessen am 2026-09-27 beim Schreiben des Plans, in einem Wegwerf-Workspace und einem Wegwerf-Repo,
+herdr 0.9.1, opencode 2.0, zsh. Nichts im Repo wurde geändert.
 
-| # | Annahme | Messung | Fällt sie anders aus |
-|---|---|---|---|
-| M1 | `herdr pane close` beendet die Pane-Shell so, dass ein `trap … EXIT` läuft. Ein Hintergrundjob überlebt ohne Trap (C-4 reproduziert) und stirbt mit Trap. | Pane mit `sleep 1000 &` ohne und mit Trap, Pane schließen, `/proc/<pid>` prüfen; dasselbe einmal mit echtem `opencode serve`. | Läuft der Trap nicht, entfällt er. `guard_line` schreibt nur die `.pid`, und `reap` ist der einzige Weg (§5.3). |
-| M2 | Die Bedeutung von `pane split --ratio` (Anteil des neuen oder des alten Panes) erlaubt 30/20/50 mit zwei Splits, sonst mit `pane resize`. Das Gerüst braucht auf dem Tastenweg unter 1 s. | Gerüst von Hand bauen, Rechtecke aus `pane layout` ablesen, Zeit messen. | Die Konstanten in `layout.py` folgen der Messung; `resize` kommt dazu, wenn nötig. |
-| M3 | `pane swap` tauscht zwei Shell-Panes, und beide behalten ihre Pane-ID, ihren `cwd` und ihr `env`. | Zwei Shells, swap, danach `pane list` und in jedem Pane `printenv` des gesetzten Werts. | `orch` startet in einem neu angelegten linken Pane, und §2.2 wird angepasst. |
-| M4 | Ein Split nach unten ändert nur Höhen. Schließt der letzte Pane einer Spalte, nachdem darunter ein Platzhalter geteilt wurde, behält die Spalte `x` und Breite. | Split und Close, Rechtecke vorher und nachher. | `release` legt den Platzhalter anders an, etwa per `pane move`, und §2.4 wird angepasst. |
-| M5 | Nach `pane close` fehlt der Agent sofort in `agent list`, und ein toter herdr-Server ergibt `{}`, keine leere Liste. | Pane schließen und Liste lesen; Socket auf einen toten Pfad zeigen lassen. | Das Kriterium in §4 wird angepasst. |
-| M6 | `herdr worktree list` nennt `path` auch für einen Worktree, den nur `wt switch` angelegt hat. | `wt switch --create` im Wegwerf-Repo, dann die Liste. | Jeder Leser dieser Liste liest den Pfad aus `wt list --format json`: `ensure_worktree`, Teardown-Schritt 2, `_worker_root`, `plan/plancmd._worktree_path` (`plancmd.py:459-494`, für `prereview_input`) und `llm.prereview_result` (`llm.py:732-737`). Sonst würde `--prereview` still zu `skipped: worktree_unresolved`. |
-| M7 | Das herdr-Plugin `worktrunk` (herdr-worktrunk) öffnet bei `wt switch --create` keinen Workspace von selbst. | `workspace list` vor und nach `wt switch --create`. | `dispatch` schließt einen solchen Workspace sofort, oder INSTALL.md nennt die Plugin-Einstellung. |
-| M8 | `pane rename` setzt `label`, und `pane list` liefert es zurück. | Umbenennen, Liste lesen. | Platzhalter werden über ihre Lage erkannt (einziger Pane einer Spalte ohne Agent). |
-| M9 | `pane layout` liefert in einem gezoomten Tab die echten Rechtecke aller Panes, nicht nur den gezoomten. | Tab zoomen, `pane layout` lesen. | Ein gezoomter Tab gilt als abweichend (§2.3), `place` teilt nach der `degraded`-Regel. |
+| # | Annahme | Ergebnis |
+|---|---|---|
+| M1 | `herdr pane close` beendet die Pane-Shell so, dass ein `trap … EXIT` läuft. Ein Hintergrundjob überlebt ohne Trap (C-4 reproduziert) und stirbt mit Trap. | **Teilweise.** Der Trap läuft. Aber jeder Hintergrundjob stirbt mit dem Pane, auch ohne Trap: `sleep`, ein leerlaufender `opencode serve`, ein Server mit laufender Session und ein Server mit angehängtem TUI. C-4 ist nicht nachzustellen. Nur die Werkzeug-Kindprozesse (eigene Session) überleben und beenden ihren Befehl. → A9 entfällt (§5). |
+| M2 | `pane split --ratio` erlaubt 30/20/50 mit zwei Splits; das Gerüst braucht unter 1 s. | **Ja.** `--ratio` ist der Anteil des geteilten (alten) Panes: 0.3 ergab 97 von 323 Spalten für den alten Pane. Split 0.5, dann 0.6 auf R ergab 97/65/161. Zwei Splits und ein `pane layout`: 31 ms. |
+| M3 | `pane swap` behält Pane-ID, `cwd` und `env` beider Panes. | **Ja**, gemessen mit `--source-pane`/`--target-pane` und einer `--env`-Variablen. `swap` legt den Fokus auf den Quell-Pane. |
+| M4 | Split nach unten ändert nur Höhen; Platzhalter teilen und den letzten Pane schließen behält `x` und Breite. | **Ja.** Drei Reviewer nach A4: Höhen 21, 20, 40 von 81 (oben ¼, ¼, unten ½). |
+| M5 | Nach `pane close` fehlt der Agent sofort in `agent list`; ein toter Server ergibt `{}`. | **Ja.** Ohne Server: Exit 1, stdout leer, die Meldung `server_not_running` auf stderr. |
+| M6 | `herdr worktree list` nennt `path` auch für einen Worktree, den nur `wt switch` angelegt hat. | **Ja**, ohne `open_workspace_id`. Kein Leser muss auf `wt list` umsteigen. |
+| M7 | `wt switch --create` öffnet keinen Workspace. | **Ja.** `workspace list` vorher und nachher gleich. |
+| M8 | `pane rename` setzt `label`, `pane list` liefert es. | **Ja.** `pane layout` liefert kein Label, `place` liest deshalb beide. |
+| M9 | `pane layout` liefert im gezoomten Tab die echten Rechtecke. | **Ja**, mit `zoomed: true`. Ein Split mit `--no-focus` hebt den Zoom selbst auf. |
 
 ## 8. Tests
 
@@ -387,12 +351,15 @@ Layout-Tests prüfen Geometrie, nicht Aufruflisten.
   - Das Gerüst ergibt drei `x`-Gruppen mit den drei Labels und entsteht nur bei genau einem Pane.
   - `run_workspace`: `orch` läuft → sein Workspace, auch wenn `find_workspace` einen anderen fände; kein
     `orch` → `find_workspace`; nichts → neuer Workspace mit Gerüst und leerem Slot.
-  - Ein Slot `lean-herdr: orch` ohne Agent wird für `orch` genommen.
+  - Ein Slot `lean-herdr: orch` ohne Agent wird geteilt (mit `env`) und geschlossen, `orch` startet im
+    neuen Pane.
+  - Ein fremder R (ohne `own_root`) bekommt kein Label und wird von keinem Agenten geschlossen; ein
+    eigener R wird Platzhalter.
   - Die linke Gruppe ohne `orch` oder Slot gilt als abweichend, und `degraded` teilt nie den Pane von
     `orch`.
   - `pane layout` wird mit dem Pane von `orch` gelesen, ein zweiter Tab bleibt unberührt.
   - Der erste Agent einer Spalte ersetzt den Platzhalter, weitere teilen den höchsten Pane. Drei Reviewer
-    ergeben die Höhen ½, ¼, ¼.
+    ergeben von oben die Höhen ¼, ¼, ½ (M4).
   - `release` des letzten Panes einer Spalte hinterlässt einen Platzhalter.
   - Ohne drei Gruppen: `degraded`, der größte Pane wird geteilt, breit nach rechts, schmal nach unten.
   - Gehaltene Sperre → `layout_busy`. Zwei `place` hintereinander teilen nie denselben Pane.
@@ -401,26 +368,16 @@ Layout-Tests prüfen Geometrie, nicht Aufruflisten.
   - Ein Worker mit Worktree bekommt dessen `cwd`, und `herdr worktree open` wird nie aufgerufen.
   - Wiederverwendung ändert das Layout nicht.
   - `dispatch close`: exakte Namen (`builder-x` ≠ `builder-feat-x`), auch für eine Rolle nur aus
-    `[roles.<role>]`; `open_orders` blockiert und nennt `dispatch cancel`; idempotent; erst `release`,
-    dann `reap(force=True)`, und `reaped` nennt einen Server, dessen Shell beim Aufruf noch lebte;
-    `missing_flags` ohne `--worktree`.
+    `[roles.<role>]`; `open_orders` blockiert und nennt `dispatch cancel`; idempotent; `release` für
+    genau die Panes der Getroffenen; `missing_flags` ohne `--worktree`.
 - `tests/test_dispatch_await.py`:
   - `agent_gone` nach zwei gültigen Runden ohne Agent, nicht nach einer.
   - `{}` (roh gelesen) zählt nicht.
   - `blocked_dialog` bekommt die Liste der Runde und ruft `agent list` nicht selbst auf.
-  - `reap(force=True)` für genau diesen Agenten.
   - `detail` aus `last_error`.
   - `bound` auch bei `agent_gone`.
   - Ein nie gebauter Worker endet mit `agent_gone`.
-- `tests/test_opencode.py`:
-  - `guard_line` enthält nur `printf`, `trap`, `kill` und Variablen, kein `$(`, kein Backtick und keinen
-    der Aliase aus `shell-hook.zsh`.
-  - `reap`: `terminated` nur bei passender `cmdline`; `foreign`, `gone` und fehlende Dateien werfen nie.
-  - `reap()` ohne `force` lässt einen Server mit lebender Shell stehen, auch wenn sein Agent (noch) nicht
-    in `agent list` steht, also während eines parallelen Starts.
-  - `guard_line` läuft auch beim Start von `orch` (gemeinsames `_first_session`).
-- `tests/providers/test_observe.py`: `_forget_files` räumt `.pid` nach `history_days` wie `.secret`.
-- `tests/test_workspace.py`: `up` baut das Gerüst und startet `orch` im Slot; `already_running` baut
+- `tests/test_workspace.py`: `up` baut das Gerüst und startet `orch` in Y; `already_running` baut
   nichts um; ein gescheiterter `swap` ergibt `degraded`; mehrere Panes ohne Slot ergeben `degraded`; der
   Tastenweg baut dasselbe Gerüst; `no_anchor_pane` bleibt für einen Workspace ohne Pane
   (`test_workspace.py:186` bleibt).
@@ -444,13 +401,13 @@ ihn und das Verhalten, das es nicht mehr gibt. Kein Test wird entfernt, um grün
 
 - `README.md`:
   - ein Abschnitt „One workspace per run“ mit Skizze der drei Spalten;
-  - `dispatch close`, `agent_gone`, `.pid` und `reap`;
+  - `dispatch close` und `agent_gone`;
   - die Teardown-Reihenfolge;
   - der Upgrade-Hinweis: `workspace init --update`, der neue Teardown, `direction` und `ratio` ohne
     Wirkung; für das Gerüst den alten Workspace des Projekts und alle Branch-Workspaces schließen, dann
     `workspace up`, sonst läuft das Layout `degraded`.
-- `INSTALL.md`: herdr-worktrunk nach M7 (bleibt Voraussetzung oder entfällt), `<agent>.pid` in der
-  Tabelle „Files outside the repository“.
+- `INSTALL.md`: herdr-worktrunk ist für `dispatch` keine Voraussetzung mehr (M7): kein
+  `herdr worktree open`, `wt switch` öffnet keinen Workspace.
 - `templates/roles/orchestrator.md`: §3.4 und §4.
 - `templates/opencode.jsonc`, `templates/claude/orchestrator.json`: §3.4.
 - `templates/config.toml`: Der Kommentar zu `direction` und `ratio` sagt, dass sie keine Wirkung mehr
@@ -464,7 +421,7 @@ ihn und das Verhalten, das es nicht mehr gibt. Kein Test wird entfernt, um grün
 
 - `uv run pytest -q`, `uv run ruff check`, `uv run ruff format --check` und `uv run ty check` sind grün.
 - `uv run pytest -q -m integration tests/test_layout.py` ist grün.
-- M1 bis M9 sind gemessen, und ihr Ergebnis steht im Plan.
+- M1 bis M9 sind gemessen, und ihr Ergebnis steht in §7 und im Plan.
 - Keine Datei unter `lean_herdr/` liegt über 800 Produktionszeilen.
 - Die Praxis zeigt der nächste Lauf:
   - ein Workspace pro Projekt;
