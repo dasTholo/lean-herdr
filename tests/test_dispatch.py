@@ -17,7 +17,7 @@ from lean_herdr.adapters.opencode import (
     serve_line,
     session_path,
 )
-from lean_herdr.orders.orderlog import append, state_dir
+from lean_herdr.orders.orderlog import OrderLogError, append, state_dir
 from lean_herdr.orders.report import resolve_agent
 from lean_herdr.providers import store
 from lean_herdr.providers.hooks import Reuse
@@ -1407,8 +1407,14 @@ def test_reusing_a_worker_leaves_the_layout_alone(world):
     h_proc.replies[("agent", "list")] = {"result": {"agents": [RUN_ORCH, idle]}}
     result = run_dispatch(world, reg=registry())
     assert result["ok"] is True, result
-    touched = [c[1:3] for c in h_proc.calls if c[1] == "pane"]
-    for verb in (["pane", "split"], ["pane", "layout"], ["pane", "close"]):
+    touched = [c[1:3] for c in h_proc.calls if c[1] in ("pane", "workspace")]
+    for verb in (
+        ["pane", "split"],
+        ["pane", "layout"],
+        ["pane", "close"],
+        ["workspace", "list"],
+        ["workspace", "create"],
+    ):
         assert verb not in touched, touched
 
 
@@ -1436,6 +1442,16 @@ def test_a_held_layout_lock_builds_no_pane(world, monkeypatch):
         result = run_dispatch(world, reg=registry())
     assert result == {"ok": False, "pane": None, "agent_id": None, "error": "layout_busy"}
     assert not h_proc.called_with("pane", "split")
+
+
+def test_a_run_workspace_that_cannot_be_created_is_no_run_workspace(monkeypatch, tmp_path):
+    """No `orch`, no workspace for the root, and `workspace create` refused: nothing split."""
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
+    h_proc = FakeProc(replies={**STARTED, ("workspace", "create"): {}}, layout=FakeLayout())
+    result = run_dispatch((h_proc, tmp_path / "registry.json"), reg=registry())
+    assert result == {"ok": False, "pane": None, "agent_id": None, "error": "no_run_workspace"}
+    assert h_proc.called_with("workspace", "create"), h_proc.flat()
+    assert not h_proc.called_with("pane", "split"), h_proc.flat()
 
 
 def test_a_foreign_layout_is_named_degraded_in_the_answer(monkeypatch, tmp_path):
@@ -2133,6 +2149,32 @@ def test_close_names_a_placeholder_it_could_not_open_as_layout_note(monkeypatch,
         "closed": [{"agent": "builder-feat-x", "pane": builder}],
         "layout_note": f"no placeholder could be opened for the middle column of {builder}",
     }
+
+
+def test_close_with_an_unreadable_order_log_closes_nothing(monkeypatch, tmp_path):
+    fake = run_layout(str(ROOT))
+    pane = str(fake.split("w1:p2", "down", 0.5, "/repo.feat-x", {}))
+    herdr, proc = closing(monkeypatch, fake, {"builder-feat-x": pane})
+
+    def broken(**_kw):
+        raise OrderLogError("order_log_unreadable: orders")
+
+    monkeypatch.setattr(dispatch_module, "task_ids", broken)
+    answer = close_worktree("feat/x", herdr=herdr, root=ROOT, raw={}, orders_dir=tmp_path)
+    assert answer == {"ok": False, "error": "order_log_unreadable: orders"}
+    assert pane in fake.panes and not proc.called_with("pane", "close")
+
+
+def test_close_under_a_held_layout_lock_is_layout_busy(monkeypatch, tmp_path):
+    monkeypatch.setattr(layout_module, "LOCK_TIMEOUT_S", 0.0)
+    fake = run_layout(str(ROOT))
+    pane = str(fake.split("w1:p2", "down", 0.5, "/repo.feat-x", {}))
+    herdr, proc = closing(monkeypatch, fake, {"builder-feat-x": pane})
+    with (state_dir(ROOT).parent / LOCK_FILE).open("a") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        answer = close_worktree("feat/x", herdr=herdr, root=ROOT, raw={}, orders_dir=tmp_path)
+    assert answer == {"ok": False, "error": "layout_busy"}
+    assert pane in fake.panes and not proc.called_with("pane", "close")
 
 
 def test_a_pane_that_will_not_close_is_pane_close_failed(monkeypatch, tmp_path):

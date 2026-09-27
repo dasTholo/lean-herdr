@@ -31,7 +31,7 @@ from lean_herdr.workers.layout import (
     release,
     run_workspace,
 )
-from tests.doubles import Completed, FakeLayout, FakeProc, which_stub
+from tests.doubles import Clock, Completed, FakeLayout, FakeProc, which_stub
 
 
 def world(monkeypatch, fake: FakeLayout | None = None) -> tuple[Herdr, FakeProc, FakeLayout]:
@@ -122,6 +122,16 @@ def test_a_failed_split_is_pane_split_failed(monkeypatch):
     )
 
 
+def test_a_failed_split_of_a_columns_tallest_pane_is_pane_split_failed(monkeypatch):
+    herdr, proc, fake = world(monkeypatch)
+    run, *_ = run_of(fake)
+    assert place(herdr, run, MIDDLE, cwd="/repo", env={}).pane is not None
+    proc.replies[("pane", "split")] = {}
+    assert place(herdr, run, MIDDLE, cwd="/repo", env={}) == PlaceResult(
+        None, error="pane_split_failed"
+    )
+
+
 # -- a foreign layout -----------------------------------------------------------------
 
 
@@ -150,6 +160,14 @@ def test_three_groups_without_orch_on_the_left_count_as_foreign(monkeypatch):
     placed = place(herdr, run, MIDDLE, cwd="/repo", env={})
     assert placed.degraded is True
     assert middle in fake.panes, "no placeholder is replaced in a foreign layout"
+
+
+def test_a_failed_split_in_a_foreign_layout_is_pane_split_failed(monkeypatch):
+    herdr, proc, fake = world(monkeypatch)
+    workspace, root = fake.add_workspace("/repo")
+    proc.replies[("pane", "split")] = {}
+    placed = place(herdr, RunWorkspace(workspace, anchor=root), MIDDLE, cwd="/repo", env={})
+    assert placed == PlaceResult(None, error="pane_split_failed")
 
 
 def test_degraded_never_splits_the_pane_of_orch(monkeypatch):
@@ -260,6 +278,39 @@ def test_a_held_lock_is_layout_busy(monkeypatch, tmp_path):
         fcntl.flock(holder, fcntl.LOCK_EX)
         with pytest.raises(LayoutError, match="^layout_busy$"), locked(tmp_path):
             pass
+
+
+def test_a_holder_that_keeps_the_lock_to_the_deadline_is_layout_busy(monkeypatch, tmp_path):
+    monkeypatch.setattr(layout, "LOCK_TIMEOUT_S", 1.0)
+    clock = Clock()
+    with (state_dir(tmp_path).parent / LOCK_FILE).open("a") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        with (
+            pytest.raises(LayoutError, match="^layout_busy$"),
+            locked(tmp_path, sleep=clock.sleep, now=clock.now),
+        ):
+            pass
+    assert clock.t >= layout.LOCK_TIMEOUT_S, "it waited out the whole deadline"
+
+
+def test_a_holder_that_lets_go_before_the_deadline_hands_the_lock_on(monkeypatch, tmp_path):
+    monkeypatch.setattr(layout, "LOCK_TIMEOUT_S", 1.0)
+    clock = Clock()
+    holder = (state_dir(tmp_path).parent / LOCK_FILE).open("a")
+    fcntl.flock(holder, fcntl.LOCK_EX)
+
+    def sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        if clock.t >= 0.3:
+            holder.close()
+
+    entered = False
+    try:
+        with locked(tmp_path, sleep=sleep, now=clock.now):
+            entered = True
+    finally:
+        holder.close()
+    assert entered and clock.t < layout.LOCK_TIMEOUT_S
 
 
 def test_a_state_dir_that_cannot_resolve_is_layout_lock_failed(monkeypatch, tmp_path):

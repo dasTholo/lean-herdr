@@ -563,7 +563,7 @@ def test_claude_may_run_the_four_plan_commands_and_the_diff(gate_root):
         assert rule in allow, f".claude/settings.json does not allow {rule}"
 
 
-def test_the_opencode_orchestrator_runs_exactly_three_herdr_subcommands(gate_root):
+def test_the_opencode_orchestrator_runs_exactly_two_herdr_subcommands(gate_root):
     """E3: no `herdr agent`, no `herdr pane` -- a keystroke into a worker's pane is not its to send."""
     bash = opencode(gate_root)["agent"]["orchestrator"]["permission"]["bash"]
     assert sorted(key for key in bash if key.startswith("herdr")) == sorted(ORCHESTRATOR_HERDR)

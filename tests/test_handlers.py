@@ -316,10 +316,14 @@ def test_bootstrap_starts_the_orchestrator_in_its_own_workspace(
         )
     )
     split = next(
-        c
-        for c in h_proc.calls
-        if c[1:3] == ["pane", "split"] and "LEAN_CTX_TOOL_PROFILE=minimal" in c
+        (
+            c
+            for c in h_proc.calls
+            if c[1:3] == ["pane", "split"] and "LEAN_CTX_TOOL_PROFILE=minimal" in c
+        ),
+        None,
     )
+    assert split is not None, f"no split with orch's env: {h_proc.flat()}"
     assert "--pane" in split and "w2:p1" in split, "the pane belongs in THIS workspace"
     start = next(c for c in h_proc.calls if c[1:3] == ["agent", "start"])
     assert "orch" in start and "opencode" in start
