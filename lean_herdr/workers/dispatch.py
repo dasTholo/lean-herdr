@@ -471,10 +471,18 @@ def close_worktree(
     except layout.LayoutError as exc:
         return {"ok": False, "error": str(exc)}
     closed = [{"agent": hits[pane], "pane": pane} for pane in released.closed]
+    # A placeholder that would not open or take its label: the panes are closed all the same.
+    note = {"layout_note": released.note} if released.note else {}
     if released.failed:
         failed = [{"agent": hits[pane], "pane": pane} for pane in released.failed]
-        return {"ok": False, "error": "pane_close_failed", "closed": closed, "failed": failed}
-    return {"ok": True, "closed": closed}
+        return {
+            "ok": False,
+            "error": "pane_close_failed",
+            "closed": closed,
+            "failed": failed,
+            **note,
+        }
+    return {"ok": True, "closed": closed, **note}
 
 
 class UsageError(Exception):

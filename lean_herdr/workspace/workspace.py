@@ -162,70 +162,75 @@ def start_orchestrator(
         return {"ok": False, "error": f"no_agent_config: {problem} -- {INIT_HINT}"}
     if not herdr.is_available():
         return {"ok": False, "error": "no_herdr_server"}
-    # A RAW `workspace list`, not workspace_list(): that method
-    # (herdr.py:189-191) flattens "server dead" and "zero workspaces" onto
-    # the same `[]`, and only the raw reply tells them apart -- `{}` when
-    # nothing answered. Every `herdr <sub>` goes through that socket, so
-    # this is a real precondition, not an assumption; without it the call
-    # would hang on a dead socket instead of saying so.
-    listing = herdr.run("workspace", "list")
-    if not listing:
-        return {"ok": False, "error": "no_herdr_server"}
-
-    # `agent list` is server-wide, not per workspace -- the same duplicate
-    # check the keystroke makes today. This is what makes `up` idempotent.
-    running = next(
-        (a for a in herdr.agent_list() if a.get("name") == ORCHESTRATOR_AGENT),
-        None,
-    )
-    if running:
-        return {
-            "ok": True,
-            "already_running": True,
-            "agent": ORCHESTRATOR_AGENT,
-            "pane": str(running.get("pane_id") or "") or None,
-            "bound": _bind(kind),
-        }
-
-    env = {"LEAN_CTX_TOOL_PROFILE": profile, "LEAN_CTX_ROLE": "orchestrator"}
-    target = workspace_id or find_workspace(herdr, root, listing)
-    # A workspace made right here: its root pane is lean-herdr's own empty shell and
-    # becomes the skeleton's middle placeholder (spec A 2.2).
-    created = False
-    if not target:
-        target = create_workspace(herdr, root, settings=settings, env=env)
-        created = target is not None
-    if not target:
-        return {"ok": False, "error": "no_workspace"}
-
-    # opencode only: a password and a port for the pane's server. The config path
-    # rides on the split's env; `create_workspace` above got neither -- its env is
-    # workspace-wide -- and the password reaches no env at all.
-    launch = opencode.NO_SERVER
-    feedback: dict[str, Any] | None = None
-    if kind == "opencode":
-        # On the call (spec 1.3): the keystroke imports this module for every press.
-        from lean_herdr.providers import hooks
-
-        launch, feedback = hooks.launch(
-            root,
-            ORCHESTRATOR_AGENT,
-            "orchestrator",
-            model,
-            providers_cfg,
-            refresh=refresh_providers,
-        )
-    extra = {} if feedback is None else {"providers": feedback}
-    # Never the workspace's root pane: `orch` starts in a pane split for it -- the left
-    # column of a fresh skeleton, a free slot, or beside the first pane (spec A 2.2). A
-    # workspace without a pane -- possible after a server restart -- is `no_anchor_pane`.
+    # One layout lock from the listing through the skeleton (spec A 2.5, operator
+    # 2026-09-27): a second `up` or a dispatch in between would read a layout this call
+    # is about to change -- a second workspace, a slot split twice. `agent start` stays
+    # outside; it waits for seconds and splits nothing.
     try:
         with locked(root):
+            # A RAW `workspace list`, not workspace_list(): that method
+            # (herdr.py:189-191) flattens "server dead" and "zero workspaces" onto
+            # the same `[]`, and only the raw reply tells them apart -- `{}` when
+            # nothing answered. Every `herdr <sub>` goes through that socket, so
+            # this is a real precondition, not an assumption; without it the call
+            # would hang on a dead socket instead of saying so.
+            listing = herdr.run("workspace", "list")
+            if not listing:
+                return {"ok": False, "error": "no_herdr_server"}
+
+            # `agent list` is server-wide, not per workspace -- the same duplicate
+            # check the keystroke makes today. This is what makes `up` idempotent.
+            running = next(
+                (a for a in herdr.agent_list() if a.get("name") == ORCHESTRATOR_AGENT),
+                None,
+            )
+            if running:
+                return {
+                    "ok": True,
+                    "already_running": True,
+                    "agent": ORCHESTRATOR_AGENT,
+                    "pane": str(running.get("pane_id") or "") or None,
+                    "bound": _bind(kind),
+                }
+
+            env = {"LEAN_CTX_TOOL_PROFILE": profile, "LEAN_CTX_ROLE": "orchestrator"}
+            target = workspace_id or find_workspace(herdr, root, listing)
+            # A workspace made right here: its root pane is lean-herdr's own empty shell
+            # and becomes the skeleton's middle placeholder (spec A 2.2).
+            created = False
+            if not target:
+                target = create_workspace(herdr, root, settings=settings, env=env)
+                created = target is not None
+            if not target:
+                return {"ok": False, "error": "no_workspace"}
+
+            # opencode only: a password and a port for the pane's server. The config
+            # path rides on the split's env; `create_workspace` above got neither -- its
+            # env is workspace-wide -- and the password reaches no env at all.
+            launch = opencode.NO_SERVER
+            feedback: dict[str, Any] | None = None
+            if kind == "opencode":
+                # On the call (spec 1.3): the keystroke imports this module for every press.
+                from lean_herdr.providers import hooks
+
+                launch, feedback = hooks.launch(
+                    root,
+                    ORCHESTRATOR_AGENT,
+                    "orchestrator",
+                    model,
+                    providers_cfg,
+                    refresh=refresh_providers,
+                )
+            extra = {} if feedback is None else {"providers": feedback}
+            # Never the workspace's root pane: `orch` starts in a pane split for it -- the
+            # left column of a fresh skeleton, a free slot, or beside the first pane (spec
+            # A 2.2). A workspace without a pane -- possible after a server restart -- is
+            # `no_anchor_pane`.
             skeleton = build_skeleton(
                 herdr, target, cwd=root, env={**env, **launch.env}, own_root=created
             )
     except LayoutError as exc:
-        return {"ok": False, "error": str(exc), "workspace": target}
+        return {"ok": False, "error": str(exc)}
     if skeleton.pane is None:
         return {"ok": False, "error": skeleton.error, "workspace": target}
     pane = skeleton.pane

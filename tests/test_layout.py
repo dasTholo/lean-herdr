@@ -1,5 +1,6 @@
 """The run's layout: three columns in one workspace (spec A 2), checked on geometry."""
 
+import errno
 import fcntl
 import shutil
 from pathlib import Path
@@ -214,6 +215,34 @@ def test_a_pane_not_found_in_the_layout_that_wont_close_is_failed(monkeypatch):
     assert proc.called_with("pane", "close", "w9:p9")
 
 
+def test_a_placeholder_split_that_fails_on_release_is_noted(monkeypatch):
+    herdr, proc, fake = world(monkeypatch)
+    run, *_ = run_of(fake)
+    pane = str(place(herdr, run, RIGHT, cwd="/repo", env={}).pane)
+    proc.replies[("pane", "split")] = {}
+    released = release(herdr, [pane], cwd="/repo")
+    assert released.closed == [pane]
+    assert released.note == f"no placeholder could be opened for the right column of {pane}"
+
+
+def test_a_placeholder_that_will_not_take_its_label_on_release_is_noted(monkeypatch):
+    herdr, proc, fake = world(monkeypatch)
+    run, *_ = run_of(fake)
+    pane = str(place(herdr, run, MIDDLE, cwd="/repo", env={}).pane)
+    proc.replies[("pane", "rename")] = Completed(returncode=1, stderr="refused")
+    released = release(herdr, [pane], cwd="/repo")
+    holder = next(p for p in fake.panes if fake.rects_of(p)[p][0] == 97)
+    assert released.closed == [pane]
+    assert released.note == f"placeholder {holder} could not be labelled"
+
+
+def test_a_clean_release_carries_no_note(monkeypatch):
+    herdr, _, fake = world(monkeypatch)
+    run, *_ = run_of(fake)
+    pane = str(place(herdr, run, RIGHT, cwd="/repo", env={}).pane)
+    assert release(herdr, [pane], cwd="/repo").note is None
+
+
 def test_without_three_groups_release_leaves_no_placeholder(monkeypatch):
     herdr, _, fake = world(monkeypatch)
     _workspace, root = fake.add_workspace("/repo")
@@ -240,6 +269,18 @@ def test_a_state_dir_that_cannot_resolve_is_layout_lock_failed(monkeypatch, tmp_
     monkeypatch.setattr(layout, "state_dir", mismatch)
     with (
         pytest.raises(LayoutError, match="^layout_lock_failed: state_root_mismatch"),
+        locked(tmp_path),
+    ):
+        pass
+
+
+def test_a_flock_that_fails_otherwise_is_layout_lock_failed(monkeypatch, tmp_path):
+    def no_locks(_handle, _op):
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    monkeypatch.setattr(layout.fcntl, "flock", no_locks)
+    with (
+        pytest.raises(LayoutError, match="^layout_lock_failed: .*No locks available"),
         locked(tmp_path),
     ):
         pass

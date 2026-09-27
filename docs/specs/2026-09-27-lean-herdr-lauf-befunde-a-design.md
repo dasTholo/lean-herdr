@@ -12,7 +12,9 @@ Slot von `orch` wird geteilt und geschlossen statt benutzt (§2.2, Operator, 202
 Pane: fehlt er im Layout, schließt es ihn per `pane close` und sortiert ihn nach dessen Ergebnis ein
 (§2.4). `close_worktree` liest `agent list` roh, statt über `agent_list()`, damit ein toter Server nicht
 mehr wie ein Lauf ohne Agenten aussieht: ohne Liste unter `result.agents` antwortet es `no_herdr_server`
-und schließt nichts (§3.3, §6).
+und schließt nichts (§3.3, §6). `workspace up` hält die Sperre von der Duplikatprüfung bis zum Gerüst,
+nicht erst um `build_skeleton` (§2.5, Operator, 2026-09-27). Ein Platzhalter, den `release` nicht öffnen
+oder benennen kann, steht als `layout_note` in der Antwort von `dispatch close` (§6).
 **Zweck:** Die Befunde des FastAPI-Laufs beheben, die im Workspace-Layout und in der Lebensdauer der
 Worker liegen:
 - Die Agenten eines Laufs verteilen sich über viele Workspaces, und die Panes werden unlesbar schmal
@@ -174,8 +176,12 @@ schon aus `dispatch.py` (`workspace.py:27`), und `dispatch` braucht die Funktion
 
 - `fcntl.flock` auf `<state_dir>/layout.lock`, also im Zustandsverzeichnis des Repos (`state_dir(root)`),
   mit einer Frist von 10 s. Danach gibt es `layout_busy`, und nichts wird geteilt.
-- Lässt sich `state_dir` nicht auflösen (`OrderLogError`, etwa `state_root_mismatch`), gibt es
-  `layout_lock_failed: <Grund>`, und nichts wird geteilt.
+- Lässt sich `state_dir` nicht auflösen (`OrderLogError`, etwa `state_root_mismatch`) oder scheitert
+  `flock` mit einem anderen `OSError` als „belegt“, gibt es `layout_lock_failed: <Grund>`, und nichts
+  wird geteilt.
+- `workspace up` hält die Sperre von der Duplikatprüfung (`workspace list`, `agent list`) über
+  `find_workspace` / `create_workspace` bis einschließlich `build_skeleton`; nur `agent start` läuft
+  außerhalb (Operator, 2026-09-27).
 - Stirbt ein Prozess mit der Sperre, gibt der Kernel sie frei.
 - Das deckt die parallelen Dispatches aus Phase 2 ab (Lauf-Spec F3).
 
@@ -323,6 +329,7 @@ nach der Frist mit `no_reply`.
 | `herdr agent list` antwortet `{}` | Die Runde zählt nicht für `agent_gone`. |
 | Split in `place` scheitert | `pane_split_failed` wie heute, nichts ist gestartet. |
 | Platzhalter lässt sich nicht schließen | Er bleibt, und das Ergebnis trägt `layout_note`. |
+| Platzhalter in `release` lässt sich nicht öffnen oder benennen | Der Pane wird trotzdem geschlossen; die Antwort von `dispatch close` trägt `layout_note`. |
 | `swap` in `build_skeleton` scheitert | `ok: true`, `layout: "degraded"`. |
 | Sperre nach 10 s nicht zu bekommen | `layout_busy`, nichts geteilt. |
 | Workspace von vor dem Update, `orch` läuft | kein Umbau; `place` arbeitet im Modus `degraded`. Das Gerüst entsteht erst in einem Workspace mit genau einem Pane. Der Upgrade-Hinweis sagt deshalb: den alten Workspace und die Branch-Workspaces schließen, dann `workspace up`. |

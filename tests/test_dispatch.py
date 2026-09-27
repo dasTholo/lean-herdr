@@ -2119,6 +2119,22 @@ def test_close_releases_its_agents_panes_and_leaves_the_placeholders(monkeypatch
     assert labels == sorted([ORCH_LABEL, *LABELS.values()])
 
 
+def test_close_names_a_placeholder_it_could_not_open_as_layout_note(monkeypatch, tmp_path):
+    fake = run_layout(str(ROOT))
+    herdr, proc = closing(monkeypatch, fake, {})
+    run = RunWorkspace("w1", anchor="w1:p4", left="w1:p4")
+    builder = str(place(herdr, run, MIDDLE, cwd="/repo.feat-x", env={}).pane)
+    listing = [RUN_ORCH, {"name": "builder-feat-x", "pane_id": builder}]
+    proc.replies[("agent", "list")] = {"result": {"agents": listing}}
+    proc.replies[("pane", "split")] = {}
+    answer = close_worktree("feat/x", herdr=herdr, root=ROOT, raw={}, orders_dir=tmp_path)
+    assert answer == {
+        "ok": True,
+        "closed": [{"agent": "builder-feat-x", "pane": builder}],
+        "layout_note": f"no placeholder could be opened for the middle column of {builder}",
+    }
+
+
 def test_a_pane_that_will_not_close_is_pane_close_failed(monkeypatch, tmp_path):
     fake = run_layout(str(ROOT))
     pane = str(fake.split("w1:p2", "down", 0.5, "/repo.feat-x", {}))

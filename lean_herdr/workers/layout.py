@@ -19,7 +19,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from lean_herdr.adapters.herdr import Herdr
 from lean_herdr.orders.orderlog import OrderLogError, state_dir
@@ -27,10 +27,12 @@ from lean_herdr.settings import ORCHESTRATOR_AGENT, WorkspaceSettings
 
 #: The label of the pane `orch` runs in, and of the slot a skeleton without `orch` keeps.
 ORCH_LABEL = "lean-herdr: orch"
-MIDDLE = "middle"
-RIGHT = "right"
+#: The two columns an agent lands in; `orch` alone stands left.
+Column = Literal["middle", "right"]
+MIDDLE: Column = "middle"
+RIGHT: Column = "right"
 #: A placeholder holds its column open while no agent runs in it (A4).
-LABELS = {MIDDLE: "lean-herdr: agents", RIGHT: "lean-herdr: reviewers"}
+LABELS: dict[Column, str] = {MIDDLE: "lean-herdr: agents", RIGHT: "lean-herdr: reviewers"}
 
 #: A column's tallest pane is split in half (A4).
 HALF = 0.5
@@ -78,8 +80,12 @@ class PlaceResult:
 
 @dataclass(frozen=True)
 class ReleaseResult:
+    """The panes closed and those that would not close; `note` for a placeholder that would
+    not open or take its label."""
+
     closed: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
+    note: str | None = None
 
 
 @dataclass(frozen=True)
@@ -101,7 +107,7 @@ class _Pane:
     label: str
 
 
-def column_for(role: str, works: Mapping[str, str]) -> str:
+def column_for(role: str, works: Mapping[str, str]) -> Column:
     """RIGHT for a role behind a work that has `review` as one of its dash-separated parts --
     `review`, `plan-review`, `review-final` (A3) -- MIDDLE for every other role."""
     parts = [work.split("-") for work, owner in works.items() if owner == role]
@@ -133,6 +139,8 @@ def locked(
                 if now() >= deadline:
                     raise LayoutError("layout_busy") from None
                 sleep(LOCK_INTERVAL_S)
+            except OSError as exc:
+                raise LayoutError(f"layout_lock_failed: {exc}") from exc
         try:
             yield
         finally:
@@ -177,7 +185,7 @@ def _columns(panes: Iterable[_Pane]) -> list[list[_Pane]]:
 def place(
     herdr: Herdr,
     run: RunWorkspace,
-    column: str,
+    column: Column,
     *,
     cwd: str | Path,
     env: dict[str, str],
@@ -227,23 +235,28 @@ def release(herdr: Herdr, panes: Iterable[str], *, cwd: str | Path) -> ReleaseRe
     worktree about to go. A pane not found in the layout is still closed by calling
     `pane close` directly and sorted by its result -- without a layout we cannot know
     its column, so no placeholder opens for it. Without three groups nothing is held
-    open.
+    open. A placeholder that would not open or take its label is named in `note`.
     """
-    result = ReleaseResult()
+    closed: list[str] = []
+    failed: list[str] = []
+    notes: list[str] = []
     for pane in panes:
         groups = _columns(_read(herdr, pane))
         index = next(
             (i for i, group in enumerate(groups) if any(p.id == pane for p in group)), None
         )
         if index is None:
-            (result.closed if herdr.pane_close(pane) else result.failed).append(pane)
+            (closed if herdr.pane_close(pane) else failed).append(pane)
             continue
         if len(groups) == 3 and index > 0 and len(groups[index]) == 1:
+            column = (MIDDLE, RIGHT)[index - 1]
             holder = herdr.pane_split(cwd, pane=pane, direction="down")
-            if holder:
-                herdr.pane_rename(holder, LABELS[(MIDDLE, RIGHT)[index - 1]])
-        (result.closed if herdr.pane_close(pane) else result.failed).append(pane)
-    return result
+            if not holder:
+                notes.append(f"no placeholder could be opened for the {column} column of {pane}")
+            elif not herdr.pane_rename(holder, LABELS[column]):
+                notes.append(f"placeholder {holder} could not be labelled")
+        (closed if herdr.pane_close(pane) else failed).append(pane)
+    return ReleaseResult(closed, failed, note="; ".join(notes) or None)
 
 
 def anchor_pane(herdr: Herdr, workspace_id: str) -> str | None:
@@ -420,7 +433,7 @@ def run_workspace(herdr: Herdr, root: Path, *, settings: WorkspaceSettings) -> R
 def place_worker(
     herdr: Herdr,
     root: Path,
-    column: str,
+    column: Column,
     *,
     cwd: str | Path,
     env: dict[str, str],

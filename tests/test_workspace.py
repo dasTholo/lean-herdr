@@ -1,5 +1,6 @@
 """`workspace up` and the core the keystroke shares with it."""
 
+import fcntl
 import json
 import shlex
 import shutil
@@ -22,6 +23,7 @@ from lean_herdr.adapters.opencode import (
     serve_line,
 )
 from lean_herdr.llm.llm import GENERATE_EFFORT, PREREVIEW_EFFORT
+from lean_herdr.orders.orderlog import state_dir
 from lean_herdr.providers import store
 from lean_herdr.settings import (
     OVERLAY_PATH,
@@ -30,7 +32,8 @@ from lean_herdr.settings import (
     SettingsError,
     WorkspaceSettings,
 )
-from lean_herdr.workers.layout import LABELS, ORCH_LABEL, RIGHT
+from lean_herdr.workers import layout
+from lean_herdr.workers.layout import LABELS, LOCK_FILE, ORCH_LABEL, RIGHT
 from lean_herdr.workspace import workspace
 from tests.doubles import (
     STUB_SESSION,
@@ -238,6 +241,19 @@ def test_several_panes_without_a_slot_start_orch_beside_the_first_degraded(monke
     herdr, _ = herdr_with(monkeypatch, {("agent", "list"): NO_AGENTS}, layout=fake)
     answer = core(herdr)
     assert answer["ok"] is True and answer["layout"] == "degraded", answer
+
+
+def test_a_held_layout_lock_is_layout_busy_before_any_workspace_is_touched(monkeypatch):
+    """The lock spans the duplicate check through the skeleton (spec A 2.5): a second `up`
+    or a dispatch holding it leaves this one reading, creating and splitting nothing."""
+    monkeypatch.setattr(layout, "LOCK_TIMEOUT_S", 0.0)
+    herdr, proc = herdr_with(monkeypatch, {("agent", "list"): NO_AGENTS}, layout=FakeLayout())
+    with (state_dir(ROOT).parent / LOCK_FILE).open("a") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        assert core(herdr) == {"ok": False, "error": "layout_busy"}
+    for sub in (("workspace", "list"), ("workspace", "create"), ("agent", "list")):
+        assert not proc.called_with(*sub), proc.flat()
+    assert not proc.called_with("pane", "split"), proc.flat()
 
 
 def test_up_into_a_skeleton_without_orch_takes_its_slot(monkeypatch):
