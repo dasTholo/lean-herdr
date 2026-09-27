@@ -141,18 +141,25 @@ def dialog_text(herdr: Herdr, pane: str) -> str:
     return "\n".join(lines[-DIALOG_LINES:]) or "(herdr returned no screen text)"
 
 
-def blocked_dialog(herdr: Herdr, *, pane: str | None = None, name: str | None = None) -> str | None:
+def blocked_dialog(
+    herdr: Herdr,
+    *,
+    pane: str | None = None,
+    name: str | None = None,
+    listing: list[dict[str, Any]] | None = None,
+) -> str | None:
     """The last screen lines of an agent that waits for a human -- None for every other state.
 
     Found by `pane` at the start, where the pane is all there is, and by `name`
     while waiting, where the order names the worker. `blocked` is herdr's own
     verdict (`agent list`); the text comes from `agent read --source detection`,
-    the snapshot that verdict was made on. Reads only: the dialog is reported,
-    never answered.
+    the snapshot that verdict was made on. `listing` is an `agent list` the caller
+    already holds -- the wait reads one per round and hands it on, so no second one
+    is asked for. Reads only: the dialog is reported, never answered.
     """
     if pane is None and name is None:
         return None
-    for agent in herdr.agent_list():
+    for agent in herdr.agent_list() if listing is None else listing:
         hit = agent.get("pane_id") == pane if pane is not None else agent.get("name") == name
         if not hit:
             continue

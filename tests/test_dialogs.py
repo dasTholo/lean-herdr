@@ -224,3 +224,11 @@ def test_nothing_in_here_sends_input_to_a_pane(herdr):
     blocked_dialog(h, pane="w2:p2")
     for verb in (("send-keys",), ("send-text",), ("agent", "prompt"), ("pane", "run")):
         assert not proc.called_with(*verb), proc.flat()
+
+
+def test_a_listing_in_hand_is_read_instead_of_asking_herdr(herdr):
+    h, proc = herdr
+    proc.replies = {("agent", "read"): "Allow this command?\n"}
+    listing = [{"name": "builder-feat", "pane_id": "w2:p2", "agent_status": "blocked"}]
+    assert blocked_dialog(h, name="builder-feat", listing=listing) == "Allow this command?"
+    assert not proc.called_with("agent", "list")

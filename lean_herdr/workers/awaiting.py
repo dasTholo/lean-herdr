@@ -30,6 +30,9 @@ from lean_herdr.workers.dispatch import DEFAULT_TIMEOUT_MS, agent_name
 #: The wait mode asks the file, not the CLI: no process start per round.
 POLL_INTERVAL_S = 1.0
 
+#: `agent_gone` after this many answered rounds in a row without the worker (spec A 4).
+GONE_ROUNDS = 2
+
 #: At most one ring per wait call, none for an order its worker already took up.
 #: The payload lives in the order log.
 #: Worded neutrally, because the same text also wakes a worker whose order
@@ -73,6 +76,17 @@ def verdict(message: str | None) -> str | None:
     lines = (message or "").lstrip().splitlines()
     hit = VERDICT_RE.match(lines[0]) if lines else None
     return hit.group(1) if hit else None
+
+
+def _listing(herdr: Herdr) -> list[dict[str, Any]] | None:
+    """This round's `herdr agent list` -- None when herdr did not answer (M5).
+
+    Raw, like `start_orchestrator`'s `workspace list`: `Herdr.agent_list()` turns a dead
+    socket into `[]`, which would read as every agent gone.
+    """
+    result = herdr.run("agent", "list").get("result")
+    agents = result.get("agents") if isinstance(result, dict) else None
+    return [a for a in agents if isinstance(a, dict)] if isinstance(agents, list) else None
 
 
 def _worker_root(worktree: str | None, *, herdr: Herdr, root: Path) -> Path:
@@ -173,7 +187,9 @@ def await_task(
     the full timeout, then `no_reply`. One truth, not two (M3).
 
     The derivation stays as the fallback for the one moment no order names
-    a worker yet -- a log whose first event is not `created`.
+    a worker yet -- a log whose first event is not `created`. A worker missing
+    from two answered rounds of `agent list` in a row ends the wait with
+    `agent_gone` -- `detail` carries its session's error when there is one.
     """
     derived = agent_name(req.role, req.worktree, settings=settings)
     name = derived
@@ -188,7 +204,7 @@ def await_task(
         except OrderLogError as exc:
             return (result := order_result(False, req.task_id, error=str(exc)))
         deadline = now() + req.timeout_ms / 1000.0
-        has_rung, captured, rang_at = False, False, 0.0
+        has_rung, captured, rang_at, missing = False, False, 0.0, 0
         state = ""
         while True:
             try:
@@ -243,12 +259,27 @@ def await_task(
                         )
                     )
                 return (result := outcome)
-            dialog = blocked_dialog(herdr, name=name)
+            # One `agent list` per round, read raw: a round herdr did not answer counts for
+            # nothing, two answered rounds in a row without the worker end the wait (spec
+            # A 4) -- a pane closed by hand, a crash, a worker never built. The same listing
+            # tells a dialog, BEFORE the bell: `agent prompt` types into the pane, and typed
+            # into a dialog it would answer it.
+            listing = _listing(herdr)
+            if listing is not None:
+                missing = 0 if any(a.get("name") == name for a in listing) else missing + 1
+                if missing >= GONE_ROUNDS:
+                    worker = _worker_root(req.worktree, herdr=herdr, root=root)
+                    detail = opencode.last_error(
+                        herdr, req.kind, name, listing, worker, role=req.role, rang_at=rang_at
+                    )
+                    gone = {"detail": detail} if detail else {}
+                    return (
+                        result := order_result(
+                            False, req.task_id, state=state, error="agent_gone", **gone
+                        )
+                    )
+            dialog = blocked_dialog(herdr, name=name, listing=listing or [])
             if dialog is not None:
-                # Every round, and BEFORE the bell: `agent prompt` types into the pane,
-                # and typed into a dialog it would answer it. The worker waits for a
-                # human -- one `agent list` per round is the price of saying so now
-                # instead of `no_reply` after the deadline.
                 return (
                     result := order_result(
                         False, req.task_id, state=state, error="agent_blocked", dialog=dialog

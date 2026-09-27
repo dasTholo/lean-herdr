@@ -24,7 +24,7 @@ from lean_herdr.workers.dispatch import (
     main,
     remember_branch,
 )
-from tests.doubles import FakeProc, ScriptedProc, process_info, tui_argv, which_stub
+from tests.doubles import Completed, FakeProc, ScriptedProc, process_info, tui_argv, which_stub
 
 ROOT = Path("/repo")
 WORKER = "builder-feat-x"
@@ -48,7 +48,10 @@ def created(to_agent=WORKER, description="build foo", **rest):
 def herdr(monkeypatch):
     monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     proc = FakeProc()
-    proc.replies = {("agent", "list"): {"result": {"agents": []}}}
+    # The worker is listed: two answered rounds without it end in agent_gone (spec A 4).
+    proc.replies = {
+        ("agent", "list"): {"result": {"agents": [{"name": WORKER, "pane_id": "w1:p6"}]}}
+    }
     return Herdr(runner=proc), proc
 
 
@@ -499,7 +502,7 @@ def test_timeout_for_a_gone_worktree_creates_nothing(herdr, tmp_path, monkeypatc
     """
     h, proc = herdr
     proc.replies = {
-        ("agent", "list"): {"result": {"agents": []}},
+        ("agent", "list"): {"result": {"agents": [{"name": WORKER, "pane_id": "w1:p6"}]}},
         ("worktree", "list"): {"result": {"source": {"repo_root": str(ROOT)}, "worktrees": []}},
     }
     # `wt_switch`'s `runner` parameter defaults to the real `subprocess.run`,
@@ -1307,4 +1310,82 @@ def test_a_wait_after_an_answer_rings_the_worker(herdr, tmp_path):
         timeout_ms=1_000,
         now=lambda: next(clock),
     )
+    assert len([c for c in proc.calls if c[1:3] == ["agent", "prompt"]]) == 1
+
+
+# -- agent_gone (spec A 4) ------------------------------------------------------------
+
+GONE = {"result": {"agents": [{"name": "orch", "pane_id": "w1:p4"}]}}
+
+
+def test_a_worker_missing_from_two_answered_rounds_is_agent_gone(herdr, tmp_path):
+    _, proc = herdr
+    proc.replies = {("agent", "list"): GONE}
+    clock = iter([0.0, 0.0, 99.0])
+    result = wait(
+        herdr,
+        tmp_path,
+        created(),
+        ("working", WORKER, {}),
+        timeout_ms=1_000,
+        now=lambda: next(clock),
+    )
+    assert result["ok"] is False and result["error"] == "agent_gone"
+    assert result["state"] == "working" and "detail" not in result
+    assert "bound" in result and result["bound"] is None
+
+
+def test_one_round_without_the_worker_is_not_yet_agent_gone(monkeypatch, tmp_path):
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
+    back = {"result": {"agents": [{"name": WORKER, "pane_id": "w1:p6"}]}}
+    proc = ScriptedProc(script={("agent", "list"): (0.0, [GONE, back, GONE])})
+    clock = iter([0.0, 0.0, 0.0, 99.0])
+    result = wait(
+        (Herdr(runner=proc), proc), tmp_path, created(), timeout_ms=1_000, now=lambda: next(clock)
+    )
+    assert result["error"] == "no_reply"
+
+
+def test_a_round_herdr_did_not_answer_counts_for_nothing(monkeypatch, tmp_path):
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
+    silent = Completed(returncode=1, stderr="server_not_running")
+    proc = ScriptedProc(script={("agent", "list"): (0.0, [GONE, silent])})
+    clock = iter([0.0, 0.0, 99.0])
+    result = wait(
+        (Herdr(runner=proc), proc), tmp_path, created(), timeout_ms=1_000, now=lambda: next(clock)
+    )
+    assert result["error"] == "no_reply"
+
+
+def test_the_dialog_check_reads_the_rounds_listing(herdr, tmp_path):
+    _, proc = herdr
+    clock = iter([0.0, 0.0, 0.0, 99.0])
+    wait(herdr, tmp_path, created(), timeout_ms=1_000, now=lambda: next(clock))
+    lists = [c for c in proc.calls if c[1:3] == ["agent", "list"]]
+    assert len(lists) == 4, "one per round, three rounds, and one after the deadline"
+
+
+def test_agent_gone_carries_the_sessions_error_as_detail(herdr, tmp_path, monkeypatch):
+    _, proc = herdr
+    proc.replies = {("agent", "list"): GONE}
+    monkeypatch.setattr(
+        opencode_module, "last_error", lambda *a, **kw: "APIError: User not found. (401)"
+    )
+    clock = iter([0.0, 0.0, 99.0])
+    result = wait(herdr, tmp_path, created(), timeout_ms=1_000, now=lambda: next(clock))
+    assert result["error"] == "agent_gone"
+    assert result["detail"] == "APIError: User not found. (401)"
+
+
+def test_a_worker_that_was_never_built_ends_in_agent_gone_not_at_the_deadline(herdr, tmp_path):
+    _, proc = herdr
+    clock = iter([0.0, 0.0, 99.0])
+    result = wait(
+        herdr,
+        tmp_path,
+        created(to_agent="builder-never-built"),
+        timeout_ms=300_000,
+        now=lambda: next(clock),
+    )
+    assert result["error"] == "agent_gone"
     assert len([c for c in proc.calls if c[1:3] == ["agent", "prompt"]]) == 1
