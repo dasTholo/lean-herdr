@@ -485,8 +485,12 @@ config, each template's state, the install, the plugin link, the commit
 generator and the ignore rules.
 
 For plan runs it also names a lean-md without `outline --json`, a missing lean-md gateway
-entry or skills directory, a missing `lmd-writing-plans` stub, a missing `ty`, and every file
+entry or skills directory, a missing `lmd-writing-plans` stub, and every file
 `init` or lean-md wrote that is not committed.
+
+In a uv tool venv it names a `pylsp` missing from PATH or resolving outside the install,
+and a `ty` missing beside it. In any project it names a retired template still on disk
+(`bin/pylsp`).
 
 In a Python project -- one with `pyproject.toml` -- it names a `__pycache__/` git does not
 ignore: every test run leaves bytecode in the worktree, and an untracked file stops

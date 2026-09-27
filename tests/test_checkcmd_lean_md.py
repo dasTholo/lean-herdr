@@ -110,13 +110,6 @@ def test_no_plan_skill_stub(ready):
     ]
 
 
-def test_no_ty(ready, monkeypatch):
-    monkeypatch.setattr("shutil.which", lambda name: None if name == "ty" else f"/usr/bin/{name}")
-    assert warnings(ready) == [
-        "ty is not on PATH -- .lean-ctx/lean-herdr/bin/pylsp starts ty server for Python workers"
-    ]
-
-
 def test_files_nobody_committed_are_named(ready):
     config = ready["repo"] / ".lean-ctx" / "lean-herdr" / "config.toml"
     config.parent.mkdir(parents=True)

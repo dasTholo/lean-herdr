@@ -54,8 +54,10 @@ from lean_herdr.workers.dispatch import LOG_COMMANDS
 from lean_herdr.workspace.templating import (
     LAYOUT,
     LOCK_PATH,
+    RETIRED,
     LockError,
     blocked,
+    digest,
     file_state,
     read_lock,
     render,
@@ -382,7 +384,7 @@ def install_report(
     direct_url: Callable[[], str | None] = _direct_url,
     environ: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
-    """Where this `lean-herdr` runs from, and what shadows it. Pure reads.
+    """Where this `lean-herdr` runs from, what shadows it, and whether its `pylsp` can start its `ty`. Pure reads.
 
     Every seam defaults to the running process; the tests hand in a prepared
     prefix. `resolve()` on both sides is not optional: `~/.local/bin/lean-herdr`
@@ -434,6 +436,25 @@ def install_report(
             f"`lean-herdr` on PATH resolves to {binary}, outside {base} -- an activated "
             "venv comes first on PATH and shadows the snapshot"
         )
+    if tool:
+        # `pylsp` comes with this install and starts the `ty` beside it; `which` is asked for
+        # it as for `lean-herdr`. In a development venv the line above already said enough.
+        found_lsp = which("pylsp")
+        lsp = Path(found_lsp).resolve() if found_lsp else None
+        if lsp is None:
+            lines.append(
+                "pylsp is not on PATH -- lean-ctx has no Python language server; "
+                "reinstall lean-herdr, see INSTALL.md"
+            )
+        elif not lsp.is_relative_to(base):
+            lines.append(
+                f"`pylsp` on PATH resolves to {lsp}, outside {base} -- "
+                "another language server shadows lean-herdr's ty"
+            )
+        if not (base / "bin" / "ty").is_file():
+            lines.append(
+                f"ty is missing from {base / 'bin'} -- pylsp cannot start; reinstall lean-herdr"
+            )
     return install, lines
 
 
@@ -701,6 +722,20 @@ def _claude_trust_warnings(root: Path, data: dict[str, Any]) -> list[str]:
     ]
 
 
+def _retired_line(root: Path, relative: str, locked: str | None) -> str | None:
+    """A retired template still on disk: `init --update` removes it, or the operator does."""
+    target = root / relative
+    if not (target.is_symlink() or target.exists()):
+        return None
+    try:
+        untouched = not blocked(root, relative) and digest(target.read_bytes()) == locked
+    except OSError:
+        untouched = False
+    if untouched:
+        return f"{relative} is retired: lean-herdr workspace init --update removes it"
+    return f"{relative} is retired and was edited or is unknown -- delete it by hand"
+
+
 def _template_report(root: Path) -> tuple[dict[str, str], list[str]]:
     """Every template's state, and the lines it earns. A broken lock guesses nothing.
 
@@ -726,7 +761,11 @@ def _template_report(root: Path) -> tuple[dict[str, str], list[str]]:
             )
         except OSError as exc:
             unreadable.append(f"{relative} cannot be read: {exc}")
-    return templates, state_warnings({**templates, **lock_state}) + unreadable
+    retired = [
+        _retired_line(root, relative, lock["files"].get(relative)) for relative in sorted(RETIRED)
+    ]
+    lines = state_warnings({**templates, **lock_state}) + unreadable
+    return templates, lines + [line for line in retired if line is not None]
 
 
 def _check_outline(runner: Any) -> str | None:
@@ -804,16 +843,10 @@ def lean_md_warnings(
         if (root / PLAN_SKILLS[0]).is_file()
         else ".claude/skills/lmd-writing-plans is missing -- lean-herdr workspace init --update installs it"
     )
-    ty = (
-        None
-        if shutil.which("ty")
-        else "ty is not on PATH -- .lean-ctx/lean-herdr/bin/pylsp starts ty server for Python workers"
-    )
     checks = [
         _check_outline(runner),
         _check_gateway(env),
         skill,
-        ty,
         _check_committed(root, runner),
     ]
     return [line for line in checks if line is not None]

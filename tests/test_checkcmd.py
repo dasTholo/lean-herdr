@@ -32,7 +32,7 @@ from lean_herdr.workspace.checkcmd import (
     workspace_check,
 )
 from lean_herdr.workspace.initcmd import workspace_init
-from lean_herdr.workspace.templating import LAYOUT, LOCK_PATH
+from lean_herdr.workspace.templating import LAYOUT, LOCK_PATH, digest
 from tests.doubles import Completed, FakeProc, undecodable, which_stub
 
 
@@ -320,6 +320,8 @@ def prefix_with(tmp_path: Path, *, receipt: bool = True) -> tuple[Path, Path]:
     package.write_text("", encoding="utf-8")
     (prefix / "bin").mkdir()
     (prefix / "bin" / "lean-herdr").write_text("", encoding="utf-8")
+    (prefix / "bin" / "pylsp").write_text("", encoding="utf-8")
+    (prefix / "bin" / "ty").write_text("", encoding="utf-8")
     if receipt:
         (prefix / "uv-receipt.toml").write_text("", encoding="utf-8")
     return prefix, package
@@ -390,13 +392,73 @@ def test_a_binary_outside_the_prefix_is_a_shadowing_venv(tmp_path):
     venv.parent.mkdir(parents=True)
     venv.write_text("", encoding="utf-8")
     _, lines = report(prefix, package, binary=venv)
-    assert any("outside" in line and ".venv" in line for line in lines), lines
+    assert any(line.startswith("`lean-herdr` on PATH resolves to") for line in lines), lines
 
 
 def test_no_binary_on_path_is_named(tmp_path):
     prefix, package = prefix_with(tmp_path)
     _, lines = report(prefix, package, binary=None)
-    assert any("not on PATH" in line for line in lines), lines
+    assert any(line.startswith("lean-herdr is not on PATH") for line in lines), lines
+
+
+def pylsp_lines(prefix, package, found):
+    """The install lines when `which` answers from `found`; `lean-herdr` is the snapshot's own."""
+    paths = {"lean-herdr": prefix / "bin" / "lean-herdr", **found}
+    _, lines = install_report(
+        prefix=prefix,
+        package=package,
+        which=lambda name: None if paths.get(name) is None else str(paths[name]),
+        direct_url=lambda: None,
+        environ={},
+    )
+    return lines
+
+
+def test_the_snapshots_own_pylsp_and_ty_warn_about_nothing(tmp_path):
+    prefix, package = prefix_with(tmp_path)
+    assert pylsp_lines(prefix, package, {"pylsp": prefix / "bin" / "pylsp"}) == []
+
+
+def test_no_pylsp_on_path_is_named(tmp_path):
+    prefix, package = prefix_with(tmp_path)
+    assert pylsp_lines(prefix, package, {}) == [
+        (
+            "pylsp is not on PATH -- lean-ctx has no Python language server; "
+            "reinstall lean-herdr, see INSTALL.md"
+        )
+    ]
+
+
+def test_a_pylsp_outside_the_prefix_shadows_the_snapshots_ty(tmp_path):
+    prefix, package = prefix_with(tmp_path)
+    other = tmp_path / "tools" / "python-lsp-server" / "bin" / "pylsp"
+    other.parent.mkdir(parents=True)
+    other.write_text("", encoding="utf-8")
+    assert pylsp_lines(prefix, package, {"pylsp": other}) == [
+        (
+            f"`pylsp` on PATH resolves to {other.resolve()}, outside {prefix.resolve()} -- "
+            "another language server shadows lean-herdr's ty"
+        )
+    ]
+
+
+def test_a_tool_venv_without_ty_is_named(tmp_path):
+    prefix, package = prefix_with(tmp_path)
+    (prefix / "bin" / "ty").unlink()
+    assert pylsp_lines(prefix, package, {"pylsp": prefix / "bin" / "pylsp"}) == [
+        f"ty is missing from {prefix.resolve() / 'bin'} -- pylsp cannot start; reinstall lean-herdr"
+    ]
+
+
+def test_a_dev_venv_is_not_asked_about_pylsp_or_ty(tmp_path):
+    """A development venv already reads `no uv tool venv`."""
+    prefix, package = prefix_with(tmp_path, receipt=False)
+    (prefix / "bin" / "ty").unlink()
+    lines = pylsp_lines(prefix, package, {})
+    # Prefixes, not substrings: the `no uv tool venv` line names the prefix, and pytest
+    # names `tmp_path` after the test.
+    own = ("pylsp is not on PATH", "`pylsp` on PATH", "ty is missing")
+    assert not any(line.startswith(own) for line in lines), lines
 
 
 def test_the_plugin_link_is_read_from_the_local_marker(monkeypatch, tmp_path):
@@ -684,6 +746,40 @@ def test_an_outdated_template_names_init_update(monkeypatch, repo, snapshot):
         w.startswith(".config/wt.toml is outdated") and "init --update" in w
         for w in answer["warnings"]
     ), answer["warnings"]
+
+
+#: The one retired template, and the wrapper init wrote there before `pylsp` came with the install.
+PYLSP = ".lean-ctx/lean-herdr/bin/pylsp"
+OLD_PYLSP = b'#!/bin/sh\nexec ty server "$@"\n'
+
+
+def plant_pylsp(repo, *, locked: bytes) -> None:
+    """An older project: the wrapper on disk, and a lock entry for `locked`."""
+    (repo / PYLSP).parent.mkdir(parents=True, exist_ok=True)
+    (repo / PYLSP).write_bytes(OLD_PYLSP)
+    lock = json.loads((repo / LOCK_PATH).read_text(encoding="utf-8"))
+    lock["files"][PYLSP] = digest(locked)
+    (repo / LOCK_PATH).write_text(json.dumps(lock), encoding="utf-8")
+
+
+def test_a_retired_template_init_still_owns_names_init_update(monkeypatch, repo, snapshot):
+    initialised(monkeypatch, repo)
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    assert not any("is retired" in w for w in workspace_check(root=repo)["warnings"])
+    plant_pylsp(repo, locked=OLD_PYLSP)
+    warnings = workspace_check(root=repo)["warnings"]
+    assert f"{PYLSP} is retired: lean-herdr workspace init --update removes it" in warnings, (
+        warnings
+    )
+
+
+def test_an_edited_retired_template_is_left_to_the_operator(monkeypatch, repo, snapshot):
+    initialised(monkeypatch, repo)
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    plant_pylsp(repo, locked=b"what init wrote back then\n")
+    warnings = workspace_check(root=repo)["warnings"]
+    line = f"{PYLSP} is retired and was edited or is unknown -- delete it by hand"
+    assert line in warnings, warnings
 
 
 @pytest.mark.parametrize("auto", [False, True], ids=["auto-off", "auto-on"])
