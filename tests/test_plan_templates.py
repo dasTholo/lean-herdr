@@ -1,18 +1,15 @@
-"""The files a plan run renders: the plan template, the recipes, the Python pack, the briefs, pylsp.
+"""The files a plan run renders: the plan template, the recipes, the Python pack, the briefs.
 
 `tests/test_templates.py` keeps the checked-in copies byte-identical; this file pins what
 each one has to say for a plan run to work at all.
 """
 
-import os
 import re
-from pathlib import Path
 
 import pytest
 
-from lean_herdr.workspace.templating import DEFAULT_VALUES, EXECUTABLE, render
+from lean_herdr.workspace.templating import DEFAULT_VALUES, render
 
-ROOT = Path(__file__).resolve().parents[1]
 BRIEFS = ("implement", "review", "plan", "plan-review")
 
 #: A commit that fails for good leaves no hint behind for the next commit or squash.
@@ -135,18 +132,6 @@ def test_the_python_pack_names_the_test_files_and_no_rename_refactor():
     assert "No `@refactor` for rename or move" in text
     # The reviewer's permission is the bare lint command: a dotted `ruff check .` would stop at it.
     assert f"Lint `{DEFAULT_VALUES['lint']}`," in text
-
-
-def test_pylsp_hands_the_language_server_to_ty():
-    text = rendered("bin/pylsp")
-    assert text.startswith("#!/bin/sh\n")
-    assert 'exec ty server "$@"' in text
-
-
-def test_the_checked_in_pylsp_is_executable():
-    assert EXECUTABLE == {".lean-ctx/lean-herdr/bin/pylsp"}
-    for relative in EXECUTABLE:
-        assert os.access(ROOT / relative, os.X_OK), relative
 
 
 def test_the_commit_recipe_hands_the_plans_message_over_as_the_hint():

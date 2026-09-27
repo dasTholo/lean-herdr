@@ -397,9 +397,9 @@ it has requests -- and so are password and session files untouched that long.
 
 - For plan runs: `.lean-ctx/lean-md/herdr-plan-template.lmd.md` and
   `.lean-ctx/lean-md/herdr-recipes.lmd.md` (the macros `route`, `lane`, `commit` and `gate`),
-  `.lean-ctx/lean-md/lang/python.lmd.md` for the plan writer, four briefs under
-  `.lean-ctx/lean-herdr/briefs/`, and `.lean-ctx/lean-herdr/bin/pylsp`, which hands
-  lean-ctx's Python language server to `ty server`.
+  `.lean-ctx/lean-md/lang/python.lmd.md` for the plan writer, and four briefs under
+  `.lean-ctx/lean-herdr/briefs/`. lean-ctx's Python language server, `pylsp`, comes with the
+  lean-herdr install and starts `ty server`.
 
 ## Setting up a project
 
@@ -407,8 +407,8 @@ In a repository that has never seen lean-herdr:
 
     lean-herdr workspace init
 
-It writes twenty-three files -- the config, five role prompts, five claude role settings,
-four briefs and `bin/pylsp` under `.lean-ctx/lean-herdr/`, the plan template, the recipes
+It writes twenty-two files -- the config, five role prompts, five claude role settings and
+four briefs under `.lean-ctx/lean-herdr/`, the plan template, the recipes
 and the Python pack under `.lean-ctx/lean-md/`, and `opencode.jsonc`, `.claude/settings.json`,
 `.config/wt.toml` and `.opencode/plugins/lean-ctx-policy.js` where their
 owners look for them. An existing file is skipped and named in the result;

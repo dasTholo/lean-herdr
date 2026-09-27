@@ -68,12 +68,13 @@ LAYOUT = {
     "briefs/review.lmd.md": ".lean-ctx/lean-herdr/briefs/review.lmd.md",
     "briefs/plan.lmd.md": ".lean-ctx/lean-herdr/briefs/plan.lmd.md",
     "briefs/plan-review.lmd.md": ".lean-ctx/lean-herdr/briefs/plan-review.lmd.md",
-    "bin/pylsp": ".lean-ctx/lean-herdr/bin/pylsp",
 }
 
-#: The targets `init` writes with mode 0755. git records the executable bit, so the
-#: checked-in copy carries it as well.
-EXECUTABLE = frozenset({".lean-ctx/lean-herdr/bin/pylsp"})
+#: Targets `init` wrote once and writes no more. A lock may still name one: `read_lock`
+#: accepts the entry, `init --update` and `--force` clear it (`initcmd._retire`), and
+#: `check` names a file that is still there. `bin/pylsp` left when `pylsp` came with the
+#: install.
+RETIRED = frozenset({".lean-ctx/lean-herdr/bin/pylsp"})
 
 #: What `init` renders when neither a flag nor the lock names a value. `ruff
 #: check` without a path checks `.`, and this repository is green under both.
@@ -147,9 +148,9 @@ def read_lock(root: Path) -> dict[str, dict[str, str]]:
     """The lock as `{"values": {...}, "files": {...}}`. Missing: both empty.
 
     Broken is a LockError, never a guess: not JSON, not that shape, a value
-    `VALUE_RE` refuses, or a file key outside LAYOUT. A state computed from a
-    record nobody can read would be the silent wrong answer the lock exists
-    to prevent.
+    `VALUE_RE` refuses, or a file key neither in LAYOUT nor in RETIRED. A state
+    computed from a record nobody can read would be the silent wrong answer the
+    lock exists to prevent.
     """
     path = Path(root) / LOCK_PATH
     try:
@@ -172,7 +173,7 @@ def read_lock(root: Path) -> dict[str, dict[str, str]]:
     for key, value in values.items():
         if key not in DEFAULT_VALUES or not isinstance(value, str) or not VALUE_RE.match(value):
             raise LockError(f"{path}: values.{key} = {value!r} is not a usable command")
-    targets = set(LAYOUT.values())
+    targets = set(LAYOUT.values()) | RETIRED
     for key, entry in files.items():
         if key not in targets or not isinstance(entry, str) or not _SHA256_RE.match(entry):
             raise LockError(f"{path}: files.{key} is no template target with a sha256")

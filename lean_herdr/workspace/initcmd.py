@@ -46,9 +46,9 @@ from lean_herdr.settings import (
 )
 from lean_herdr.workspace.checkcmd import ROLES, machine_report
 from lean_herdr.workspace.templating import (
-    EXECUTABLE,
     LAYOUT,
     LOCK_PATH,
+    RETIRED,
     VALUE_RE,
     LockError,
     blocked,
@@ -194,8 +194,6 @@ def _place(root: Path, relative: str, data: bytes, *, force: bool) -> bool:
     if target.is_symlink():
         target.unlink()
     target.write_bytes(data)
-    if relative in EXECUTABLE:
-        target.chmod(0o755)
     return True
 
 
@@ -231,6 +229,39 @@ def _lay_templates(
     return written, skipped, templates, entries, None
 
 
+def _retire(base: Path, files: dict[str, str]) -> tuple[list[str], list[str], dict[str, str]]:
+    """Clear the retired templates the lock still names: (removed, skipped, files).
+
+    Every such entry goes. The file goes with it only when nobody touched it since init
+    wrote it: no symlink on the way or at it, and its sha256 still the lock's. Any other
+    stays and is named under `skipped`, as a hand edit is everywhere else; one that is
+    gone already costs nothing but its entry. An emptied directory stays -- git does
+    not know it.
+    """
+    removed: list[str] = []
+    skipped: list[str] = []
+    entries = dict(files)
+    for relative in sorted(RETIRED.intersection(entries)):
+        locked = entries.pop(relative)
+        if blocked(base, relative):
+            skipped.append(relative)
+            continue
+        target = base / relative
+        try:
+            if digest(target.read_bytes()) != locked:
+                skipped.append(relative)
+                continue
+            target.unlink()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            # A directory in its place, a file nobody may delete: it stays, like an edit.
+            skipped.append(relative)
+            continue
+        removed.append(relative)
+    return removed, skipped, entries
+
+
 def workspace_init(
     *,
     root: Path | None = None,
@@ -259,7 +290,10 @@ def workspace_init(
     parent. The lock records the resolved values and, per file, the sha256 of
     what this run wrote or found `current`; every other entry stays as it
     was, or a later `--update` could no longer tell an untouched file from an
-    edited one.
+    edited one. `--update` and `--force` also clear the retired templates
+    (`templating.RETIRED`) the lock names: an untouched file is deleted and
+    listed under `removed`, any other stays under `skipped`, and both lose
+    their entry.
     """
     if force and update:
         return {"ok": False, "error": "usage_error: --force and --update exclude each other"}
@@ -304,6 +338,12 @@ def workspace_init(
     written, skipped, templates, files, stopped = _lay_templates(
         base, values, lock["files"], force=force, update=update
     )
+    removed: list[str] = []
+    if update or force:
+        # Before the lock is written, after a stop mid-loop as well: a cleared entry
+        # must not come back with `write_lock`.
+        removed, retired, files = _retire(base, files)
+        skipped += retired
     if not lock_blocked:
         # Once, after a stop mid-loop as well: the files that already landed
         # keep their record, and the rerun the values it was given. A lock that
@@ -319,6 +359,7 @@ def workspace_init(
             "root": str(base),
             "written": sorted(written),
             "skipped": sorted(skipped),
+            "removed": sorted(removed),
             "values": values,
             "templates": templates,
         }
@@ -378,6 +419,7 @@ def workspace_init(
         "root": str(base),
         "written": sorted(written),
         "skipped": sorted(skipped),
+        "removed": sorted(removed),
         "values": values,
         "templates": templates,
         "warmed": warmed,

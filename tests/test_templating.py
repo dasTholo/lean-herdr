@@ -12,6 +12,7 @@ from lean_herdr.workspace.templating import (
     DEFAULT_VALUES,
     LAYOUT,
     LOCK_PATH,
+    RETIRED,
     VALUE_RE,
     LockError,
     digest,
@@ -157,6 +158,15 @@ def test_a_symlinked_parent_or_target_is_blocked(tmp_path):
 
 def test_a_missing_lock_is_no_values_and_no_entries(tmp_path):
     assert read_lock(tmp_path) == {"values": {}, "files": {}}
+
+
+def test_the_lock_may_still_name_a_retired_template(tmp_path):
+    """A project set up before `pylsp` came with the install still carries its entry."""
+    assert RETIRED == {".lean-ctx/lean-herdr/bin/pylsp"}
+    assert not RETIRED & set(LAYOUT.values())
+    files = {".lean-ctx/lean-herdr/bin/pylsp": digest(b"x")}
+    write_lock(tmp_path, values=DEFAULT_VALUES, files=files)
+    assert read_lock(tmp_path)["files"] == files
 
 
 def test_the_lock_reads_back_what_was_written_and_diffs_line_by_line(tmp_path):

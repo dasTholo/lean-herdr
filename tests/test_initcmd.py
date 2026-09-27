@@ -1,7 +1,6 @@
 """`init` in a stranger's project: writes, skips, warns -- never repairs."""
 
 import json
-import os
 import subprocess
 import tomllib
 from typing import Any
@@ -73,12 +72,6 @@ def test_init_writes_the_templates_rendered_and_no_token(monkeypatch, repo):
         assert b"{{lean-herdr:" not in (repo / relative).read_bytes(), relative
     gate = tomllib.loads((repo / ".config" / "wt.toml").read_text(encoding="utf-8"))
     assert gate["pre-merge"] == DEFAULT_VALUES
-
-
-def test_init_makes_pylsp_executable(monkeypatch, repo):
-    quiet(monkeypatch)
-    workspace_init(root=repo)
-    assert os.access(repo / ".lean-ctx" / "lean-herdr" / "bin" / "pylsp", os.X_OK)
 
 
 def test_a_dangling_symlink_is_not_written_through(monkeypatch, repo, tmp_path):
@@ -839,3 +832,91 @@ def test_a_trust_that_fails_is_a_warning_not_a_failed_init(monkeypatch, repo, tm
         "warnings"
     ]
     assert not (config / ".claude.json").exists()
+
+
+#: The one retired template, and the wrapper init wrote there before `pylsp` came with the install.
+PYLSP = ".lean-ctx/lean-herdr/bin/pylsp"
+OLD_PYLSP = b'#!/bin/sh\nexec ty server "$@"\n'
+
+
+def plant_pylsp(repo, *, on_disk: bytes | None, locked: bytes = OLD_PYLSP) -> None:
+    """An older project: the lock names the wrapper, and `on_disk` is what lies there."""
+    lock = _lock(repo)
+    lock["files"][PYLSP] = digest(locked)
+    (repo / LOCK_PATH).write_text(json.dumps(lock), encoding="utf-8")
+    if on_disk is not None:
+        (repo / PYLSP).parent.mkdir(parents=True, exist_ok=True)
+        (repo / PYLSP).write_bytes(on_disk)
+
+
+@pytest.mark.parametrize("flag", ["update", "force"])
+def test_a_retired_template_nobody_touched_goes_with_its_entry(monkeypatch, repo, flag):
+    quiet(monkeypatch)
+    workspace_init(root=repo)
+    plant_pylsp(repo, on_disk=OLD_PYLSP)
+    answer = workspace_init(root=repo, **{flag: True})  # ty: ignore[invalid-argument-type]
+    assert answer["removed"] == [PYLSP]
+    assert PYLSP not in answer["skipped"]
+    assert not (repo / PYLSP).exists()
+    assert (repo / PYLSP).parent.is_dir(), "an emptied bin/ stays"
+    assert PYLSP not in _lock(repo)["files"]
+
+
+def test_an_edited_retired_template_stays_and_loses_its_entry(monkeypatch, repo):
+    quiet(monkeypatch)
+    workspace_init(root=repo)
+    plant_pylsp(repo, on_disk=b"#!/bin/sh\nexec my-lsp\n")
+    answer = workspace_init(root=repo, update=True)
+    assert answer["removed"] == []
+    assert PYLSP in answer["skipped"]
+    assert (repo / PYLSP).read_bytes() == b"#!/bin/sh\nexec my-lsp\n"
+    assert PYLSP not in _lock(repo)["files"]
+
+
+def test_without_a_flag_a_retired_template_and_its_entry_stay(monkeypatch, repo):
+    quiet(monkeypatch)
+    workspace_init(root=repo)
+    plant_pylsp(repo, on_disk=OLD_PYLSP)
+    answer = workspace_init(root=repo)
+    assert answer["ok"] is True, answer
+    assert answer["removed"] == []
+    assert (repo / PYLSP).read_bytes() == OLD_PYLSP
+    assert _lock(repo)["files"][PYLSP] == digest(OLD_PYLSP)
+
+
+def test_a_retired_template_already_gone_only_loses_its_entry(monkeypatch, repo):
+    quiet(monkeypatch)
+    workspace_init(root=repo)
+    plant_pylsp(repo, on_disk=None)
+    answer = workspace_init(root=repo, update=True)
+    assert answer["removed"] == []
+    assert PYLSP not in answer["skipped"]
+    assert PYLSP not in _lock(repo)["files"]
+
+
+def test_a_retired_template_behind_a_symlinked_parent_is_never_deleted(
+    monkeypatch, repo, tmp_path_factory
+):
+    quiet(monkeypatch)
+    workspace_init(root=repo)
+    outside = tmp_path_factory.mktemp("outside-bin")
+    (outside / "pylsp").write_bytes(OLD_PYLSP)
+    (repo / PYLSP).parent.symlink_to(outside, target_is_directory=True)
+    plant_pylsp(repo, on_disk=None)
+    answer = workspace_init(root=repo, update=True)
+    assert PYLSP in answer["skipped"]
+    assert (outside / "pylsp").read_bytes() == OLD_PYLSP
+    assert PYLSP not in _lock(repo)["files"]
+
+
+def test_a_run_stopped_mid_loop_still_retires(monkeypatch, repo):
+    quiet(monkeypatch)
+    workspace_init(root=repo)
+    plant_pylsp(repo, on_disk=OLD_PYLSP)
+    blocker = repo / ".opencode" / "plugins" / "lean-ctx-policy.js"
+    blocker.unlink()
+    blocker.mkdir()
+    answer = workspace_init(root=repo, update=True)
+    assert answer["error"].startswith("init_stopped: "), answer
+    assert answer["removed"] == [PYLSP]
+    assert PYLSP not in _lock(repo)["files"]
