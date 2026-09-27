@@ -639,8 +639,9 @@ edit the project behaves exactly as it does without the file. Precedence is
 `[roles.<role>]` beats `[default]`.
 
 Seven sections: `[routing]` names the role behind each kind of work, `[default]` and
-`[roles.<role>]` describe how a pane is
-split, `[llm]` the commit generator and the pre-review judge, and
+`[roles.<role>]` describe how a role's worker is built (kind, model, profile, focus;
+`direction` and `ratio` no longer have any effect), `[llm]` the commit generator and the
+pre-review judge, and
 `[workspace]` the pane `lean-herdr workspace up` opens for the
 orchestrator — `label` alone, and that one optional. `[models]` decides
 whether `workspace up` may keep `[llm].model` current from OpenRouter's
