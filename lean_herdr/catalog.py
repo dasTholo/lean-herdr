@@ -31,8 +31,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from lean_herdr import llm, openrouter
-from lean_herdr.bus import BusError, canonical_root
+from lean_herdr import llm
+from lean_herdr.adapters import openrouter
+from lean_herdr.adapters.bus import BusError, canonical_root
 from lean_herdr.dispatch import UsageError, _Parser
 from lean_herdr.settings import (
     OVERLAY_PATH,

@@ -20,10 +20,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from lean_herdr import openrouter
-from lean_herdr.bus import BusError, canonical_root
+from lean_herdr.adapters import openrouter
+from lean_herdr.adapters.bus import BusError, canonical_root
+from lean_herdr.adapters.herdr import Herdr
 from lean_herdr.dispatch import UsageError, _Parser
-from lean_herdr.herdr import Herdr
 from lean_herdr.providers import hooks, observe, rank, store
 from lean_herdr.providers.hooks import Consumer
 from lean_herdr.providers.rank import Candidate, Ranking

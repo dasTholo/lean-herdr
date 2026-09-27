@@ -20,7 +20,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from lean_herdr import opencode, openrouter
+from lean_herdr.adapters import opencode, openrouter
 from lean_herdr.providers import observe, pricing, store
 from lean_herdr.providers.observe import Measures
 from lean_herdr.providers.pricing import Request

@@ -22,7 +22,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, NoReturn
 
-from lean_herdr.bus import BusError, canonical_root
+from lean_herdr.adapters.bus import BusError, canonical_root
 from lean_herdr.dispatch import AGENT_ENV, ROLE_ENV, agent_name
 from lean_herdr.orderlog import (
     OrderLogError,

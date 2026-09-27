@@ -21,15 +21,16 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NoReturn
 
-from lean_herdr import opencode
-from lean_herdr.bus import BusError, canonical_root
-from lean_herdr.dialogs import blocked_dialog
-from lean_herdr.dispatch import UsageError, wait_for_agent_id
-from lean_herdr.herdr import (
+from lean_herdr.adapters import opencode
+from lean_herdr.adapters.bus import BusError, canonical_root
+from lean_herdr.adapters.dialogs import blocked_dialog
+from lean_herdr.adapters.herdr import (
     FIRST_START_TIMEOUT_MS,
     Herdr,
     timeout_ms_for,
 )
+from lean_herdr.adapters.worktree import anchor_pane
+from lean_herdr.dispatch import UsageError, wait_for_agent_id
 from lean_herdr.settings import (
     ORCHESTRATOR_AGENT,
     SETTINGS_PATH,
@@ -44,7 +45,6 @@ from lean_herdr.settings import (
     settings_for,
     workspace_settings,
 )
-from lean_herdr.worktree import anchor_pane
 
 #: The agent NAME `start_orchestrator` hands opencode, and the key it has to
 #: find under `agent` in `opencode.jsonc`. One truth for both: the guard and

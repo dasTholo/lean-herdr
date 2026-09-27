@@ -51,4 +51,4 @@ def test_llm_loads_neither_sqlite3_nor_the_package():
 
 def test_opencode_imports_nothing_of_the_package():
     """The dependency runs `providers -> opencode`, never back (spec 1.2 D26)."""
-    assert of_the_package(loaded_after("import lean_herdr.opencode")) == set()
+    assert of_the_package(loaded_after("import lean_herdr.adapters.opencode")) == set()

@@ -31,7 +31,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from lean_herdr.bus import canonical_root
+from lean_herdr.adapters.bus import canonical_root
 
 
 class OrderLogError(RuntimeError):

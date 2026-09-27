@@ -247,7 +247,7 @@ def test_a_git_that_cannot_answer_stops_init_without_asking_for_git_init(
     def refuse(*_args, **_kwargs):
         raise cause
 
-    monkeypatch.setattr("lean_herdr.bus.subprocess.run", refuse)
+    monkeypatch.setattr("lean_herdr.adapters.bus.subprocess.run", refuse)
     answer = workspace_init()
     assert answer["ok"] is False
     assert answer["error"].startswith("init_stopped: git_unusable: "), answer["error"]

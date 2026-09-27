@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from lean_herdr import dialogs
-from lean_herdr.dialogs import (
+from lean_herdr.adapters import dialogs
+from lean_herdr.adapters.dialogs import (
     CLAUDE_STATE_FILE,
     DIALOG_LINES,
     TRUST_KEY,
@@ -15,7 +15,7 @@ from lean_herdr.dialogs import (
     claude_trusts,
     trust_root,
 )
-from lean_herdr.herdr import Herdr
+from lean_herdr.adapters.herdr import Herdr
 from tests.doubles import Completed, FakeProc, which_stub
 
 
@@ -153,7 +153,7 @@ def test_the_suite_never_points_at_this_machines_claude_state():
 
 @pytest.fixture
 def herdr(monkeypatch) -> tuple[Herdr, FakeProc]:
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     proc = FakeProc()
     return Herdr(runner=proc), proc
 

@@ -11,8 +11,9 @@ from typing import Any
 
 import pytest
 
-from lean_herdr import llm, opencode, openrouter
-from lean_herdr.herdr import Herdr
+from lean_herdr import llm
+from lean_herdr.adapters import opencode, openrouter
+from lean_herdr.adapters.herdr import Herdr
 from lean_herdr.providers import hooks, observe, rank, store
 from lean_herdr.providers.hooks import Consumer, Reuse
 from lean_herdr.settings import SETTINGS_PATH, ProvidersSettings
@@ -73,7 +74,7 @@ class Pane:
 @pytest.fixture
 def pane(monkeypatch, tmp_path) -> Iterator[Pane]:
     """`server_for` finds this server the real way: `--server` in the argv, the secret file."""
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     with serve() as server:
         proc = FakeProc(replies={("pane", "process-info"): process_info(tui_argv(server.port))})
         registry = tmp_path / "registry.json"

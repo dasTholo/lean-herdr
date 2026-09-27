@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from lean_herdr import opencode, openrouter
+from lean_herdr.adapters import opencode, openrouter
 from lean_herdr.providers import observe, store
 from lean_herdr.settings import ProvidersSettings
 from tests.providers.helpers import endpoint_row, fixture

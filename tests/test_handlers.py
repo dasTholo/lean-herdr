@@ -70,8 +70,8 @@ def project(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def world(monkeypatch, tmp_path):
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
-    monkeypatch.setattr("lean_herdr.leanctx.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.leanctx.shutil.which", which_stub(True))
     write_opencode_config(project(tmp_path))
     monkeypatch.setattr("lean_herdr.handlers.canonical_root", lambda cwd: project(tmp_path))
     h_proc, l_proc = FakeProc(), FakeProc()
@@ -82,11 +82,13 @@ def world(monkeypatch, tmp_path):
     }
     monkeypatch.setattr(
         "lean_herdr.handlers.Herdr",
-        lambda *a, **kw: __import__("lean_herdr.herdr", fromlist=["Herdr"]).Herdr(runner=h_proc),
+        lambda *a, **kw: __import__("lean_herdr.adapters.herdr", fromlist=["Herdr"]).Herdr(
+            runner=h_proc
+        ),
     )
     monkeypatch.setattr(
         "lean_herdr.handlers.LeanCtx",
-        lambda root, **kw: __import__("lean_herdr.leanctx", fromlist=["LeanCtx"]).LeanCtx(
+        lambda root, **kw: __import__("lean_herdr.adapters.leanctx", fromlist=["LeanCtx"]).LeanCtx(
             root, runner=l_proc
         ),
     )
@@ -152,17 +154,19 @@ def test_the_cwd_goes_through_canonical_root(world, monkeypatch):
 
 
 def test_without_lean_ctx_nothing_happens_and_nothing_breaks(monkeypatch, tmp_path):
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
-    monkeypatch.setattr("lean_herdr.leanctx.shutil.which", which_stub(False))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.leanctx.shutil.which", which_stub(False))
     monkeypatch.setattr("lean_herdr.handlers.canonical_root", lambda cwd: Path("/repo"))
     h_proc, l_proc = FakeProc(), FakeProc()
     monkeypatch.setattr(
         "lean_herdr.handlers.Herdr",
-        lambda *a, **kw: __import__("lean_herdr.herdr", fromlist=["Herdr"]).Herdr(runner=h_proc),
+        lambda *a, **kw: __import__("lean_herdr.adapters.herdr", fromlist=["Herdr"]).Herdr(
+            runner=h_proc
+        ),
     )
     monkeypatch.setattr(
         "lean_herdr.handlers.LeanCtx",
-        lambda root, **kw: __import__("lean_herdr.leanctx", fromlist=["LeanCtx"]).LeanCtx(
+        lambda root, **kw: __import__("lean_herdr.adapters.leanctx", fromlist=["LeanCtx"]).LeanCtx(
             root, runner=l_proc
         ),
     )
@@ -325,7 +329,7 @@ def test_a_keystroke_whose_server_stays_silent_says_so(world, monkeypatch):
         ("pane", "list"): {"result": {"panes": [{"pane_id": "w2:p1"}]}},
         ("pane", "split"): {"result": {"pane": {"pane_id": "w2:p9"}}},
     }
-    monkeypatch.setattr("lean_herdr.opencode.verify", lambda *a, **k: False)
+    monkeypatch.setattr("lean_herdr.adapters.opencode.verify", lambda *a, **k: False)
     monkeypatch.setattr(
         "lean_herdr.workspace.start_orchestrator",
         functools.partial(

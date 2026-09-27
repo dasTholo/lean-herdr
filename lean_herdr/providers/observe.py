@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from lean_herdr import export, opencode, openrouter
+from lean_herdr.adapters import export, opencode, openrouter
 from lean_herdr.providers import pricing, store
 from lean_herdr.providers.pricing import Request
 

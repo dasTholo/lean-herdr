@@ -3,7 +3,7 @@ import subprocess
 
 import pytest
 
-from lean_herdr.leanctx import CtxResponse, LeanCtx, newest_handoff
+from lean_herdr.adapters.leanctx import CtxResponse, LeanCtx, newest_handoff
 from tests.doubles import Completed, FakeProc, which_stub
 
 ROOT = "/home/tholo/Scripts/lean-herdr"
@@ -26,7 +26,7 @@ LEDGER_TEXT = (
 
 @pytest.fixture
 def fake(monkeypatch) -> FakeProc:
-    monkeypatch.setattr("lean_herdr.leanctx.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.leanctx.shutil.which", which_stub(True))
     return FakeProc()
 
 
@@ -88,21 +88,21 @@ def test_handoff_show_without_a_path_does_not_exist(fake):
 
 def test_plain_text_is_not_read_as_json(monkeypatch):
     """The core finding: `lean-ctx call` prints text, never JSON."""
-    monkeypatch.setattr("lean_herdr.leanctx.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.leanctx.shutil.which", which_stub(True))
     answer = LeanCtx(ROOT, runner=lambda *a, **k: Completed(stdout=RESUME_TEXT)).session_resume()
     assert answer.ok and "Project: lean-herdr" in answer.text
 
 
 def test_empty_output_is_valid_and_not_an_error(monkeypatch):
     """Fresh project: ok, but without content -- not the same as an error."""
-    monkeypatch.setattr("lean_herdr.leanctx.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.leanctx.shutil.which", which_stub(True))
     answer = LeanCtx(ROOT, runner=lambda *a, **k: Completed(stdout="")).session_resume()
     assert answer.ok is True and answer.text == "" and answer.error is None
 
 
 def test_an_error_line_is_recognised_as_an_error(monkeypatch):
     """lean-ctx reports errors on the first line, not via the exit code."""
-    monkeypatch.setattr("lean_herdr.leanctx.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.leanctx.shutil.which", which_stub(True))
     answer = LeanCtx(
         ROOT,
         runner=lambda *a, **k: Completed(stdout="error: -32602: path is required for action=show"),
@@ -111,14 +111,14 @@ def test_an_error_line_is_recognised_as_an_error(monkeypatch):
 
 
 def test_a_timeout_is_distinguishable_from_empty(monkeypatch):
-    monkeypatch.setattr("lean_herdr.leanctx.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.leanctx.shutil.which", which_stub(True))
     fake = FakeProc(raises=subprocess.TimeoutExpired(cmd=["lean-ctx"], timeout=1))
     answer = LeanCtx(ROOT, runner=fake).session_resume()
     assert answer.ok is False and answer.error == "timeout"
 
 
 def test_no_call_without_the_binary(monkeypatch):
-    monkeypatch.setattr("lean_herdr.leanctx.shutil.which", which_stub(False))
+    monkeypatch.setattr("lean_herdr.adapters.leanctx.shutil.which", which_stub(False))
     fake = FakeProc()
     answer = LeanCtx(ROOT, runner=fake).session_resume()
     assert answer == CtxResponse(False, error="unavailable")

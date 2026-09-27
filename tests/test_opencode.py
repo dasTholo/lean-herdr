@@ -16,9 +16,9 @@ from typing import Any
 
 import pytest
 
-from lean_herdr import opencode
-from lean_herdr.herdr import Herdr, start_agent
-from lean_herdr.opencode import (
+from lean_herdr.adapters import opencode
+from lean_herdr.adapters.herdr import Herdr, start_agent
+from lean_herdr.adapters.opencode import (
     CONFIG_ENV,
     KILL_JOB_LINE,
     NO_SERVER,
@@ -370,7 +370,7 @@ FAILED = [
 
 @pytest.fixture
 def herdr_proc(monkeypatch) -> tuple[Herdr, FakeProc]:
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     proc = FakeProc()
     return Herdr(runner=proc), proc
 
@@ -910,10 +910,10 @@ def test_opencode_pulls_in_no_provider_choice():
 
     A subset, not an exact list: `orderlog` already brings `bus` along, and the
     adapter's own imports grow from task to task. What must never appear is
-    anything outside the flat adapters -- `providers` above all.
+    anything outside the adapters -- `providers` above all.
     """
     code = (
-        "import json, sys, lean_herdr.opencode; "
+        "import json, sys, lean_herdr.adapters.opencode; "
         "print(json.dumps(sorted(m for m in sys.modules if m.startswith('lean_herdr'))))"
     )
     proc = subprocess.run(
@@ -923,9 +923,10 @@ def test_opencode_pulls_in_no_provider_choice():
     assert not any(m.startswith("lean_herdr.providers") for m in loaded)
     assert loaded <= {
         "lean_herdr",
-        "lean_herdr.bus",
-        "lean_herdr.export",
-        "lean_herdr.herdr",
-        "lean_herdr.opencode",
+        "lean_herdr.adapters",
+        "lean_herdr.adapters.bus",
+        "lean_herdr.adapters.export",
+        "lean_herdr.adapters.herdr",
+        "lean_herdr.adapters.opencode",
         "lean_herdr.orderlog",
     }

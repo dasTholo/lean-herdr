@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from lean_herdr import checkcmd
-from lean_herdr.bus import BusError, GitUnusable
+from lean_herdr.adapters.bus import BusError, GitUnusable
 from lean_herdr.checkcmd import (
     PYCACHE_IGNORE,
     PYCACHE_PROBE,
@@ -1030,7 +1030,7 @@ def test_a_claude_state_nobody_can_read_gives_no_verdict(monkeypatch, repo, snap
 def no_openrouter_key(monkeypatch, tmp_path_factory):
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     absent = tmp_path_factory.mktemp("no-auth") / "auth.json"
-    monkeypatch.setattr("lean_herdr.openrouter.AUTH_PATH", absent)
+    monkeypatch.setattr("lean_herdr.adapters.openrouter.AUTH_PATH", absent)
 
 
 def test_providers_auto_without_a_key_is_named(monkeypatch, repo, snapshot, tmp_path_factory):

@@ -30,9 +30,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-from lean_herdr import openrouter
-from lean_herdr.bus import GIT_TIMEOUT_S, BusError, canonical_root
-from lean_herdr.openrouter import ENDPOINT, api_key
+from lean_herdr.adapters import openrouter
+from lean_herdr.adapters.bus import GIT_TIMEOUT_S, BusError, canonical_root
+from lean_herdr.adapters.openrouter import ENDPOINT, api_key
+from lean_herdr.adapters.worktree import find_worktree
 from lean_herdr.orders import COMMIT_RE
 from lean_herdr.settings import (
     EFFORTS,
@@ -44,7 +45,6 @@ from lean_herdr.settings import (
     llm_settings_layered,
     read_settings,
 )
-from lean_herdr.worktree import find_worktree
 
 #: OpenRouter's slug, xiaomi/mimo-v2.6-flash since 2026-09-24 (spec B 10); z-ai/glm-5.3 before
 #: it (2026-09-19), google/gemini-3.8-flash first (the design, spec 2.2). On a rendered commit

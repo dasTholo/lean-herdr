@@ -1,7 +1,7 @@
 import json
 import sqlite3
 
-from lean_herdr.export import (
+from lean_herdr.adapters.export import (
     claude_session_path,
     find_entry_error,
     find_error,

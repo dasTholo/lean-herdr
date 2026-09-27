@@ -32,9 +32,9 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from lean_herdr.bus import BusError, GitUnusable, canonical_root
+from lean_herdr.adapters.bus import BusError, GitUnusable, canonical_root
+from lean_herdr.adapters.dialogs import trust_root
 from lean_herdr.checkcmd import ROLES, machine_report
-from lean_herdr.dialogs import trust_root
 from lean_herdr.settings import (
     SETTINGS_PATH,
     SettingsError,

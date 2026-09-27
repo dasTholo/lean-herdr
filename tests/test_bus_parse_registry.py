@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from lean_herdr.bus import (
+from lean_herdr.adapters.bus import (
     BusError,
     BusMessage,
     agents_in_registry,

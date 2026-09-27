@@ -5,8 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from lean_herdr import opencode as opencode_module
-from lean_herdr.bus import parse_time
+from lean_herdr.adapters import opencode as opencode_module
+from lean_herdr.adapters.bus import parse_time
+from lean_herdr.adapters.herdr import Herdr
+from lean_herdr.adapters.leanctx import CtxResponse, LeanCtx
+from lean_herdr.adapters.opencode import ensure_files_dir, secret_path, session_path
 from lean_herdr.dispatch import (
     DEFAULT_TIMEOUT_MS,
     ORCHESTRATOR_AGENT,
@@ -20,9 +23,6 @@ from lean_herdr.dispatch import (
     remember_branch,
     verdict,
 )
-from lean_herdr.herdr import Herdr
-from lean_herdr.leanctx import CtxResponse, LeanCtx
-from lean_herdr.opencode import ensure_files_dir, secret_path, session_path
 from lean_herdr.orderlog import append, read_events, state_dir, task_ids
 from lean_herdr.orders import fold, message_from
 from lean_herdr.providers import store
@@ -48,7 +48,7 @@ def created(to_agent=WORKER, description="build foo", **rest):
 
 @pytest.fixture
 def herdr(monkeypatch):
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     proc = FakeProc()
     proc.replies = {("agent", "list"): {"result": {"agents": []}}}
     return Herdr(runner=proc), proc
@@ -336,7 +336,7 @@ def test_a_blocked_worker_is_named_at_once_and_never_rung(herdr, tmp_path):
 
 
 def test_a_dialog_that_appears_while_working_ends_the_wait_in_that_round(monkeypatch, tmp_path):
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     working = {
         "result": {"agents": [{"name": WORKER, "pane_id": "w1:p6", "agent_status": "working"}]}
     }
@@ -516,7 +516,7 @@ def test_timeout_for_a_gone_worktree_creates_nothing(herdr, tmp_path, monkeypatc
     def spy_wt_switch(branch: str, *, cwd: object, runner: object = None) -> None:
         switch_calls.append(branch)
 
-    monkeypatch.setattr("lean_herdr.worktree.wt_switch", spy_wt_switch)
+    monkeypatch.setattr("lean_herdr.adapters.worktree.wt_switch", spy_wt_switch)
     clock = iter([0.0, 0.0, 99.0])
     result = wait(
         (h, proc),

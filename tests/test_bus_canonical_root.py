@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from lean_herdr.bus import canonical_root
+from lean_herdr.adapters.bus import canonical_root
 
 
 def _git(*args: str, cwd: Path) -> None:
@@ -38,7 +38,7 @@ def test_canonical_root_from_a_linked_worktree(repo_with_worktree):
 
 
 def test_canonical_root_without_a_repo_raises(tmp_path: Path):
-    from lean_herdr.bus import BusError
+    from lean_herdr.adapters.bus import BusError
 
     with pytest.raises(BusError):
         canonical_root(tmp_path)
@@ -61,7 +61,7 @@ def test_a_git_that_cannot_answer_is_git_unusable(monkeypatch, tmp_path, cause):
     `workspace_crashed:` or `models_crashed:` -- or, in `init`, next to a
     `not_a_git_repo` that sends the operator to `git init` for a missing binary.
     """
-    from lean_herdr.bus import BusError, GitUnusable
+    from lean_herdr.adapters.bus import BusError, GitUnusable
 
     def refuse(*_args, **_kwargs):
         raise cause
@@ -75,7 +75,7 @@ def test_a_git_that_cannot_answer_is_git_unusable(monkeypatch, tmp_path, cause):
 
 def test_no_repository_stays_a_plain_bus_error(tmp_path: Path):
     """git answered, and its answer was "no". That is not git being unusable."""
-    from lean_herdr.bus import BusError, GitUnusable
+    from lean_herdr.adapters.bus import BusError, GitUnusable
 
     with pytest.raises(BusError) as caught:
         canonical_root(tmp_path)

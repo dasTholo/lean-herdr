@@ -12,11 +12,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from lean_herdr.bus import BusError, canonical_root
+from lean_herdr.adapters.bus import BusError, canonical_root
+from lean_herdr.adapters.herdr import Herdr
+from lean_herdr.adapters.leanctx import LeanCtx, newest_handoff
 from lean_herdr.config import Config
 from lean_herdr.digest import render_digest, summary_token
-from lean_herdr.herdr import Herdr
-from lean_herdr.leanctx import LeanCtx, newest_handoff
 from lean_herdr.settings import (
     SETTINGS_PATH,
     SettingsError,

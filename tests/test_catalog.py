@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from lean_herdr import catalog, llm
-from lean_herdr.bus import BusError
+from lean_herdr.adapters.bus import BusError
 from lean_herdr.settings import (
     OVERLAY_PATH,
     SETTINGS_PATH,
@@ -588,7 +588,7 @@ def test_a_git_that_cannot_answer_is_named_too(monkeypatch, capsys):
     def missing(*_args, **_kwargs):
         raise FileNotFoundError(2, "No such file or directory", "git")
 
-    monkeypatch.setattr("lean_herdr.bus.subprocess.run", missing)
+    monkeypatch.setattr("lean_herdr.adapters.bus.subprocess.run", missing)
     assert catalog.main(["check"]) == 0
     answer = one_line(capsys)
     assert answer["ok"] is False

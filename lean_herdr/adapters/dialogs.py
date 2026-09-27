@@ -19,7 +19,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from lean_herdr.herdr import Herdr
+from lean_herdr.adapters.herdr import Herdr
 
 #: Where claude keeps its global state, the folder trust per project path
 #: included; `$CLAUDE_CONFIG_DIR` moves the file as it moves claude.

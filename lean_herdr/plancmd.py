@@ -18,7 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from lean_herdr.bus import BusError, canonical_root
+from lean_herdr.adapters.bus import BusError, canonical_root
+from lean_herdr.adapters.worktree import find_worktree
 from lean_herdr.dispatch import UsageError, _Parser
 from lean_herdr.orderlog import OrderLogError, read_events, state_dir, task_ids
 from lean_herdr.orders import PLAN_SLUG_RE, Order, fold
@@ -44,7 +45,6 @@ from lean_herdr.settings import (
     settings_for,
     work_roles,
 )
-from lean_herdr.worktree import find_worktree
 
 SUBCOMMANDS = ("check", "next", "show", "brief")
 

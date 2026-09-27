@@ -19,22 +19,30 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
 
-from lean_herdr import llm, opencode, openrouter
-from lean_herdr.bus import (
+from lean_herdr import llm
+from lean_herdr.adapters import opencode, openrouter
+from lean_herdr.adapters.bus import (
     BusError,
     agents_in_registry,
     canonical_root,
     parse_time,
     read_registry,
 )
-from lean_herdr.dialogs import BLOCKED, blocked_dialog, dialog_text
-from lean_herdr.herdr import (
+from lean_herdr.adapters.dialogs import BLOCKED, blocked_dialog, dialog_text
+from lean_herdr.adapters.herdr import (
     FIRST_START_TIMEOUT_MS,
     Herdr,
     timeout_ms_for,
 )
-from lean_herdr.join import resolve_agent_id
-from lean_herdr.leanctx import LeanCtx
+from lean_herdr.adapters.join import resolve_agent_id
+from lean_herdr.adapters.leanctx import LeanCtx
+from lean_herdr.adapters.worktree import (
+    WorktreeOpenFailed,
+    WorktrunkMissing,
+    anchor_pane,
+    ensure_worktree,
+    find_worktree,
+)
 
 # The write path lives next door since this file grew past comfort (plan 3g).
 # Not because it crossed the 800-production-LOC ceiling -- it never has; the
@@ -74,13 +82,6 @@ from lean_herdr.settings import (
     role_problem,
     role_prompt_path,
     settings_for,
-)
-from lean_herdr.worktree import (
-    WorktreeOpenFailed,
-    WorktrunkMissing,
-    anchor_pane,
-    ensure_worktree,
-    find_worktree,
 )
 
 #: Derived, not copied: production reads `cfg.ready_timeout_s`, so a second

@@ -53,5 +53,5 @@ def opencode_server(monkeypatch) -> Iterator[StubServer]:
     first session reach this stub. It takes any password -- `prepare` draws its own.
     """
     with serve() as stub:
-        monkeypatch.setattr("lean_herdr.opencode.free_port", lambda: stub.port)
+        monkeypatch.setattr("lean_herdr.adapters.opencode.free_port", lambda: stub.port)
         yield stub

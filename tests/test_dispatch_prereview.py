@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from lean_herdr.adapters.herdr import Herdr
 from lean_herdr.dispatch import AwaitRequest, await_task, build_parser, main, missing_flags
-from lean_herdr.herdr import Herdr
 from lean_herdr.llm import PLAN_PREREVIEW_PROMPT
 from lean_herdr.orderlog import append
 from lean_herdr.plancmd import PLAN_RULES_SUMMARY, PrereviewInput
@@ -30,7 +30,7 @@ def openrouter(text: str) -> str:
 
 @pytest.fixture
 def herdr(monkeypatch):
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     proc = FakeProc()
     proc.replies = {
         ("agent", "list"): {"result": {"agents": []}},
@@ -99,7 +99,7 @@ def llm_doubles(verdict_line: str, monkeypatch, tmp_path):
     """
     store = tmp_path / "auth.json"
     store.write_text(json.dumps({"openrouter": {"key": "k"}}))
-    monkeypatch.setattr("lean_herdr.openrouter.AUTH_PATH", store)
+    monkeypatch.setattr("lean_herdr.adapters.openrouter.AUTH_PATH", store)
     # Empty, so the store decides. Left alone, these tests read the real
     # $OPENROUTER_API_KEY of whatever machine runs them -- and one holding
     # a `"`, a backslash or a newline makes complete() refuse the key, which
@@ -180,7 +180,7 @@ def test_a_broken_pre_review_is_skipped_never_a_rejection(herdr, tmp_path, monke
     # `env={}`: dispatch passes only `runner` and `request` down, so this
     # is the one grip on the key resolution from out here. Do not
     # "simplify" it.
-    monkeypatch.setattr("lean_herdr.openrouter.AUTH_PATH", tmp_path / "absent.json")
+    monkeypatch.setattr("lean_herdr.adapters.openrouter.AUTH_PATH", tmp_path / "absent.json")
     monkeypatch.setattr("lean_herdr.llm.os.environ", {})
     result = wait(
         herdr,

@@ -165,7 +165,7 @@ def test_the_scan_reads_tracked_files_only(tracked):
     assert not any(r.startswith("docs/") for r in rels)
     assert not any(r.startswith((".pytest_cache/", "__pycache__/")) for r in rels)
     assert not (rels & EXCEPTIONS.keys())
-    assert "lean_herdr/bus.py" in rels, "the scan must actually reach the code"
+    assert "lean_herdr/adapters/bus.py" in rels, "the scan must actually reach the code"
 
 
 def test_a_protocol_token_is_not_prose():

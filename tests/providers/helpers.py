@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from lean_herdr import openrouter
+from lean_herdr.adapters import openrouter
 from lean_herdr.settings import ProvidersSettings
 
 #: `[providers].speed_weight` at 0 for every consumer: the ranking by price alone (spec B 1).

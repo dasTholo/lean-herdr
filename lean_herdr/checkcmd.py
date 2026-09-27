@@ -29,8 +29,8 @@ from pathlib import Path
 from typing import Any
 
 import lean_herdr
-from lean_herdr.bus import BusError, GitUnusable, canonical_root
-from lean_herdr.dialogs import claude_trusts
+from lean_herdr.adapters.bus import BusError, GitUnusable, canonical_root
+from lean_herdr.adapters.dialogs import claude_trusts
 from lean_herdr.dispatch import LOG_COMMANDS
 from lean_herdr.settings import (
     ORCHESTRATOR_AGENT,

@@ -10,11 +10,11 @@ from typing import Any
 
 import pytest
 
-from lean_herdr import opencode, workspace
-from lean_herdr.bus import BusError
-from lean_herdr.herdr import FIRST_START_TIMEOUT_MS, Herdr
-from lean_herdr.llm import GENERATE_EFFORT, PREREVIEW_EFFORT
-from lean_herdr.opencode import (
+from lean_herdr import workspace
+from lean_herdr.adapters import opencode
+from lean_herdr.adapters.bus import BusError
+from lean_herdr.adapters.herdr import FIRST_START_TIMEOUT_MS, Herdr
+from lean_herdr.adapters.opencode import (
     CONFIG_ENV,
     KILL_JOB_LINE,
     PASSWORD_ENV,
@@ -22,6 +22,7 @@ from lean_herdr.opencode import (
     secret_path,
     serve_line,
 )
+from lean_herdr.llm import GENERATE_EFFORT, PREREVIEW_EFFORT
 from lean_herdr.providers import store
 from lean_herdr.settings import (
     OVERLAY_PATH,
@@ -1006,7 +1007,7 @@ def test_main_names_a_git_that_cannot_answer(monkeypatch, capsys):
     def hang(*_args, **_kwargs):
         raise subprocess.TimeoutExpired(cmd=["git"], timeout=5.0)
 
-    monkeypatch.setattr("lean_herdr.bus.subprocess.run", hang)
+    monkeypatch.setattr("lean_herdr.adapters.bus.subprocess.run", hang)
     assert workspace.main(["up"]) == 0
     answer = json.loads(capsys.readouterr().out)
     assert answer["ok"] is False

@@ -40,13 +40,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from lean_herdr.export import (
+from lean_herdr.adapters.export import (
     OPENCODE_DB,
     find_entry_error,
     session_error,
     session_id_from_agent_list,
 )
-from lean_herdr.herdr import Herdr, start_agent
+from lean_herdr.adapters.herdr import Herdr, start_agent
 from lean_herdr.orderlog import lean_ctx_data_dir
 
 CONFIG_ENV = "OPENCODE_CONFIG"

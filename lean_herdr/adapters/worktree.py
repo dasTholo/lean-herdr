@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from lean_herdr.herdr import Herdr
+from lean_herdr.adapters.herdr import Herdr
 
 WT_TIMEOUT_S = 120.0
 

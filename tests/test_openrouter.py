@@ -9,7 +9,7 @@ from email.message import Message
 
 import pytest
 
-from lean_herdr import openrouter
+from lean_herdr.adapters import openrouter
 
 
 class FakeResponse(io.BytesIO):
@@ -137,7 +137,7 @@ def test_openrouter_imports_nothing_from_lean_herdr():
             sys.executable,
             "-c",
             (
-                "import lean_herdr.openrouter, sys;"
+                "import lean_herdr.adapters.openrouter, sys;"
                 "print(sorted(m for m in sys.modules if m.split('.')[0] == 'lean_herdr'))"
             ),
         ],
@@ -146,6 +146,7 @@ def test_openrouter_imports_nothing_from_lean_herdr():
         timeout=60,
         check=True,
     )
-    assert proc.stdout.strip() == "['lean_herdr', 'lean_herdr.openrouter']", (
-        proc.stdout + proc.stderr
-    )
+    assert (
+        proc.stdout.strip()
+        == "['lean_herdr', 'lean_herdr.adapters', 'lean_herdr.adapters.openrouter']"
+    ), proc.stdout + proc.stderr

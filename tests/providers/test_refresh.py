@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from lean_herdr import opencode
+from lean_herdr.adapters import opencode
 from lean_herdr.providers import observe, rank, store
 from lean_herdr.providers.observe import Measures
 from lean_herdr.providers.rank import Candidate, Ranking, should_switch

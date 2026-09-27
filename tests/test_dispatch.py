@@ -6,7 +6,17 @@ from pathlib import Path
 import pytest
 
 from lean_herdr import dispatch as dispatch_module
-from lean_herdr import opencode as opencode_module
+from lean_herdr.adapters import opencode as opencode_module
+from lean_herdr.adapters.herdr import FIRST_START_TIMEOUT_MS, Herdr, timeout_ms_for
+from lean_herdr.adapters.opencode import (
+    CONFIG_ENV,
+    KILL_JOB_LINE,
+    PASSWORD_ENV,
+    config_path,
+    secret_path,
+    serve_line,
+    session_path,
+)
 from lean_herdr.dispatch import (
     AGENT_ENV,
     AGENT_READY_TIMEOUT_S,
@@ -16,16 +26,6 @@ from lean_herdr.dispatch import (
     dispatch,
     main,
     profile_for,
-)
-from lean_herdr.herdr import FIRST_START_TIMEOUT_MS, Herdr, timeout_ms_for
-from lean_herdr.opencode import (
-    CONFIG_ENV,
-    KILL_JOB_LINE,
-    PASSWORD_ENV,
-    config_path,
-    secret_path,
-    serve_line,
-    session_path,
 )
 from lean_herdr.providers import store
 from lean_herdr.providers.hooks import Reuse
@@ -80,7 +80,7 @@ def registry() -> dict:
 
 @pytest.fixture
 def world(monkeypatch, tmp_path):
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     h_proc = FakeProc()
     h_proc.replies = {
         **STARTED,
@@ -362,10 +362,10 @@ def test_the_build_mode_reads_the_registry_the_data_dir_points_at(monkeypatch, t
     the hardcoded one let the build mode stall into `no_agent_id` on every
     non-default install, while the wait mode read the right log.
     """
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     # The hardcoded default is deliberately absent here: only the resolution
     # via the lean-ctx data dir can still find the agent.
-    monkeypatch.setattr("lean_herdr.bus.REGISTRY_PATH", tmp_path / "nowhere.json")
+    monkeypatch.setattr("lean_herdr.adapters.bus.REGISTRY_PATH", tmp_path / "nowhere.json")
     data = tmp_path / "data"
     (data / "agents").mkdir(parents=True)
     (data / "agents" / "registry.json").write_text(
@@ -959,7 +959,7 @@ def test_a_role_that_cannot_run_is_refused_before_any_pane(
         claude_settings_path(root, "builder").unlink()
     else:
         (root / "opencode.jsonc").write_text('{"agent": {"reviewer": {}}}\n', encoding="utf-8")
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     proc = FakeProc()
     monkeypatch.setattr("lean_herdr.dispatch.Herdr", lambda *a, **kw: Herdr(runner=proc))
 
@@ -1395,7 +1395,7 @@ def test_a_worktree_dispatch_hands_the_roots_claude_settings_not_the_worktrees(
     and the file dispatch() hands the agent is named by the ROLE, not by the branch-qualified
     agent name Herdr sees.
     """
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     write_role_fixture(tmp_path, "builder")
     worktree_path = tmp_path.parent / "repo.feat-auth"
     h_proc = FakeProc(
@@ -1454,7 +1454,7 @@ def test_a_worktree_without_an_anchor_pane_aborts(world):
 
 
 def test_a_missing_worktrunk_reports_worktrunk_missing(world, monkeypatch):
-    monkeypatch.setattr("lean_herdr.worktree.shutil.which", lambda _b: None)
+    monkeypatch.setattr("lean_herdr.adapters.worktree.shutil.which", lambda _b: None)
     h_proc, _ = world
     h_proc.replies = {
         ("worktree", "list"): {"result": {"source": {"repo_root": "/repo"}, "worktrees": []}},

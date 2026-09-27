@@ -4,8 +4,8 @@ from typing import Any
 
 import pytest
 
-from lean_herdr.herdr import Herdr
-from lean_herdr.worktree import (
+from lean_herdr.adapters.herdr import Herdr
+from lean_herdr.adapters.worktree import (
     WorktreeOpenFailed,
     WorktreeTarget,
     WorktrunkMissing,
@@ -99,7 +99,7 @@ def real_worktree_open_reply(
 
 @pytest.fixture
 def h(monkeypatch) -> tuple[Herdr, FakeProc]:
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     proc = FakeProc()
     return Herdr(runner=proc), proc
 
@@ -132,7 +132,7 @@ def test_new_worktree_is_created_and_registered_at_repo_root(h, monkeypatch):
             workspace_id="w2", branch="feat/auth", path="/repo.feat-auth"
         ),
     }
-    monkeypatch.setattr("lean_herdr.worktree.shutil.which", lambda _b: "/usr/bin/wt")
+    monkeypatch.setattr("lean_herdr.adapters.worktree.shutil.which", lambda _b: "/usr/bin/wt")
     wt_calls: list[list[str]] = []
 
     def wt_runner(cmd, **kwargs):
@@ -167,13 +167,13 @@ def test_new_worktree_is_created_and_registered_at_repo_root(h, monkeypatch):
 def test_without_wt_it_is_a_clear_error(h, monkeypatch):
     herdr, proc = h
     proc.replies = {("worktree", "list"): EMPTY_LISTING}
-    monkeypatch.setattr("lean_herdr.worktree.shutil.which", lambda _b: None)
+    monkeypatch.setattr("lean_herdr.adapters.worktree.shutil.which", lambda _b: None)
     with pytest.raises(WorktrunkMissing):
         ensure_worktree("feat/auth", herdr=herdr, cwd="/repo")
 
 
 def test_wt_switch_without_a_path_in_the_reply_is_none(monkeypatch):
-    monkeypatch.setattr("lean_herdr.worktree.shutil.which", lambda _b: "/usr/bin/wt")
+    monkeypatch.setattr("lean_herdr.adapters.worktree.shutil.which", lambda _b: "/usr/bin/wt")
     assert wt_switch("f", cwd="/repo", runner=lambda *a, **k: Completed(stdout="{}")) is None
 
 
@@ -205,7 +205,7 @@ def test_failed_worktree_open_is_an_error_not_a_target(h, monkeypatch):
         ("worktree", "list"): EMPTY_LISTING,
         ("worktree", "open"): {"error": {"code": "linked_worktree_source"}},
     }
-    monkeypatch.setattr("lean_herdr.worktree.shutil.which", lambda _b: "/usr/bin/wt")
+    monkeypatch.setattr("lean_herdr.adapters.worktree.shutil.which", lambda _b: "/usr/bin/wt")
     runner = lambda *a, **k: Completed(stdout=json.dumps({"path": "/repo.feat-auth"}))
     with pytest.raises(WorktreeOpenFailed, match="linked_worktree_source"):
         ensure_worktree("feat/auth", herdr=herdr, cwd="/repo", runner=runner)
@@ -263,7 +263,7 @@ def test_wt_switch_passes_base_at_by_default(monkeypatch):
     (here: the role prompts, without which a worker starts without a prompt
     and never reports back).
     """
-    monkeypatch.setattr("lean_herdr.worktree.shutil.which", lambda _b: "/usr/bin/wt")
+    monkeypatch.setattr("lean_herdr.adapters.worktree.shutil.which", lambda _b: "/usr/bin/wt")
     calls: list[list[str]] = []
 
     def runner(cmd, **kwargs):
@@ -275,7 +275,7 @@ def test_wt_switch_passes_base_at_by_default(monkeypatch):
 
 
 def test_wt_switch_base_is_overridable(monkeypatch):
-    monkeypatch.setattr("lean_herdr.worktree.shutil.which", lambda _b: "/usr/bin/wt")
+    monkeypatch.setattr("lean_herdr.adapters.worktree.shutil.which", lambda _b: "/usr/bin/wt")
     calls: list[list[str]] = []
 
     def runner(cmd, **kwargs):

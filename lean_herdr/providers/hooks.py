@@ -15,10 +15,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from lean_herdr import opencode, openrouter
-from lean_herdr.bus import BusError, agents_in_registry, read_registry
-from lean_herdr.herdr import Herdr
-from lean_herdr.join import resolve_agent_id
+from lean_herdr.adapters import opencode, openrouter
+from lean_herdr.adapters.bus import BusError, agents_in_registry, read_registry
+from lean_herdr.adapters.herdr import Herdr
+from lean_herdr.adapters.join import resolve_agent_id
 from lean_herdr.providers import observe, rank, store
 from lean_herdr.settings import (
     SETTINGS_PATH,

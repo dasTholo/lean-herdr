@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from lean_herdr.herdr import (
+from lean_herdr.adapters.herdr import (
     AGENT_START_ATTEMPTS,
     AGENT_START_INTERVAL_S,
     AGENT_START_REFUSAL_S,
@@ -24,7 +24,7 @@ from tests.doubles import Clock, Completed, FakeProc, ScriptedProc, which_stub
 
 @pytest.fixture
 def fake(monkeypatch) -> FakeProc:
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     return FakeProc()
 
 
@@ -99,7 +99,7 @@ def test_pane_split_with_target_pane_lands_in_foreign_workspace(fake):
 
 
 def test_ratio_appears_only_when_set(monkeypatch):
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     fake = FakeProc()
     h = Herdr(runner=fake)
     h.pane_split("/repo")
@@ -169,7 +169,7 @@ def test_agent_prompt_with_wait_and_timeout(fake):
 
 
 def test_missing_binary_returns_empty_dict(monkeypatch):
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(False))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(False))
     fake = FakeProc()
     assert Herdr(runner=fake).agent_list() == []
     assert fake.calls == [], "without a binary, no call may happen"
@@ -181,7 +181,7 @@ def test_timeout_becomes_empty_dict(fake):
 
 
 def test_broken_json_becomes_empty_dict(monkeypatch):
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
 
     def runner(cmd, **kwargs):
         return Completed(stdout="<html>nope</html>")
@@ -217,9 +217,9 @@ def test_run_still_answers_every_failure_path_with_an_empty_dict(monkeypatch):
     exceptions`, and the returncode the private half now hands back may not
     leak an exception or a non-dict through the public one.
     """
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(False))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(False))
     assert Herdr(runner=FakeProc()).run("agent", "list") == {}
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     assert Herdr(runner=FakeProc(raises=OSError(2, "no herdr"))).run("agent") == {}
     timeout = subprocess.TimeoutExpired(cmd=["herdr"], timeout=1)
     assert Herdr(runner=FakeProc(raises=timeout)).run("agent") == {}
@@ -230,7 +230,7 @@ def test_run_still_answers_every_failure_path_with_an_empty_dict(monkeypatch):
 
 
 def test_agent_start_returns_at_once_when_herdr_says_yes(monkeypatch):
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     proc = StartProc(0)
     naps: list[float] = []
     reply = Herdr(runner=proc).agent_start("orch", kind="opencode", pane="w8:p5", sleep=naps.append)
@@ -241,7 +241,7 @@ def test_agent_start_returns_at_once_when_herdr_says_yes(monkeypatch):
 
 def test_agent_start_retries_the_pane_that_is_not_a_shell_yet(monkeypatch):
     """Measured 2026-09-04: the refusal lands at 0.0 s and one repeat clears it."""
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     proc = StartProc(1, 0)
     naps: list[float] = []
     reply = Herdr(runner=proc).agent_start("orch", kind="opencode", pane="w8:p5", sleep=naps.append)
@@ -254,7 +254,7 @@ def test_agent_start_gives_up_after_the_bound(monkeypatch):
     """A PERMANENT refusal -- an invalid name, an unknown kind -- answers
     exactly like the transient one: exit 1, nothing on stdout. Without the
     bound the wrapper would repeat it forever."""
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     proc = StartProc(1)
     naps: list[float] = []
     assert (
@@ -270,7 +270,7 @@ def test_agent_start_does_not_retry_when_no_process_ran_at_all(monkeypatch):
     Same for a missing binary. Those paths carry the sentinel returncode, not
     a refusal, and the loop tells them apart by its sign.
     """
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     proc = FakeProc(raises=subprocess.TimeoutExpired(cmd=["herdr"], timeout=1))
     naps: list[float] = []
     assert (
@@ -308,7 +308,7 @@ def test_the_timeout_is_passed_through_and_becomes_the_subprocess_budget(
     monkeypatch,
 ):
     """Herdr's own wait, and our budget derived from it -- not beside it."""
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     seen: dict[str, Any] = {}
 
     def runner(cmd: list[str], **kwargs: Any) -> Completed:
@@ -332,7 +332,7 @@ def test_the_timeout_is_passed_through_and_becomes_the_subprocess_budget(
 
 def test_without_a_timeout_nothing_changes_at_all(monkeypatch):
     """The callers that pass none keep today's behaviour, byte for byte."""
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     seen: dict[str, Any] = {}
 
     def runner(cmd: list[str], **kwargs: Any) -> Completed:
@@ -351,7 +351,7 @@ def test_a_start_that_sat_out_its_budget_is_not_repeated(monkeypatch):
     own `--timeout` answers after the whole budget, in exactly the same
     shape. Only the fast one is what AGENT_START_ATTEMPTS exists for.
     """
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     clock = Clock()
     proc = ScriptedProc(
         clock=clock,
@@ -390,7 +390,7 @@ def _helper(proc: Any, clock: Clock) -> dict[str, Any]:
 
 
 def test_a_start_that_works_costs_neither_a_key_nor_a_second_attempt(monkeypatch):
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     clock = Clock()
     proc = ScriptedProc(clock=clock, script={("agent", "start"): (3.4, [STARTED])})
     assert _helper(proc, clock) == {"ok": True, "reply": STARTED}
@@ -400,7 +400,7 @@ def test_a_start_that_works_costs_neither_a_key_nor_a_second_attempt(monkeypatch
 
 def test_a_hung_start_is_aborted_and_the_second_attempt_carries_it(monkeypatch):
     """The measured cure: `ctrl+c`, then the very same start in 3.4 s."""
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     clock = Clock()
     proc = ScriptedProc(
         clock=clock,
@@ -429,7 +429,7 @@ def test_free_pane_sends_both_keys_before_it_may_end_on_an_empty_agent_list(monk
     `ctrl+c`. Regression for the bug where PANE_FREE_TIMEOUT_S and the
     second key were dead code on exactly this path.
     """
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     clock = Clock()
     proc = ScriptedProc(
         clock=clock,
@@ -444,7 +444,7 @@ def test_free_pane_sends_both_keys_before_it_may_end_on_an_empty_agent_list(monk
 
 def test_a_refusal_is_named_at_once_and_costs_no_second_attempt(monkeypatch):
     """0.0 s is Herdr saying no -- a name it does not know, a kind it has not."""
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     clock = Clock()
     proc = ScriptedProc(clock=clock, script={("agent", "start"): (0.0, [{}])})
     assert _helper(proc, clock) == {"ok": False, "error": "agent_start_failed"}
@@ -453,7 +453,7 @@ def test_a_refusal_is_named_at_once_and_costs_no_second_attempt(monkeypatch):
 
 def test_a_second_attempt_that_fails_too_is_opencode_stuck(monkeypatch):
     """The honest exit of the residual risk: `ctrl+c` may not reach it."""
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     clock = Clock()
     proc = ScriptedProc(
         clock=clock,
@@ -480,7 +480,7 @@ def test_without_a_retry_budget_the_hang_is_reported_at_once(monkeypatch):
     Nothing is aborted on this path -- `free_pane` is never called, and
     the hung process just keeps running (M17).
     """
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     clock = Clock()
     proc = ScriptedProc(clock=clock, script={("agent", "start"): (6.0, [{}])})
     assert start_agent(
@@ -506,7 +506,7 @@ def test_a_small_first_budget_is_floored_to_the_refusal_threshold(monkeypatch):
     refusal and gets repeated AGENT_START_ATTEMPTS times inside
     `agent_start` -- the very cost the threshold exists to prevent.
     """
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     clock = Clock()
     calls: list[list[str]] = []
 
@@ -545,7 +545,7 @@ REFUSED_WITH_BODY = Completed(returncode=1, stdout=PANE_BUSY)
 
 def test_a_failure_that_wrote_to_stdout_is_still_no_reply(monkeypatch):
     """The exit code decides what a start answered, never the body."""
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     clock = Clock()
     proc = ScriptedProc(
         clock=clock,
@@ -567,7 +567,7 @@ def test_a_failure_that_wrote_to_stdout_is_still_no_reply(monkeypatch):
 
 def test_the_loop_falls_through_to_nothing_too(monkeypatch):
     """The other exit from the retry loop must answer `{}` just the same."""
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     clock = Clock()
     proc = ScriptedProc(
         clock=clock,
@@ -597,7 +597,7 @@ def test_a_hang_that_answered_with_a_body_is_still_opencode_stuck(monkeypatch):
     the very bug this branch set out to remove, under the wrong one of the
     three names.
     """
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     clock = Clock()
     proc = ScriptedProc(
         clock=clock,
@@ -629,7 +629,7 @@ def test_agent_read_answers_empty_text_when_herdr_refuses(fake):
 
 def test_a_blocked_first_attempt_is_named_before_any_key_goes_into_the_pane(monkeypatch):
     """`ctrl+c` into a dialog is an answer -- the question comes first, and nothing follows it."""
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     clock = Clock()
     proc = ScriptedProc(clock=clock, script={("agent", "start"): (12.0, [{}, STARTED])})
     asked: list[str] = []
@@ -660,7 +660,7 @@ def test_a_blocked_first_attempt_is_named_before_any_key_goes_into_the_pane(monk
 
 def test_a_dialog_behind_the_second_attempt_is_named_too(monkeypatch):
     """A hang, then a dialog on the retry: a human's question, not `opencode_stuck`."""
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     clock = Clock()
     proc = ScriptedProc(
         clock=clock,
@@ -696,7 +696,7 @@ def test_a_dialog_behind_the_second_attempt_is_named_too(monkeypatch):
 
 
 def test_without_a_dialog_the_hung_start_keeps_its_second_attempt(monkeypatch):
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     clock = Clock()
     proc = ScriptedProc(
         clock=clock,

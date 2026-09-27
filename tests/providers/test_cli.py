@@ -4,8 +4,9 @@ import json
 
 import pytest
 
-from lean_herdr import cli, opencode, openrouter
-from lean_herdr.herdr import Herdr
+from lean_herdr import cli
+from lean_herdr.adapters import opencode, openrouter
+from lean_herdr.adapters.herdr import Herdr
 from lean_herdr.providers import cli as providers_cli
 from lean_herdr.providers import observe, store
 from lean_herdr.providers.observe import Measures
@@ -48,7 +49,7 @@ def run(command, root, no_auth, db, *, cfg=None, request=None, env=KEY_ENV, herd
 
 @pytest.fixture
 def herdr_down(monkeypatch):
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(False))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(False))
     return Herdr(runner=FakeProc())
 
 
@@ -139,7 +140,7 @@ def test_check_names_a_running_pane_whose_loaded_order_differs(
         store.open_load(con, "builder-gone", "builder", DEEPSEEK, "novita/fp8", at=5.0)
         store.open_load(con, "builder-same", "builder", DEEPSEEK, "gmicloud/fp8", at=5.0)
     con.close()
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     proc = FakeProc(
         replies={
             ("agent", "list"): {
@@ -218,7 +219,7 @@ def test_without_a_herdr_that_answers_every_open_row_counts(
         store.open_load(con, "builder-feat", "builder", DEEPSEEK, "novita/fp8", at=5.0)
         store.open_load(con, "builder-gone", "builder", DEEPSEEK, "novita/fp8", at=5.0)
     con.close()
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(on_path))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(on_path))
     silent = FakeProc(default=Completed(returncode=1, stderr="no herdr server"))
     answer = run("check", tmp_path, no_auth, no_opencode_db, herdr=Herdr(runner=silent))
     pending = answer["consumers"][0]["reload_pending"]
@@ -234,7 +235,7 @@ def test_a_herdr_that_lists_no_agent_leaves_no_row_pending(
     with store.transaction(con):
         store.open_load(con, "builder-gone", "builder", DEEPSEEK, "novita/fp8", at=5.0)
     con.close()
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     idle = FakeProc(replies={("agent", "list"): {"result": {"agents": []}}})
     answer = run("check", tmp_path, no_auth, no_opencode_db, herdr=Herdr(runner=idle))
     assert answer["consumers"][0]["reload_pending"] == []

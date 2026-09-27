@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from lean_herdr.join import (
+from lean_herdr.adapters.join import (
     agent_id_for_pid,
     pane_for_agent,
     process_ancestors,

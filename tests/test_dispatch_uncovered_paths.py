@@ -7,7 +7,7 @@
    exercised; the only main() test in test_dispatch.py covers exclusively
    the crash-before-construction path.
 3. wait_for_agent_id() -- and with it Herdr.pane_process_info() and the PID
-   join in lean_herdr.join -- was never run for real; every test in
+   join in lean_herdr.adapters.join -- was never run for real; every test in
    test_dispatch.py injects `waiter=lambda *a, **kw: agent_id`.
 4. The `pane_split_failed` branch is reachable but had no dedicated unit
    test.
@@ -23,13 +23,13 @@ from pathlib import Path
 
 import pytest
 
+from lean_herdr.adapters.herdr import Herdr
 from lean_herdr.dispatch import (
     DispatchRequest,
     dispatch,
     main,
     wait_for_agent_id,
 )
-from lean_herdr.herdr import Herdr
 from tests.doubles import FakeProc, agent_started, which_stub, write_role_fixture
 
 ROOT = Path("/repo")
@@ -57,7 +57,7 @@ def make_registry() -> dict:
 
 @pytest.fixture
 def world(monkeypatch, tmp_path):
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     h_proc = FakeProc()
     h_proc.replies = {
         **STARTED,
@@ -113,7 +113,7 @@ def test_main_success_path_never_touches_a_real_subprocess(monkeypatch, tmp_path
     monkeypatch.setattr("subprocess.run", _forbidden)
     monkeypatch.setattr("subprocess.Popen", _forbidden)
 
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     root = tmp_path / "repo"
     write_role_fixture(root, "builder")
     monkeypatch.setattr("lean_herdr.dispatch.canonical_root", lambda *a, **kw: root)
@@ -147,11 +147,11 @@ def test_main_success_path_never_touches_a_real_subprocess(monkeypatch, tmp_path
 
 def test_wait_for_agent_id_runs_the_real_pid_join(monkeypatch, tmp_path):
     """Runs wait_for_agent_id() for real: Herdr.pane_process_info() and the
-    PID join in lean_herdr.join.resolve_agent_id() actually execute here,
+    PID join in lean_herdr.adapters.join.resolve_agent_id() actually execute here,
     unlike in test_dispatch.py where `waiter=lambda *a, **kw: agent_id`
     bypasses all of it.
     """
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     h_proc = FakeProc()
     h_proc.replies = {
         ("agent", "list"): {"result": {"agents": [{"name": "builder", "pane_id": "w1:p6"}]}},
@@ -176,7 +176,7 @@ def test_wait_for_agent_id_runs_the_real_pid_join(monkeypatch, tmp_path):
 
 def test_the_waiter_passes_over_the_agent_id_it_was_told_to_exclude(monkeypatch, tmp_path):
     """After a reload the old lean-ctx entry outlives its process: only another id is the new one."""
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     h_proc = FakeProc()
     h_proc.replies = {
         ("agent", "list"): {"result": {"agents": [{"name": "builder", "pane_id": "w1:p6"}]}},
@@ -204,7 +204,7 @@ def test_the_waiter_passes_over_the_agent_id_it_was_told_to_exclude(monkeypatch,
 
 
 def test_an_excluded_id_alone_runs_into_the_deadline(monkeypatch, tmp_path):
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     h_proc = FakeProc()
     h_proc.replies = {
         ("agent", "list"): {"result": {"agents": [{"name": "builder", "pane_id": "w1:p6"}]}},
@@ -231,7 +231,7 @@ def test_an_excluded_id_alone_runs_into_the_deadline(monkeypatch, tmp_path):
 
 def test_wait_for_agent_id_returns_none_when_no_pane_ever_appears(monkeypatch):
     """The 'not found' branch: no existing test drives this to completion."""
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     h_proc = FakeProc()
     h_proc.replies = {("agent", "list"): {"result": {"agents": []}}}
 
@@ -253,7 +253,7 @@ def test_wait_for_agent_id_returns_none_when_no_pane_ever_appears(monkeypatch):
 
 def test_an_unreadable_registry_does_not_end_the_readiness_wait(monkeypatch, tmp_path):
     """A broken registry must run into the timeout, not out of the function."""
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     broken = tmp_path / "registry.json"
     broken.write_text("{not json", encoding="utf-8")
     proc = FakeProc()
@@ -282,7 +282,7 @@ def test_dispatch_reports_pane_split_failed_when_herdr_gives_no_pane(monkeypatch
     pane_split_failed in the result -- and thus in the JSON line main()
     writes -- not silently continue or crash.
     """
-    monkeypatch.setattr("lean_herdr.herdr.shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     h_proc = FakeProc()
     h_proc.replies = {
         ("agent", "list"): {"result": {"agents": []}},
