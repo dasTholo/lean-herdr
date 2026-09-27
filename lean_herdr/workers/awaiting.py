@@ -25,7 +25,7 @@ from lean_herdr.orders.ordercmd import order_result
 from lean_herdr.orders.orderlog import OrderLogError, read_events, state_dir
 from lean_herdr.orders.orders import Order, fold, message_from
 from lean_herdr.settings import LlmSettings, RoleSettings
-from lean_herdr.workers.dispatch import DEFAULT_TIMEOUT_MS, agent_name
+from lean_herdr.workers.dispatch import DEFAULT_TIMEOUT_MS, agent_name, raw_agent_list
 
 #: The wait mode asks the file, not the CLI: no process start per round.
 POLL_INTERVAL_S = 1.0
@@ -76,17 +76,6 @@ def verdict(message: str | None) -> str | None:
     lines = (message or "").lstrip().splitlines()
     hit = VERDICT_RE.match(lines[0]) if lines else None
     return hit.group(1) if hit else None
-
-
-def _listing(herdr: Herdr) -> list[dict[str, Any]] | None:
-    """This round's `herdr agent list` -- None when herdr did not answer (M5).
-
-    Raw, like `start_orchestrator`'s `workspace list`: `Herdr.agent_list()` turns a dead
-    socket into `[]`, which would read as every agent gone.
-    """
-    result = herdr.run("agent", "list").get("result")
-    agents = result.get("agents") if isinstance(result, dict) else None
-    return [a for a in agents if isinstance(a, dict)] if isinstance(agents, list) else None
 
 
 def _worker_root(worktree: str | None, *, herdr: Herdr, root: Path) -> Path:
@@ -267,7 +256,8 @@ def await_task(
             # A 4) -- a pane closed by hand, a crash, a worker never built. The same listing
             # tells a dialog, BEFORE the bell: `agent prompt` types into the pane, and typed
             # into a dialog it would answer it.
-            listing = _listing(herdr)
+            # Raw: `Herdr.agent_list()` turns a dead socket into `[]`, every agent gone.
+            listing = raw_agent_list(herdr)
             if listing is not None:
                 entry = next((a for a in listing if a.get("name") == name), None)
                 missing = 0 if entry is not None else missing + 1

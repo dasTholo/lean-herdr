@@ -414,17 +414,19 @@ def remember_branch(
     }
 
 
-def _raw_agent_list(herdr: Herdr) -> list[dict[str, Any]] | None:
-    """`agent list`, read raw. None means herdr gave no valid answer -- no list at all
-    under `result.agents` -- never confused with a real, possibly empty, list.
+def raw_agent_list(herdr: Herdr) -> list[dict[str, Any]] | None:
+    """`agent list`, read raw, its entries that are objects. None means herdr gave no valid
+    answer -- no list at all under `result.agents` -- never confused with a real, possibly
+    empty, list.
 
-    `agent_list()` (herdr.py:335-337) flattens "server dead" and "zero agents" onto
-    the same `[]` via `agents or ()`; only the raw reply tells the two apart, the same
-    way `start_orchestrator` reads `workspace list` raw (workspace.py:164/173).
+    `agent_list()` flattens "server dead" and "zero agents" onto the same `[]` via
+    `agents or ()`; only the raw reply tells the two apart, the same way
+    `start_orchestrator` reads `workspace list` raw. `dispatch close` and the wait mode's
+    rounds (M5) read it here.
     """
     node = herdr.run("agent", "list").get("result")
     agents = node.get("agents") if isinstance(node, dict) else None
-    return agents if isinstance(agents, list) else None
+    return [a for a in agents if isinstance(a, dict)] if isinstance(agents, list) else None
 
 
 def close_worktree(
@@ -446,13 +448,13 @@ def close_worktree(
     """
     roles = set(work_roles(raw).values()) | set(raw.get("roles") or {})
     names = {agent_name(role, branch, settings=settings_for(role, raw)) for role in roles}
-    agents = _raw_agent_list(herdr)
+    agents = raw_agent_list(herdr)
     if agents is None:
         return {"ok": False, "error": "no_herdr_server"}
     hits = {
         str(a["pane_id"]): str(a["name"])
         for a in agents
-        if isinstance(a, dict) and a.get("name") in names and a.get("pane_id")
+        if a.get("name") in names and a.get("pane_id")
     }
     if not hits:
         return {"ok": True, "closed": []}
