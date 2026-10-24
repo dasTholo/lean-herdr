@@ -172,3 +172,21 @@ def test_the_builder_hands_the_orders_commit_message_over_as_a_hint():
         "empty: a stale hint would become the subject of a later commit or squash."
     ) in text
     assert "You do not pass `-m`" in text
+
+
+@pytest.mark.parametrize("name", WORKERS)
+def test_every_worker_proves_ctx_shell_before_any_work(name):
+    """The start check of spec 0b: `ctx_shell` first, one schema load, then `fail` -- never Bash."""
+    text = _text(name)
+    for part in (
+        "Your first action, before step 1: call `ctx_shell` with `echo ready`.",
+        (
+            "Every `lean-herdr` call and every `wt step diff` runs through `ctx_shell` with "
+            "`raw=true`: their JSON and their diffs must arrive verbatim,"
+        ),
+        "`ToolSearch` with `select:mcp__lean-ctx__ctx_shell`",
+        "with the exact error text, and do no work.",
+        "Bash is no fallback:",
+        '"ctx_shell is not loadable, so I use Bash" is forbidden.',
+    ):
+        assert part in text, part

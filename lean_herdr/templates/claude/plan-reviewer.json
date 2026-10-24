@@ -1,6 +1,7 @@
 {
   "language": "English",
   "permissions": {
+    "allow": ["mcp__lean-ctx__*"],
     "deny": [
       "Edit",
       "Write",

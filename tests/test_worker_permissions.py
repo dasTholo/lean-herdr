@@ -60,6 +60,10 @@ CLAUDE_WRITERS = (
     "mcp__lean-ctx__ctx_refactor",
 )
 
+#: lean-ctx's tools under Claude Code's names. Every claude worker reaches them without a
+#: prompt nobody answers -- `ctx_shell` above all, which runs every shell step (spec 0b).
+LEAN_CTX_ALL = "mcp__lean-ctx__*"
+
 #: What stays a human gesture, whatever a role may otherwise run (plan spec 5.3).
 PUSH_AND_MERGE = ("Bash(git push:*)", "Bash(wt merge:*)", "Bash(wt step push:*)")
 
@@ -369,7 +373,7 @@ def test_the_shared_claude_list_holds_no_writing_form_of_lint_or_format(gate_roo
 
 def test_the_claude_builder_carries_the_writing_forms_itself(gate_root):
     rules = claude_rules("builder", "allow", gate_root)
-    assert rules == list(writing_forms(gate_values(gate_root)))
+    assert rules == [*writing_forms(gate_values(gate_root)), LEAN_CTX_ALL]
 
 
 def test_both_runtimes_hand_the_task_reviewer_the_same_done_bar(gate_root):
@@ -651,3 +655,8 @@ def test_no_v1_key_and_no_ask_is_left(gate_root):
     for role in ROLES:
         effects = {rule["effect"] for rule in rules(role, gate_root)}
         assert effects <= {"allow", "deny"}, f"{role}: {effects}"
+
+
+@pytest.mark.parametrize("role", WORKERS)
+def test_every_claude_worker_may_call_lean_ctx_without_a_prompt(role, gate_root):
+    assert LEAN_CTX_ALL in claude_rules(role, "allow", gate_root), f"claude/{role}.json"
