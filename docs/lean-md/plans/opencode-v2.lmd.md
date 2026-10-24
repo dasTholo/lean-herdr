@@ -1291,7 +1291,10 @@ Run: `uv run pytest -q tests/test_policy_adapter.py tests/test_initcmd.py tests/
 
 @call verify("lean_herdr/templates/lean-ctx-policy/index.js lean_herdr/workspace/templating.py")
 @call bar("lean_herdr/workspace/templating.py tests/test_policy_adapter.py tests/test_initcmd.py tests/test_templating.py")
-@call commit("lean_herdr/templates/lean-ctx-policy/index.js lean_herdr/templates/lean-ctx-policy.js lean_herdr/workspace/templating.py .opencode/plugins/lean-ctx-policy/index.js .opencode/plugins/lean-ctx-policy.js .lean-ctx/lean-herdr/templates.lock.json tests/test_policy_adapter.py tests/test_initcmd.py tests/test_templating.py", "feat(opencode): port the lean-ctx policy plugin to the v2 API")
+`lean_herdr/templates/lean-ctx-policy.js` steht nicht im `git add` unten: `git mv` aus Step 2 hat seine Entfernung
+schon gestaget, und `git add` auf einen Pfad, der weder im Index noch auf der Platte liegt, bricht ab.
+
+@call commit("lean_herdr/templates/lean-ctx-policy/index.js lean_herdr/workspace/templating.py .opencode/plugins/lean-ctx-policy/index.js .opencode/plugins/lean-ctx-policy.js .lean-ctx/lean-herdr/templates.lock.json tests/test_policy_adapter.py tests/test_initcmd.py tests/test_templating.py", "feat(opencode): port the lean-ctx policy plugin to the v2 API")
 @phase-end
 
 @phase "task-4"
@@ -1425,7 +1428,8 @@ Run: `uv run pytest -q tests/providers/test_refresh.py` — Expected: PASS.
 ### Step 3 — M6
 
 §7 M6 „keine Abweichung“: Schritt entfällt, `lean_herdr/adapters/opencode.py` und `tests/test_opencode.py` bleiben
-unberührt, die Commit-Zeile unten nennt nur die ersten beiden Dateien.
+unberührt; dass die Commit-Zeile sie nennt, schadet nicht (`git add` einer unveränderten, versionierten Datei
+staget nichts).
 
 Sonst je Abweichung: zuerst ein Test in `tests/test_opencode.py` gegen den `StubServer` (`@search StubServer
 tests/test_opencode.py`), der die gemessene 2.1.3-Form liefert und das bestehende Verhalten der betroffenen
