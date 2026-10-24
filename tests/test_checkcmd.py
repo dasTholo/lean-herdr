@@ -769,9 +769,13 @@ def test_check_changes_nothing_and_runs_nothing_that_writes(monkeypatch, repo, s
         ("allow", "lean-herdr"),
         ("approvals", "add"),
         ("plugin", "link"),
-        ("opencode", "debug"),
+        ("integration", "install"),
     ):
         assert not proc.called_with(*forbidden), proc.flat()
+    # the one sanctioned opencode call is the version read of the machine report
+    assert not any("opencode" in c for c in proc.calls if c != ["opencode", "--version"]), (
+        proc.flat()
+    )
 
 
 def test_outside_a_repository_there_is_no_root_and_an_error(monkeypatch, snapshot):
