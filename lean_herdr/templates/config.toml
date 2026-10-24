@@ -19,17 +19,16 @@
 # kind  = "opencode"   # claude | opencode -- built-in for THIS role only
 # model = ""           # empty: the first session takes the server's default model;
 #                      # `dispatch orchestrator` still needs --model or this key
-# model = "openrouter/xiaomi/mimo-v2.6-pro"  # instead of "": tested, see README
+# model = "openrouter/xiaomi/mimo-v2.6-flash"  # instead of "": suggested, see README
 
 # [roles.builder]
 # kind  = "claude"     # workers have no built-in kind -- say it here or
 # model = "sonnet"     # pass --kind/--model on every dispatch
 
 # [roles.reviewer]
-# kind  = "opencode"
-# model = ""           # a DIFFERENT model than the builder: different
+# kind  = "claude"
+# model = "opus"       # a DIFFERENT model than the builder: different
 #                      # blind spots is the whole point of the second pass
-# model = "openrouter/xiaomi/mimo-v2.6-pro"  # instead of "": tested, see README
 # shares_reviewed_model = false  # true: a role it reviews shares its model, meant
 
 # [roles.plan-writer]
@@ -39,6 +38,7 @@
 # [roles.plan-reviewer]
 # kind  = "opencode"
 # model = ""           # a DIFFERENT model than the plan writer
+# model = "openrouter/xiaomi/mimo-v2.6-pro"  # instead of "": suggested, see README
 # shares_reviewed_model = false  # true: the plan writer shares its model, meant
 
 # [routing] names the role behind each kind of work: `lean-herdr dispatch

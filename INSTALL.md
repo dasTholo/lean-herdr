@@ -19,8 +19,18 @@ Herdr installs no toolchains — these things must be present:
 | `python3` | runs the Claude-Code hooks of the policy adapter | your distribution |
 | `worktrunk` (`wt`) >= 0.75.0 | one worktree per branch, merge, cleanup | `cargo install worktrunk` |
 | Herdr plugin `devashish2203/herdr-worktrunk` | optional: `dispatch` needs it no longer -- lean-herdr runs no `herdr worktree open`, and `wt switch` opens no workspace (measured); it needs `fzf` and `jq` | `herdr plugin install devashish2203/herdr-worktrunk` |
-| `opencode` >= 2.0.6 | orchestrator and reviewer; every pane runs its own `opencode serve` (measured on 2.0.6) | see the opencode project |
+| `opencode` >= 2.1.3 | orchestrator and plan reviewer; every pane runs its own `opencode serve` (measured on 2.1.3); 1.x and 2.0.x are not supported | see the opencode project |
 | Claude Code >= 2.1.252 | builder | see the Claude Code project |
+
+herdr ships an integration per agent runtime that reports `working`, `idle` and `blocked` for a pane --
+`dispatch --await` and the blocked-dialog escalation build on it. Keep both current after every herdr
+update:
+
+    herdr integration install opencode
+    herdr integration install claude
+
+`lean-herdr workspace check` warns about an outdated integration, and about a missing one for a runtime
+a role of the project runs on.
 
 ## Approvals
 
@@ -83,10 +93,10 @@ your other projects. The generator is repo-agnostic: it only formats what
 worktrunk hands it on stdin. `lean-herdr workspace check` says whether the
 effective command is this one.
 
-worktrunk also knows `[projects."<id>"]` blocks. Whether
-`commit.generation.command` is allowed inside one is untested; if it were, the
-generator could be scoped to this repository instead of the whole machine.
-The machine-wide line works either way and stays the recommendation.
+worktrunk also knows `[projects."<id>"]` blocks, and a `commit.generation.command` inside the one for
+this repository counts: `lean-herdr workspace check` reads it before the machine-wide line, so the
+generator can be scoped to one repository. A key with `*` is not evaluated. The machine-wide line works
+everywhere and stays the recommendation.
 
 The key is read from `$OPENROUTER_API_KEY`, else from opencode's own store at
 `~/.local/share/opencode/auth.json`. With neither, commits fall back to file

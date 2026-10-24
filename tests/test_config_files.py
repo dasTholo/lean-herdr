@@ -100,8 +100,25 @@ def test_install_names_every_runtime_dependency():
         "`lean-md` >= 0.2.4",
         "pylsp",
         "eight verbs",
+        "`opencode` >= 2.1.3",
+        "herdr integration install opencode",
     ):
         assert requirement in text, f"INSTALL.md does not name {requirement!r}"
+
+
+def test_readme_names_the_rights_under_opencode_and_the_upgrade():
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    for requirement in (
+        "opencode 2.1.3",
+        "external_directory",
+        ".opencode/plugins/lean-ctx-policy/index.js",
+        "lean-herdr workspace init --update",
+        "herdr integration install opencode",
+        "herdr integration install claude",
+        "wt config plugins opencode install",
+    ):
+        assert requirement in text, f"README does not name {requirement!r}"
+    assert ".opencode/plugins/lean-ctx-policy.js" not in text
 
 
 def test_readme_names_the_work_order_path():

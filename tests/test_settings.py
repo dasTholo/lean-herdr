@@ -996,10 +996,15 @@ def test_the_template_documents_every_providers_key_at_its_default():
     assert providers_settings(data) == ProvidersSettings()
 
 
-def test_the_template_suggests_mimo_pro_for_the_orchestrator_and_the_reviewer_alone():
-    """Commented out: without a config every role keeps the server's default (spec B 10)."""
+def test_the_template_suggests_one_model_per_role():
+    """Commented out: without a config every role keeps the server's default (spec B 10, opencode-v2 V8)."""
     template = Path(__file__).resolve().parents[1] / "lean_herdr" / "templates" / "config.toml"
     blocks = template.read_text(encoding="utf-8").split("\n\n")
-    line = '# model = "openrouter/xiaomi/mimo-v2.6-pro"'
-    suggested = sorted(block.splitlines()[0] for block in blocks if line in block)
-    assert suggested == ["# [roles.orchestrator]", "# [roles.reviewer]"]
+
+    def suggested(line: str) -> list[str]:
+        return sorted(block.splitlines()[0] for block in blocks if line in block)
+
+    assert suggested('# model = "openrouter/xiaomi/mimo-v2.6-flash"') == ["# [roles.orchestrator]"]
+    assert suggested('# model = "openrouter/xiaomi/mimo-v2.6-pro"') == ["# [roles.plan-reviewer]"]
+    reviewer = next(block for block in blocks if block.startswith("# [roles.reviewer]"))
+    assert '# kind  = "claude"' in reviewer and '# model = "opus"' in reviewer

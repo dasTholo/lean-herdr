@@ -130,7 +130,7 @@ orchestrator escalates it and builds nothing anew.
 
 ### A server in each opencode pane
 
-opencode 2.0's TUI is a client only: it takes neither `--model` nor `--agent`, and without
+opencode 2's TUI (measured on opencode 2.1.3) is a client only: it takes neither `--model` nor `--agent`, and without
 `--server` it attaches to one background service shared by the whole user. So every opencode
 pane lean-herdr starts -- a worker through `dispatch`, the orchestrator through `workspace up`
 or the keystroke -- runs a server of its own: `opencode serve --hostname 127.0.0.1 --port <n>`
@@ -153,6 +153,33 @@ After that the worker lives on as before: `/clear` between two orders, the bell 
 runs, `dispatch --await` reads its session id from the pane's server (`/api/session/active`)
 into `<agent>.session`; after the timeout it looks for the order's error there, else in
 opencode's own `opencode.db`. A worker waiting in a dialog gets none of it.
+
+### Rights under opencode
+
+Every opencode role in `opencode.jsonc` starts with `{"action": "*", "resource": "*", "effect": "deny"}`
+and grants behind it; the last matching rule wins, and a role's rules stand behind the global ones. So
+no `ask` reaches a worker pane -- not even a global `read: ask` of your own -- and a tool no rule grants
+fails as a tool error, never as a dialog nobody answers. `external_directory` is denied for every role,
+last. The policy plugin, `.opencode/plugins/lean-ctx-policy/index.js`, is the second net: it runs the
+same Python hooks as Claude Code before every tool, and turns any `ask` that still arrives into a
+`deny`. Without the plugin no dialog appears either; only the fine-grained policy and the observation
+for lean-ctx are missing.
+
+### Upgrading to opencode 2.1.3
+
+Reinstall lean-herdr ([INSTALL.md](INSTALL.md#updating)), then in every project:
+
+    lean-herdr workspace init --update
+
+It rewrites `opencode.jsonc` in the v2 format and replaces opencode 1's single-file policy plugin by
+`.opencode/plugins/lean-ctx-policy/index.js`; a copy you edited is reported and left alone. Once per machine:
+
+    herdr integration install opencode
+    herdr integration install claude
+    wt config plugins opencode install
+
+`lean-herdr workspace check` names an opencode older than 2.1.3, an outdated herdr integration and an
+`opencode.jsonc` still in the v1 format.
 
 ## The work-order path
 
@@ -425,7 +452,7 @@ it has requests -- and so are password and session files untouched that long.
   and offers the one-keystroke orchestrator bootstrap. It ships inside the
   package, so code and manifest come out of one snapshot. Linking it is an
   install step: [INSTALL.md](INSTALL.md#the-herdr-plugins).
-- `.opencode/plugins/lean-ctx-policy.js` — the policy adapter that runs the
+- `.opencode/plugins/lean-ctx-policy/index.js` — the policy adapter that runs the
   Claude-Code hooks inside opencode, so both agent runtimes obey the same
   tool discipline. It searches the project's own `.claude/hooks` first,
   then `~/.claude/hooks`; `$LEAN_HERDR_HOOKS_DIR`, when set, overrides
@@ -449,7 +476,7 @@ In a repository that has never seen lean-herdr:
 It writes twenty-two files -- the config, five role prompts, five claude role settings and
 four briefs under `.lean-ctx/lean-herdr/`, the plan template, the recipes
 and the Python pack under `.lean-ctx/lean-md/`, and `opencode.jsonc`, `.claude/settings.json`,
-`.config/wt.toml` and `.opencode/plugins/lean-ctx-policy.js` where their
+`.config/wt.toml` and `.opencode/plugins/lean-ctx-policy/index.js` where their
 owners look for them. An existing file is skipped and named in the result;
 `--force` overwrites. It needs a git repository and does not create one.
 
@@ -679,12 +706,11 @@ Which model and which runtime each role gets is configured per role, in
     kind  = "opencode"
     model = "<a different one>"
 
-A tested pair on OpenRouter, as of 2026-09-24: `openrouter/xiaomi/mimo-v2.6-pro` for the
-orchestrator and the task reviewer -- two endpoints, `xiaomi/fp8` and `deepinfra/fp8`, at one
-price, 0.435/0.87 USD per million tokens in/out, both with `tools` and `reasoning` -- and
-`xiaomi/mimo-v2.6-flash` as the built-in `[llm]` model (0.14/0.28). The template carries the two
-role lines commented out; no role has a built-in model. Orchestrator and reviewer may share it:
-the shared-model warning is about a reviewer and the role it reviews.
+A suggested set, as of 2026-10-24: `openrouter/xiaomi/mimo-v2.6-flash` for the orchestrator,
+`openrouter/xiaomi/mimo-v2.6-pro` for the plan reviewer, and the task reviewer on Claude Code with
+`opus` -- a different model than the builder on `sonnet`. `xiaomi/mimo-v2.6-flash` stays the built-in
+`[llm]` model. The template carries these lines commented out; no role has a built-in model. The one-task
+probe of plan opencode-v2 is what turns "suggested" into "tested".
 
 `shares_reviewed_model` belongs to the role behind `review` and silences the
 warning for every role it reviews. The role behind `plan-review` is held to the role behind `plan` the same way. It used to be called
