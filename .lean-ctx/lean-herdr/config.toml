@@ -14,12 +14,12 @@
 # profile = "standard"         # minimal 2711 / standard 4920 / power 11559 tokens
 # ready_timeout_s = 45.0       # how long to wait for the agent's MCP server
 
-# [roles.orchestrator]
-# profile = "minimal"
-# kind  = "opencode"   # claude | opencode -- built-in for THIS role only
+[roles.orchestrator]
+profile = "minimal"
+kind  = "opencode"   # claude | opencode -- built-in for THIS role only
 # model = ""           # empty: the first session takes the server's default model;
 #                      # `dispatch orchestrator` still needs --model or this key
-# model = "openrouter/xiaomi/mimo-v2.6-flash"  # instead of "": suggested, see README
+model = "openrouter/xiaomi/mimo-v2.6-flash"  # instead of "": suggested, see README
 
 # [roles.builder]
 # kind  = "claude"     # workers have no built-in kind -- say it here or
@@ -48,20 +48,20 @@
 # built-in role yet: integrate.
 # A work is [a-z][a-z0-9-]*, a role [a-z][a-z0-9_-]*.
 
-# [routing]
+[routing]
 # implement = "builder"
 # review    = "reviewer"
 # rename    = "refactorer"   # a work of your own: needs [roles.refactorer],
 #                            # roles/refactorer.md, and its opencode agent
 #                            # block or claude/refactorer.json
-# setup     = "lite"         # mechanical steps (uv init, cp) on a cheaper
+setup     = "lite"         # mechanical steps (uv init, cp) on a cheaper
 #                            # model: a reused worker keeps its model, so
 #                            # that is a role of its own -- README, "A
 #                            # cheaper role for mechanical work"
 
-# [roles.lite]
-# kind  = "claude"
-# model = "sonnet"     # needs roles/lite.md and claude/lite.json: copies
+[roles.lite]
+kind  = "claude"
+model = "haiku"     # needs roles/lite.md and claude/lite.json: copies
 #                      # of the builder's, the two gate lines of its
 #                      # `allow` included
 

@@ -23,3 +23,10 @@
 - Everything outside `docs/`: **English**. Code, comments, docstrings, test names,
   `.lean-ctx/lean-herdr/roles/*.md` (agent prompts), `README.md` and `INSTALL.md`
   (operator docs), commit messages.
+
+<!-- lean-ctx -->
+## lean-ctx
+
+lean-ctx is active — the MCP tools replace native equivalents.
+Full rules: LEAN-CTX.md (open on demand — do not auto-load).
+<!-- /lean-ctx -->
