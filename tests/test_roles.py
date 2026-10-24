@@ -145,10 +145,10 @@ def test_orchestrator_gives_every_wait_a_shell_timeout():
     """opencode's bash tool stops at 120 s whatever `--timeout-ms` says (spec C 4)."""
     text = _text("orchestrator")
     for part in (
-        "passes the shell tool a `timeout` of N + 60000 milliseconds",
+        "passes the shell tool a `timeout` of (1 + C) × N + 60000 milliseconds",
         "Without it the shell tool stops the wait after 120 s.",
         "If your shell tool caps its timeout (Claude Code's Bash tool: 600000),",
-        "keep N at most the cap minus 60000 and repeat the wait with the same task id until it ends.",
+        "keep (1 + C) × N at most the cap minus 60000 and repeat the wait with the same task id until it ends.",
         (
             "A repeated wait rings nobody once the worker has started the order, "
             "unless the newest event is your answer to its question,"
@@ -197,3 +197,9 @@ def test_every_worker_writes_progress_notes(name):
     text = _text(name)
     assert "write a note at least every 10 minutes" in text
     assert 'lean-herdr report note --task o-… --message "<what you are on right now>"' in text
+
+
+def test_orchestrator_names_the_age_of_the_last_note():
+    text = _text("orchestrator")
+    assert "`last_note_age_min`" in text
+    assert "Last note: <last_note_age_min> min ago | no note" in text

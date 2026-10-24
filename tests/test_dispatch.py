@@ -24,6 +24,7 @@ from lean_herdr.providers.hooks import Reuse
 from lean_herdr.settings import (
     OVERLAY_PATH,
     SETTINGS_PATH,
+    AwaitSettings,
     ProvidersSettings,
     RoleSettings,
     claude_settings_path,
@@ -2225,3 +2226,30 @@ def test_main_routes_close_into_close_worktree(monkeypatch, tmp_path, capsys):
         "closed": [],
     }
     assert seen == [("feat/x", root)]
+
+
+def test_main_hands_the_await_table_to_the_wait(monkeypatch, tmp_path, capsys):
+    root = tmp_path / "repo"
+    (root / SETTINGS_PATH).parent.mkdir(parents=True)
+    (root / SETTINGS_PATH).write_text("[await]\nnote_max_age_min = 5\n", encoding="utf-8")
+    seen: list[AwaitSettings] = []
+
+    def spy(_req, **kwargs):
+        seen.append(kwargs["await_cfg"])
+        return {"ok": True}
+
+    monkeypatch.setattr("lean_herdr.workers.awaiting.await_task", spy)
+    argv = ["builder", "--kind", "claude", "--await", "--task-id", "o-1"]
+    assert _line(argv, root, monkeypatch, capsys) == {"ok": True}
+    assert seen == [AwaitSettings(note_max_age_min=5, max_cycles=3)]
+
+
+def test_a_broken_await_table_is_a_config_error(monkeypatch, tmp_path, capsys):
+    root = tmp_path / "repo"
+    (root / SETTINGS_PATH).parent.mkdir(parents=True)
+    (root / SETTINGS_PATH).write_text("[await]\nmax_cycles = 0\n", encoding="utf-8")
+    argv = ["builder", "--kind", "claude", "--await", "--task-id", "o-1"]
+    assert _line(argv, root, monkeypatch, capsys) == {
+        "ok": False,
+        "error": "config_error: await.max_cycles: 0 is not a whole number >= 1",
+    }

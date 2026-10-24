@@ -22,9 +22,9 @@ from lean_herdr.adapters.herdr import Herdr
 from lean_herdr.adapters.worktree import find_worktree
 from lean_herdr.llm import llm
 from lean_herdr.orders.ordercmd import order_result
-from lean_herdr.orders.orderlog import OrderLogError, read_events, state_dir
-from lean_herdr.orders.orders import Order, fold, message_from
-from lean_herdr.settings import LlmSettings, RoleSettings
+from lean_herdr.orders.orderlog import Event, OrderLogError, read_events, state_dir
+from lean_herdr.orders.orders import NOTE_KIND, Order, fold, last_note_at, message_from
+from lean_herdr.settings import AwaitSettings, LlmSettings, RoleSettings
 from lean_herdr.workers.dispatch import DEFAULT_TIMEOUT_MS, agent_name, raw_agent_list
 
 #: The wait mode asks the file, not the CLI: no process start per round.
@@ -141,6 +141,12 @@ def _result_for_state(order: Order) -> dict[str, Any] | None:
     return None
 
 
+def _note_age_min(events: list[Event], wall_now: float) -> int | None:
+    """Whole minutes since the order's newest note -- None without one (spec A)."""
+    stamp = parse_time(last_note_at(events))
+    return None if stamp is None else int((wall_now - stamp.timestamp()) // 60)
+
+
 def await_task(
     req: AwaitRequest,
     *,
@@ -161,6 +167,10 @@ def await_task(
     #: instead of a stderr line nobody reads. None means: no file was
     #: read, take the built-in constants.
     llm_cfg: LlmSettings | None = None,
+    #: `[await]` out of the SAME file main() read for `settings`; None: the built-in values.
+    await_cfg: AwaitSettings | None = None,
+    #: Wall-clock seconds a note's `at` is aged against; `now` above stays monotonic.
+    wall: Callable[[], float] = time.time,
 ) -> dict[str, Any]:
     """Wait for the event the worker writes itself.
 
@@ -179,6 +189,11 @@ def await_task(
     a worker yet -- a log whose first event is not `created`. A worker missing
     from two answered rounds of `agent list` in a row ends the wait with
     `agent_gone` -- `detail` carries its session's error when there is one.
+
+    A run-out wait looks at the worker's newest progress note: younger than
+    `note_max_age_min`, it buys one more `timeout_ms`, at most `max_cycles` times. The
+    age is judged at the deadline, so a note never extends retroactively. `no_reply`
+    and `agent_error` carry `last_note_age_min`, None when the worker wrote none.
     """
     derived = agent_name(req.role, req.worktree, settings=settings)
     name = derived
@@ -193,6 +208,8 @@ def await_task(
         except OrderLogError as exc:
             return (result := order_result(False, req.task_id, error=str(exc)))
         deadline = now() + req.timeout_ms / 1000.0
+        cfg = await_cfg or AwaitSettings()
+        cycles = 0
         has_rung, captured, rang_at, missing = False, False, 0.0, 0
         #: The worker's entry from the last answered round that listed it: the listing
         #: that ends the wait no longer does, and claude's session id lives in it.
@@ -294,7 +311,9 @@ def await_task(
                 # it is the order's `created` event: the first wait's bell made its session later.
                 stamp = parse_time(events[0].at) if events[0].kind == "created" else None
                 rang_at = stamp.timestamp() if stamp else 0.0
-                if events[-1].kind != "working":
+                # A note is the worker's own word that it runs: it is not the newest event here.
+                newest = next((e.kind for e in reversed(events) if e.kind != NOTE_KIND), "")
+                if newest != "working":
                     # Wall-clock seconds, taken BEFORE the bell: the session the typed
                     # prompt creates must not predate them (`last_error` compares).
                     rang_at = time.time()
@@ -303,12 +322,18 @@ def await_task(
                 # The order's session, from the pane's server, once it runs -- only reads.
                 captured = opencode.capture_session(herdr, name) is not None
             if now() >= deadline:
-                break
+                age = _note_age_min(events, wall())
+                if age is None or age >= cfg.note_max_age_min or cycles >= cfg.max_cycles:
+                    break
+                # A fresh note buys one more wait of the same length (spec A).
+                cycles += 1
+                deadline = now() + req.timeout_ms / 1000.0
             sleep(interval_s)
 
         # No state change before the deadline. The truth lives in the session
         # store, not in the lifecycle (H1): a crashed worker leaves the task
         # sitting on `created` or `working`.
+        note = {"last_note_age_min": _note_age_min(events, wall())}
         listing, worker = herdr.agent_list(), _worker_root(req.worktree, herdr=herdr, root=root)
         error = opencode.last_error(
             herdr, req.kind, name, listing, worker, role=req.role, rang_at=rang_at
@@ -316,10 +341,10 @@ def await_task(
         if error:
             return (
                 result := order_result(
-                    False, req.task_id, state=state, error=f"agent_error: {error}"
+                    False, req.task_id, state=state, error=f"agent_error: {error}", **note
                 )
             )
-        return (result := order_result(False, req.task_id, state=state, error="no_reply"))
+        return (result := order_result(False, req.task_id, state=state, error="no_reply", **note))
     finally:
         # Every exit, opencode's only: the order's session -- from the start, or captured in a
         # round above -- is bound to its agent, so part D can read its requests (spec 7.2). The

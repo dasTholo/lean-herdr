@@ -130,8 +130,8 @@ _NO_BOOL = ("ratio", "ready_timeout_s")
 
 ALLOWED = frozenset(f.name for f in fields(RoleSettings))
 
-#: The only seven keys the top level of the file may carry.
-ROOT_KEYS = ("default", "roles", "llm", "workspace", "models", "routing", "providers")
+#: The only eight keys the top level of the file may carry.
+ROOT_KEYS = ("default", "roles", "llm", "workspace", "models", "routing", "providers", "await")
 
 #: The two runtimes a role prompt is written for. `dispatch --kind` and
 #: `[roles.<role>].kind` read the SAME tuple -- two lists would let a
@@ -788,6 +788,42 @@ def workspace_settings(data: dict[str, Any] | None = None) -> WorkspaceSettings:
     except (KeyError, IndexError, ValueError) as exc:
         raise SettingsError(f"workspace.label={values.label!r} is not formattable: {exc}") from exc
     return values
+
+
+@dataclass(frozen=True)
+class AwaitSettings:
+    """`[await]` -- how long a worker's progress note keeps `dispatch --await` waiting (spec A).
+
+    When the wait runs out, a note younger than `note_max_age_min` minutes buys one more
+    wait of the same length, at most `max_cycles` times per call.
+    """
+
+    note_max_age_min: int = 10
+    max_cycles: int = 3
+
+
+AWAIT_ALLOWED = frozenset(f.name for f in fields(AwaitSettings))
+
+
+def await_settings(data: dict[str, Any] | None = None) -> AwaitSettings:
+    """`[await]` out of the settings file. No section: every default.
+
+    Same strictness as workspace_settings(): an unknown key, a value that is no whole
+    number of at least 1 -- a bool included -- is a SettingsError.
+    """
+    table = _check_root({} if data is None else data)
+    block = table.get("await")
+    if block is None:
+        return AwaitSettings()
+    if not isinstance(block, dict):
+        raise SettingsError(f"await: section is not a table, but {type(block).__name__}")
+    unknown = sorted(set(block) - AWAIT_ALLOWED)
+    if unknown:
+        raise SettingsError(f"await: unknown keys {unknown}; allowed: {sorted(AWAIT_ALLOWED)}")
+    for key, value in block.items():
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise SettingsError(f"await.{key}: {value!r} is not a whole number >= 1")
+    return AwaitSettings(**block)
 
 
 # -- opencode.jsonc ----------------------------------------------------

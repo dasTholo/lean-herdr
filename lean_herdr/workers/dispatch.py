@@ -67,6 +67,7 @@ from lean_herdr.settings import (
     RoleSettings,
     SettingsError,
     WorkspaceSettings,
+    await_settings,
     claude_settings_path,
     llm_settings,
     llm_settings_layered,
@@ -961,6 +962,7 @@ def main(argv: list[str] | None = None) -> int:
                     root=root,
                     settings=settings,
                     llm_cfg=llm_cfg,
+                    await_cfg=await_settings(raw),
                 )
             else:
                 result = _build(args, root, raw, settings)

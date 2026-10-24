@@ -99,6 +99,15 @@ model = "haiku"     # needs roles/lite.md and claude/lite.json: copies
 # [workspace]
 # label = "{repo}"     # herdr workspace label; {repo} = directory name, optional
 
+# [await] decides how long `lean-herdr dispatch --await` keeps waiting for a
+# worker that writes progress notes (`lean-herdr report note`). When the wait
+# runs out, a note younger than note_max_age_min buys one more wait of the same
+# length, at most max_cycles times; without one the answer is `no_reply`.
+
+# [await]
+# note_max_age_min = 10        # minutes; an older note buys nothing
+# max_cycles = 3               # extra waits per `--await` call
+
 # [models] lets `lean-herdr workspace up` keep [llm].model current from
 # OpenRouter's catalogue. It writes .lean-ctx/lean-herdr/models.auto.toml,
 # which loses to this file: an explicit [llm].model here survives every

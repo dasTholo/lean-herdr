@@ -40,6 +40,7 @@ from lean_herdr.settings import (
     SETTINGS_PATH,
     OverlayError,
     SettingsError,
+    await_settings,
     claude_settings_path,
     llm_settings_layered,
     load_jsonc,
@@ -673,6 +674,7 @@ def _config_errors(root: Path) -> tuple[list[str], dict[str, Any], bool]:
             for role in (*ROLES, *work_roles(data).values()):
                 settings_for(role, data)
             workspace_settings(data)
+            await_settings(data)
             auto = models_settings(data).auto
             providers_settings(data)
             # Last: every table of config.toml is read by now, so an OverlayError

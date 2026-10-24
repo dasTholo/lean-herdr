@@ -7,9 +7,11 @@ import pytest
 from lean_herdr.settings import (
     KINDS,
     ROOT_KEYS,
+    AwaitSettings,
     RoleSettings,
     SettingsError,
     WorkspaceSettings,
+    await_settings,
     claude_settings_path,
     load_jsonc,
     missing_agent_config,
@@ -1008,3 +1010,39 @@ def test_the_template_suggests_one_model_per_role():
     assert suggested('# model = "openrouter/xiaomi/mimo-v2.6-pro"') == ["# [roles.plan-reviewer]"]
     reviewer = next(block for block in blocks if block.startswith("# [roles.reviewer]"))
     assert '# kind  = "claude"' in reviewer and '# model = "opus"' in reviewer
+
+
+def test_await_defaults_without_the_table():
+    assert await_settings({}) == AwaitSettings(note_max_age_min=10, max_cycles=3)
+
+
+def test_await_reads_both_keys():
+    data = {"await": {"note_max_age_min": 5, "max_cycles": 1}}
+    assert await_settings(data) == AwaitSettings(note_max_age_min=5, max_cycles=1)
+
+
+def test_await_is_a_known_root_key():
+    assert "await" in ROOT_KEYS
+
+
+@pytest.mark.parametrize(
+    ("block", "error"),
+    [
+        ({"max_cycles": 0}, "await.max_cycles: 0 is not a whole number >= 1"),
+        ({"note_max_age_min": True}, "await.note_max_age_min: True is not a whole number >= 1"),
+        ({"note_max_age_min": 2.5}, "await.note_max_age_min: 2.5 is not a whole number >= 1"),
+        (
+            {"cycles": 3},
+            "await: unknown keys ['cycles']; allowed: ['max_cycles', 'note_max_age_min']",
+        ),
+    ],
+)
+def test_a_wrong_await_table_is_a_settings_error(block, error):
+    with pytest.raises(SettingsError) as exc:
+        await_settings({"await": block})
+    assert str(exc.value) == error
+
+
+def test_an_await_value_that_is_no_table_is_a_settings_error():
+    with pytest.raises(SettingsError, match="await: section is not a table, but int"):
+        await_settings({"await": 3})
