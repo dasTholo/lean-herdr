@@ -33,8 +33,8 @@ Nicht `uv run lean-herdr workspace init --update`: Es findet seine Wurzel über 
        initcmd._install_lean_md = lambda root, **_: {"installed": [], "error": None}
        print(json.dumps(initcmd.workspace_init(root=Path.cwd(), update=True)))
 
-2. Run (im Root des Worktrees, über `ctx_shell`): `uv run python /tmp/lh-wr1/copies.py`
-3. Expected: eine JSON-Zeile mit `"ok": true` und `"root"` = `git rev-parse --show-toplevel`; `written` wie in der Task angegeben, `removed` leer. Unter `templates` steht genau ein Eintrag nicht auf `current`: `.lean-ctx/lean-herdr/config.toml` mit `edited` (Betreiber-Änderung, Global Constraints). Jede andere Abweichung: nicht committen, `lean-herdr report fail` mit der Zeile.
+2. Run (im Root des Worktrees, über `ctx_shell` mit `raw=true` — die JSON-Zeile muss unverkürzt ankommen): `uv run python /tmp/lh-wr1/copies.py`
+3. Expected: eine JSON-Zeile mit `"ok": true` und `"root"` = `git rev-parse --show-toplevel`; `written` wie in der Task angegeben, `removed` leer. Unter `templates` steht genau ein Eintrag nicht auf `current`: `.lean-ctx/lean-herdr/config.toml` (Betreiber-Änderung, Global Constraints) — in Task 2 und Task 3 mit `edited`, ab Task 4 mit `diverged` (Task 4 ändert das Template; `init --update` lässt den Lock-Eintrag einer Datei, die es nicht schreibt, stehen, also Kopie ≠ Lock und Lock ≠ Template). Ab Task 4 tragen die `warnings` deshalb zusätzlich genau die Zeile `.lean-ctx/lean-herdr/config.toml is diverged: edited here AND changed in the package -- compare it with the template by hand`; sie ist erwartet. Jede andere Abweichung: nicht committen, `lean-herdr report fail` mit der Zeile.
 4. Run: `uv run pytest -q tests/test_templates.py` — Expected: nur die beiden `config.toml`-Fehlschläge der Baseline.
 @define-end
 
@@ -126,6 +126,10 @@ Kopien unter .lean-ctx/lean-herdr/, .claude/settings.json, opencode.jsonc, templ
   `plan-reviewer` (wie dort schon heute und wie in `opencode.jsonc`). `builder` und `plan-writer` schreiben mit
   `ctx_patch` (`lang/python`) und behalten es — `test_the_claude_builder_blocks_push_and_merge_and_nothing_else`
   bleibt unverändert grün.
+- Spec 0b, Kompression: `ctx_shell` kürzt seine Ausgabe standardmäßig (im Plan-Review gemessen: `lean-herdr report
+  next` kam als bloßes Schema an). Jeder `lean-herdr`-Aufruf und jedes `wt step diff` läuft deshalb über `ctx_shell`
+  mit `raw=true` — die belegte Ausnahme von der lmd-Hard-Rule „kein `raw=true`, außer die Kompression ist
+  nachweislich falsch“. Der `## Shell`-Abschnitt der Worker-Prompts sagt das, und `tests/test_roles.py` hält den Satz fest.
 - Spec A: Die Claude-Freigabe für `report note` steht wie jede `report`-Freigabe in `.claude/settings.json`, das alle
   Claude-Rollen teilen (Template `settings.json`); die Tests verlangen sie dort. Eine Notiz ändert weder den Zustand
   noch die Nachrichten einer Order. Verlängert wird nur am Fristende, gemessen an der Notiz-Uhrzeit gegen die
@@ -458,6 +462,10 @@ am Dateiende:
         text = _text(name)
         for part in (
             "Your first action, before step 1: call `ctx_shell` with `echo ready`.",
+            (
+                "Every `lean-herdr` call and every `wt step diff` runs through `ctx_shell` with "
+                "`raw=true`: their JSON and their diffs must arrive verbatim,"
+            ),
             "`ToolSearch` with `select:mcp__lean-ctx__ctx_shell`",
             "with the exact error text, and do no work.",
             "Bash is no fallback:",
@@ -483,9 +491,11 @@ der Zeile `## Sequence` diesen Abschnitt einfügen (gefolgt von einer Leerzeile)
     ## Shell
 
     All shell work runs through `ctx_shell` -- the gate commands, `git`, `wt step diff`,
-    `wt step commit` and every `lean-herdr` call alike. Bash is no fallback: a shell command
-    you run through Bash anyway is a deviation from the order, and your closing message
-    names it for the orchestrator.
+    `wt step commit` and every `lean-herdr` call alike. Every `lean-herdr` call and every
+    `wt step diff` runs through `ctx_shell` with `raw=true`: their JSON and their diffs must
+    arrive verbatim, and the default compression would cut them down to a summary. Bash is
+    no fallback: a shell command you run through Bash anyway is a deviation from the order,
+    and your closing message names it for the orchestrator.
 
     Your first action, before step 1: call `ctx_shell` with `echo ready`. If that call fails,
     load its schema once -- on Claude Code `ToolSearch` with `select:mcp__lean-ctx__ctx_shell`
@@ -1009,7 +1019,9 @@ Run: `uv run pytest -q tests/test_settings.py tests/test_dispatch_await.py tests
 
 @call copies()
 
-Für diese Task: `written` = `.lean-ctx/lean-herdr/roles/orchestrator.md`, nichts sonst (`config.toml` bleibt `edited`).
+Für diese Task: `written` = `.lean-ctx/lean-herdr/roles/orchestrator.md`, nichts sonst. `config.toml` steht ab hier auf
+`diverged` (nicht mehr `edited`), und die `warnings` tragen die `config.toml is diverged`-Zeile aus dem `copies()`-Schritt 3
+— beides erwartet.
 
 @call verify("lean_herdr/settings.py lean_herdr/workers/awaiting.py lean_herdr/workers/dispatch.py lean_herdr/workspace/checkcmd.py lean_herdr/templates/config.toml .lean-ctx/lean-herdr/config.toml lean_herdr/templates/roles/orchestrator.md")
 @call bar("lean_herdr/settings.py lean_herdr/workers/awaiting.py lean_herdr/workers/dispatch.py lean_herdr/workspace/checkcmd.py tests/test_settings.py tests/test_dispatch_await.py tests/test_dispatch.py tests/test_roles.py")
