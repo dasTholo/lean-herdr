@@ -703,12 +703,19 @@ def test_await_without_timeout_ms_still_gets_the_default(monkeypatch, capsys):
         pytest.param(["builder", "--kind", "claude", "--nope"], id="flag unknown"),
     ],
 )
-def test_argparse_failures_land_on_stdout_like_every_other_error(argv, capsys):
+def test_argparse_failures_land_on_stdout_like_every_other_error(
+    argv, capsys, monkeypatch, tmp_path
+):
     """argparse would end the process with exit 2 and one line on STDERR.
 
     The orchestrator reads `ok` on stdout and would see no output at all --
     so the parser error takes the same shape as missing_flags().
+
+    The root is an empty directory: main() reads `[roles.<role>].kind` from the
+    config under canonical_root(), which from a worktree is the live checkout.
+    A kind set there answers `--kind` and the call goes on to dispatch.
     """
+    monkeypatch.setattr("lean_herdr.workers.dispatch.canonical_root", lambda *a, **kw: tmp_path)
     code = main(argv)
     assert code == 0
     captured = capsys.readouterr()
