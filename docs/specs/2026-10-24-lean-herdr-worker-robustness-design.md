@@ -2,9 +2,10 @@
 
 Status:
 - 0 Shell-Allowlist: freigegeben.
-- 0b ctx_shell verpflichtend: Entwurf, Auftrag des Users. Ursache des Reviewer-Fehlers offen.
-- A Fortschrittsnotizen und Wartelogik: Vorschlag, noch nicht bestätigt.
-- B Worktree-Provisionierung: Vorschlag, noch nicht bestätigt.
+- 0b ctx_shell verpflichtend: freigegeben (Auftrag des Users). Ursache des Reviewer-Fehlers offen,
+  der Fehler wird durch Startcheck und Fallback-Sperre abgefangen.
+- A Fortschrittsnotizen und Wartelogik: freigegeben.
+- B Worktree-Provisionierung: freigegeben.
 - C plan-writer und plan-reviewer: entschieden.
 
 Vorschlag zur Aufteilung: Die Sektionen 0, A, B und C sind unabhängig und könnten als vier
@@ -53,8 +54,18 @@ Reviewer-Fehler selbst ist damit nicht erklärt.
 - Die Claude-Rollen (`builder.json`, `reviewer.json`, `plan-writer.json`, `plan-reviewer.json`)
   erlauben `mcp__lean-ctx__*` und sperren `mcp__lean-ctx__ctx_patch`, `ctx_edit`, `ctx_refactor`.
   Das spiegelt `opencode.jsonc`, wo `lean-ctx_*` erlaubt ist.
-- Die Rollen-Prompts sagen: Shell-Arbeit läuft über `ctx_shell`, nicht über Bash. Die
-  Gate-Befehle laufen ebenfalls über `ctx_shell`.
+- Startcheck: Jeder Worker ruft als erste Aktion `ctx_shell` mit `echo ready` auf. Schlägt das
+  fehl, lädt er das Schema einmal per `ToolSearch` mit `select:mcp__lean-ctx__ctx_shell` und
+  versucht es erneut. Schlägt auch das fehl, meldet er `lean-herdr report fail` mit dem exakten
+  Fehlertext und beginnt keine Arbeit. Die Meldung „nicht ladbar, also nehme ich Bash“ ist
+  ausdrücklich verboten.
+- Fallback-Sperre: Shell-Arbeit läuft über `ctx_shell`, nicht über Bash. Dazu zählen die
+  Gate-Befehle und `wt step diff`. Ein Ausweichen auf Bash ist kein Fallback, sondern
+  Abweichung vom Auftrag und muss dem Orchestrator gemeldet werden.
+- Rechte: Heute erlaubt keine Claude-Rolle `mcp__lean-ctx__ctx_shell`. Das ist eine Ursache,
+  die das Muster des Fehlers erklären kann. In einer unbeaufsichtigten Pane wird eine fehlende
+  Freigabe zu einem blockierten Worker. Die Freigabe ist daher Teil dieser Änderung, nicht
+  optional.
 - Probelauf (Haiku, Reviewer-Settings): `ctx_shell` direkt aufrufbar, kein `ToolSearch` nötig.
   `ls` wurde von der Allowlist blockiert.
 - Akzeptanz: Ein Haiku-Probe mit der Reviewer-Settings-Datei führt `ctx_shell` mit
