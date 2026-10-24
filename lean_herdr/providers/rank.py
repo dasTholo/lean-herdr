@@ -470,17 +470,37 @@ def should_switch(
     return top.effective_price < current.effective_price and fast and quick
 
 
+#: Where opencode 2.1 takes OpenRouter's routing block inside a model entry (plan opencode-v2, M5).
+PROVIDER_SLOT = "settings"
+
+
+def _stale_file(consumer: str) -> bool:
+    """A role whose `<role>.json` is missing or not yet in opencode 2's shape (spec opencode-v2, 4).
+
+    An `llm:` consumer writes no file. An unreadable file counts as stale: rewriting it is
+    the repair, and a write that fails is `store_error` like any other.
+    """
+    if consumer.startswith(LLM_PREFIX):
+        return False
+    try:
+        data = json.loads(opencode.config_path(consumer).read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return True
+    return not (isinstance(data, dict) and "providers" in data)
+
+
 def write_config(role: str, rows: Sequence[Mapping[str, Any]]) -> None:
     """`<role>.json` written WHOLE out of every target order of the role (spec 3, D14).
 
-    Nothing but `provider` blocks, one per model -- `permission` and `mcp` belong to lean-ctx's
+    Nothing but `providers` blocks, opencode 2's shape, one per model -- `permission` and `mcp` belong to lean-ctx's
     configs and are never touched. A temp file of this writer's own and `os.replace`, as
     `catalog.write_overlay`; `mkstemp` creates it 0600.
     """
     models = {
-        row["model"]: {"options": {"provider": json.loads(row["provider_json"])}} for row in rows
+        row["model"]: {PROVIDER_SLOT: {"provider": json.loads(row["provider_json"])}}
+        for row in rows
     }
-    body = {"provider": {"openrouter": {"models": models}}}
+    body = {"providers": {"openrouter": {"models": models}}}
     target = opencode.config_path(role)
     directory = opencode.ensure_files_dir()
     fd, name = tempfile.mkstemp(dir=directory, prefix=f".tmp-{target.name}.")
@@ -531,8 +551,9 @@ def refresh(
     stays first, and the provider object is still rewritten when it differs from the stored one
     -- a changed `[providers]` block, a tag that dropped out, the places behind the top --
     `reordered`, with the row's `written_at` kept. Order and top as stored, but the top's price
-    moved by `REPRICE_SHARE` or more: `repriced`, the row's price and mix alone, no file.
-    Else `unchanged`, and nothing is written. The row and, for a role, `<role>.json` out of
+    moved by `REPRICE_SHARE` or more: `repriced`, the row's price and mix alone, no load row.
+    Else `unchanged`, and nothing is written. A role's `<role>.json` that is missing or not in
+    opencode 2's shape is rewritten under `unchanged` and `repriced` too, with the reason kept. The row and, for a role, `<role>.json` out of
     ALL its rows land in ONE write transaction: two refreshes at once lose no block. An `llm:`
     consumer has no file; its switch moves its `load_log` row instead, because nothing else
     reloads `llm.py`. No running instance is touched. A store or a config file that cannot be
@@ -577,6 +598,8 @@ def refresh(
             provider = json.dumps(_provider([top, *rest], cfg), sort_keys=True)
             reason = _change(target, top, provider)
             if reason == "unchanged":
+                if _stale_file(consumer):
+                    write_config(consumer, store.consumer_rows(con, consumer))
                 return reason
             store.upsert_consumer(
                 con,
@@ -591,7 +614,10 @@ def refresh(
                 },
             )
             if reason == "repriced":
-                return reason  # the order stands: no file, no load row
+                # the order stands: no load row -- but a v1 or missing file is brought along
+                if _stale_file(consumer):
+                    write_config(consumer, store.consumer_rows(con, consumer))
+                return reason
             if not consumer.startswith(LLM_PREFIX):
                 write_config(consumer, store.consumer_rows(con, consumer))
             elif reason == "switched":

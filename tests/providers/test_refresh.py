@@ -160,8 +160,8 @@ def test_a_first_refresh_writes_the_row_and_the_roles_config(data_dir, no_auth, 
     assert row["predicted_price"] == pytest.approx(GMICLOUD_PRICE)
     assert json.loads(row["mix_json"])["source"] == "default"
     written = config("builder")
-    assert list(written) == ["provider"]
-    block = written["provider"]["openrouter"]["models"][DEEPSEEK]["options"]["provider"]
+    assert list(written) == ["providers"]
+    block = written["providers"]["openrouter"]["models"][DEEPSEEK][rank.PROVIDER_SLOT]["provider"]
     assert block == json.loads(row["provider_json"])
     assert block["order"][0] == "gmicloud/fp8" and block["allow_fallbacks"] is True
     assert stat.S_IMODE(opencode.config_path("builder").stat().st_mode) == 0o600
@@ -203,7 +203,7 @@ def test_a_changed_block_that_keeps_the_top_rewrites_its_provider_object(
     # google-vertex/global/flex: 84 % over a day, degraded (spec B 5)
     assert provider["order"] == ["google-vertex/global", "google-ai-studio"]
     assert provider["quantizations"] == ["unknown"]
-    assert config("builder")["provider"]["openrouter"]["models"][GEMINI]["options"] == {
+    assert config("builder")["providers"]["openrouter"]["models"][GEMINI][rank.PROVIDER_SLOT] == {
         "provider": provider
     }
 
@@ -275,6 +275,61 @@ def test_a_new_mix_that_moves_the_price_is_repriced(data_dir, no_auth, no_openco
     price = (8000 * 0.2088e-6 + 11800 * 0.022e-6 + 200 * 0.2952e-6) / 20000 * 1_000_000
     assert row["predicted_price"] == pytest.approx(price)
     assert opencode.config_path("builder").read_bytes() == before, "the order stands"
+
+
+def write_v1(role: str) -> None:
+    """`<role>.json` in opencode 1's shape -- what a refresh before plan opencode-v2 left behind."""
+    models = config(role)["providers"]["openrouter"]["models"]
+    old = {m: {"options": entry[rank.PROVIDER_SLOT]} for m, entry in models.items()}
+    opencode.config_path(role).write_text(
+        json.dumps({"provider": {"openrouter": {"models": old}}}), encoding="utf-8"
+    )
+
+
+def assert_v2(role: str, model: str) -> None:
+    written = config(role)
+    assert list(written) == ["providers"]
+    block = written["providers"]["openrouter"]["models"][model][rank.PROVIDER_SLOT]["provider"]
+    assert block == json.loads(target_row(role, model)["provider_json"])
+
+
+def test_an_unchanged_refresh_rewrites_a_v1_file(data_dir, no_auth, no_opencode_db):
+    refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
+    write_v1("builder")
+    assert (
+        refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db, now=2_000.0)
+        == "unchanged"
+    ), "the reason stays"
+    assert_v2("builder", DEEPSEEK)
+    assert target_row("builder", DEEPSEEK)["written_at"] == 1_000.0
+
+
+def test_an_unchanged_refresh_writes_a_missing_file(data_dir, no_auth, no_opencode_db):
+    refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
+    opencode.config_path("builder").unlink()
+    assert (
+        refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db, now=2_000.0)
+        == "unchanged"
+    )
+    assert_v2("builder", DEEPSEEK)
+
+
+def test_a_repriced_refresh_rewrites_a_v1_file_and_opens_no_load_row(
+    data_dir, no_auth, no_opencode_db, tmp_path
+):
+    refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
+    write_v1("builder")
+    own = Step(at_ms=1, input=8000, cache_read=11800, output=200)
+    db = make_opencode_db(
+        tmp_path / "opencode.db", [Session("ses_1", "builder", DEEPSEEK, updated_ms=1, steps=[own])]
+    )
+    assert refreshed("builder", DEEPSEEK, no_auth=no_auth, db=db, now=2_000.0) == "repriced"
+    assert_v2("builder", DEEPSEEK)
+    con = store.connect()
+    try:
+        assert store.current_load(con, "builder") is None, "no new load row"
+    finally:
+        con.close()
 
 
 @pytest.mark.parametrize(
@@ -436,7 +491,7 @@ def test_one_role_on_two_models_keeps_two_rows_and_one_file_with_both(
     """Two projects run `builder` on different models (spec 1.2 D24)."""
     refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db)
     refreshed("builder", GLM, no_auth=no_auth, db=no_opencode_db)
-    assert set(config("builder")["provider"]["openrouter"]["models"]) == {DEEPSEEK, GLM}
+    assert set(config("builder")["providers"]["openrouter"]["models"]) == {DEEPSEEK, GLM}
     assert target_row("builder", DEEPSEEK)["top_tag"] == "gmicloud/fp8"
     assert target_row("builder", GLM)["top_tag"] == "z-ai/fp8"
 
@@ -448,9 +503,9 @@ def test_a_switch_rewrites_the_file_out_of_every_row_of_the_role(data_dir, no_au
     assert (
         refreshed("builder", DEEPSEEK, no_auth=no_auth, db=no_opencode_db, cfg=strict) == "switched"
     )
-    models = config("builder")["provider"]["openrouter"]["models"]
-    assert models[DEEPSEEK]["options"]["provider"]["order"] == ["novita/fp8"]
-    assert models[GLM]["options"]["provider"]["order"][0] == "z-ai/fp8"
+    models = config("builder")["providers"]["openrouter"]["models"]
+    assert models[DEEPSEEK][rank.PROVIDER_SLOT]["provider"]["order"] == ["novita/fp8"]
+    assert models[GLM][rank.PROVIDER_SLOT]["provider"]["order"][0] == "z-ai/fp8"
 
 
 def test_an_llm_consumer_writes_no_file_and_switches_its_load_row(
