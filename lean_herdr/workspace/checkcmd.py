@@ -31,6 +31,7 @@ from typing import Any
 import lean_herdr
 from lean_herdr.adapters.bus import BusError, GitUnusable, canonical_root
 from lean_herdr.adapters.dialogs import claude_trusts
+from lean_herdr.orders.orderlog import lean_ctx_config_dir
 from lean_herdr.settings import (
     OPENCODE_CONFIG,
     OPENCODE_V1,
@@ -126,9 +127,13 @@ _OWN = re.compile(rf"(?<![\w.-]){re.escape(PLUGIN_ID)}(?![\w.-])")
 #: A read-only check must not hold up the whole call.
 CHECK_TIMEOUT_S = 10.0
 
-#: Where lean-ctx keeps its config -- and in it the gateway entry that serves
-#: `ctx_md_render` to the agents. `$LEAN_CTX_CONFIG_DIR` moves it, as it moves lean-ctx.
-LEAN_CTX_CONFIG_DIR_ENV = "LEAN_CTX_CONFIG_DIR"
+#: What an agent's `ctx_shell` has to be allowed to start (spec 0): the tools INSTALL.md
+#: grants and the gate's programs. `_check_shell_allowlist` adds the first word of the
+#: project's own test and lint commands.
+SHELL_REQUIRED = ("herdr", "wt", "lean-herdr", "uv", "ruff", "ty", "pytest", "git")
+
+#: `lean-ctx allow --list` names the file it enforces: `  Config: <path>`.
+_CONFIG_LINE = re.compile(r"^\s*Config:\s*(\S.*?)\s*$", re.MULTILINE)
 
 #: The skill stub a plan writer loads, and the one every lmd stub delegates to.
 PLAN_SKILLS = (
@@ -188,29 +193,59 @@ def _read(runner: Any, *cmd: str, cwd: Path | None = None) -> str | None:
     return (proc.stdout or "") + (proc.stderr or "")
 
 
-def _check_allowlist(runner: Any) -> str | None:
-    """`lean-ctx allow --list`. A line when it does not name `lean-herdr`.
+def _lean_ctx_config(runner: Any, environ: Mapping[str, str]) -> Path:
+    """The file lean-ctx enforces: the `Config:` line of `allow --list`, else its own resolution."""
+    hit = _CONFIG_LINE.search(_read(runner, "lean-ctx", "allow", "--list") or "")
+    return Path(hit.group(1)) if hit else lean_ctx_config_dir(environ) / "config.toml"
 
-    Word boundaries, not a plain substring: the listing prints the config
-    path too, and a project directory called lean-herdr would otherwise
-    read as a granted permission.
 
-    This line can only ever be a hint. `lean-ctx allow --list` prints the
-    additive `Extra` list in full but reduces the base `shell_allowlist`
-    to a COUNT ("74 command(s) permitted"), so an operator who put
-    `lean-herdr` in the base list is indistinguishable here from one who
-    granted it nowhere. Measured 2026-09-04; there is no --format json.
-    Claiming "does not allow" would therefore be a verdict the check
-    cannot reach -- and a false alarm on every run, in every project.
+def _gate_programs(root: Path | None) -> tuple[str, ...]:
+    """SHELL_REQUIRED, then the first word of this project's test and lint commands."""
+    words: list[str] = []
+    if root is not None:
+        try:
+            values = resolve_values(read_lock(root)["values"])
+        except LockError:
+            values = {}
+        words = [value.split()[0] for value in values.values() if value.split()]
+    return tuple(dict.fromkeys((*SHELL_REQUIRED, *words)))
+
+
+def _check_shell_allowlist(
+    root: Path | None, runner: Any, environ: Mapping[str, str]
+) -> str | None:
+    """A line when lean-ctx's shell allowlist lacks a program a worker's gate starts.
+
+    Read out of the config itself: `lean-ctx allow --list` reduces the base list to a
+    count. `shell_allowlist` plus `shell_allowlist_extra` is what an agent's `ctx_shell`
+    may start, by first word. An empty `shell_allowlist` switches the gating off, so
+    nothing is missing. Without the key -- or without a readable file -- the check
+    says it cannot tell, never that a program is missing.
     """
-    allowlist = _read(runner, "lean-ctx", "allow", "--list")
-    if allowlist is None or re.search(r"\blean-herdr\b", allowlist):
+    path = _lean_ctx_config(runner, environ)
+    try:
+        data: Any = tomllib.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        data = {}
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        return f"{path} cannot be read: {exc} -- the shell allowlist is not checkable"
+    base = data.get("shell_allowlist") if isinstance(data, dict) else None
+    if not isinstance(base, list):
+        return (
+            f"{path} has no shell_allowlist -- not checkable whether an agent's "
+            f"ctx_shell may start {', '.join(_gate_programs(root))}"
+        )
+    if not base:
         return None
+    extra = data.get("shell_allowlist_extra")
+    permitted = {str(name) for name in (*base, *(extra if isinstance(extra, list) else []))}
+    missing = [name for name in _gate_programs(root) if name not in permitted]
+    if not missing:
+        return None
+    grants = "; ".join(f"lean-ctx allow {name}" for name in missing)
     return (
-        "lean-ctx allow --list does not name `lean-herdr` -- it shows only the "
-        "additive `Extra` list, never the base allowlist, so this is a hint and "
-        "not a verdict. If the base list does not carry it either, an agent under "
-        "shell gating cannot run it: lean-ctx allow lean-herdr"
+        f"the shell allowlist in {path} lacks {', '.join(missing)} -- "
+        f"an agent's ctx_shell cannot start them: {grants}"
     )
 
 
@@ -600,7 +635,7 @@ def machine_report(
     found.extend(install_lines)
     install["plugin"], plugin_line = _linked_plugin(runner, Path(install["package"]) / "plugin")
     checks = [
-        _check_allowlist(runner),
+        _check_shell_allowlist(root, runner, os.environ),
         _check_plugins(runner),
         plugin_line,
         _check_generator(root, runner),
@@ -886,9 +921,11 @@ def _check_outline(runner: Any) -> str | None:
 
 
 def _check_gateway(environ: Mapping[str, str]) -> str | None:
-    """The lean-ctx gateway entry `lean-md`, and the skills directory it hands the server."""
-    base = environ.get(LEAN_CTX_CONFIG_DIR_ENV) or str(Path.home() / ".config" / "lean-ctx")
-    path = Path(base) / "config.toml"
+    """The lean-ctx gateway entry `lean-md`, and the skills directory it hands the server.
+
+    Found where lean-ctx finds it (lean_ctx_config_dir): XDG_CONFIG_HOME and a legacy install count.
+    """
+    path = lean_ctx_config_dir(environ) / "config.toml"
     try:
         data: Any = tomllib.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:

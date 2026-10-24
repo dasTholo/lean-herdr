@@ -247,8 +247,11 @@ def test_a_git_that_cannot_answer_stops_init_without_asking_for_git_init(
     assert not (tmp_path / "opencode.jsonc").exists(), "it wrote before checking"
 
 
-def test_every_missing_precondition_becomes_one_line(monkeypatch, repo):
+def test_every_missing_precondition_becomes_one_line(monkeypatch, repo, tmp_path_factory):
     monkeypatch.setattr("shutil.which", which_stub(True))
+    config = tmp_path_factory.mktemp("lean-ctx-no-key")
+    (config / "config.toml").write_text('shell_security = "restricted"\n', encoding="utf-8")
+    monkeypatch.setenv("LEAN_CTX_CONFIG_DIR", str(config))
     replies: dict[tuple[str, ...], Any] = {
         ("allow", "--list"): "Mode: restricted -- 73 command(s) permitted",
         ("config", "approvals"): '{"state": "approval_required"}',
@@ -256,7 +259,7 @@ def test_every_missing_precondition_becomes_one_line(monkeypatch, repo):
     }
     proc = FakeProc(replies=replies, default="")
     warnings = workspace_init(root=repo, runner=proc)["warnings"]
-    assert any("lean-ctx allow lean-herdr" in w for w in warnings)
+    assert any("not checkable" in w for w in warnings)
     assert any("not approved" in w for w in warnings)
     assert any("warning:" in w for w in warnings)
 

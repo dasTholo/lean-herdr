@@ -25,7 +25,7 @@ import os
 import re
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -114,6 +114,27 @@ def lean_ctx_data_dir() -> Path:
     data = os.environ.get("XDG_DATA_HOME", "").strip()
     base = Path(data) if data else Path.home() / ".local" / "share"
     return base / "lean-ctx"
+
+
+def lean_ctx_config_dir(environ: Mapping[str, str] | None = None) -> Path:
+    """Where lean-ctx reads its config.toml -- its own resolution, rebuilt (spec 0).
+
+    `$LEAN_CTX_CONFIG_DIR` first. Then the single-directory mode, where config and data
+    share one directory: `$LEAN_CTX_DATA_DIR`, or a legacy `~/.lean-ctx` that carries
+    data (the same marker rule as `lean_ctx_data_dir`). Then `$XDG_CONFIG_HOME/lean-ctx`,
+    by default `~/.config/lean-ctx`. `workspace check` uses it where `lean-ctx allow
+    --list` names no file.
+    """
+    env = os.environ if environ is None else environ
+    for key in ("LEAN_CTX_CONFIG_DIR", "LEAN_CTX_DATA_DIR"):
+        value = (env.get(key) or "").strip()
+        if value:
+            return Path(value)
+    legacy = Path.home() / ".lean-ctx"
+    if _has_data(legacy):
+        return legacy
+    xdg = (env.get("XDG_CONFIG_HOME") or "").strip()
+    return (Path(xdg) if xdg else Path.home() / ".config") / "lean-ctx"
 
 
 def state_dir(root: str | Path | None = None) -> Path:

@@ -22,9 +22,9 @@ from lean_herdr.workspace import checkcmd
 from lean_herdr.workspace.checkcmd import (
     PYCACHE_IGNORE,
     PYCACHE_PROBE,
+    SHELL_REQUIRED,
     TEMP_IGNORE,
     TEMP_PROBE,
-    _check_allowlist,
     _check_approvals,
     _check_generator,
     _check_integrations,
@@ -33,6 +33,7 @@ from lean_herdr.workspace.checkcmd import (
     _check_overlay_ignored,
     _check_plugins,
     _check_pycache_ignored,
+    _check_shell_allowlist,
     _check_temp_ignored,
     _check_temp_leftovers,
     _linked_plugin,
@@ -51,19 +52,77 @@ def repo(tmp_path):
     return tmp_path
 
 
-@pytest.fixture(autouse=True)
-def no_user_lean_ctx_config(monkeypatch, tmp_path_factory):
-    """`lean_md_warnings` reads lean-ctx's config -- never this machine's own in here."""
-    monkeypatch.setenv("LEAN_CTX_CONFIG_DIR", str(tmp_path_factory.mktemp("no-lean-ctx")))
+def lean_ctx_config(directory, text):
+    """A lean-ctx config.toml in `directory`, and the environment that points at it."""
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "config.toml").write_text(text, encoding="utf-8")
+    return {"LEAN_CTX_CONFIG_DIR": str(directory)}
 
 
-def test_the_allowlist_check_answers_a_line_only_when_the_name_is_missing(monkeypatch):
+def test_the_shell_check_names_a_gate_program_the_allowlist_lacks(monkeypatch, tmp_path):
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    names = [name for name in SHELL_REQUIRED if name != "ty"]
+    env = lean_ctx_config(tmp_path, f"shell_allowlist = {json.dumps(names)}\n")
+    line = _check_shell_allowlist(None, FakeProc(), env)
+    assert line is not None
+    assert "lacks ty" in line and "lean-ctx allow ty" in line
+
+
+def test_the_additive_list_counts_too(monkeypatch, tmp_path):
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    base = [name for name in SHELL_REQUIRED if name not in ("lean-herdr", "ty")]
+    env = lean_ctx_config(
+        tmp_path,
+        f'shell_allowlist = {json.dumps(base)}\nshell_allowlist_extra = ["lean-herdr", "ty"]\n',
+    )
+    assert _check_shell_allowlist(None, FakeProc(), env) is None
+
+
+def test_without_the_key_the_allowlist_is_not_checkable(monkeypatch, tmp_path):
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    env = lean_ctx_config(tmp_path, 'shell_security = "restricted"\n')
+    line = _check_shell_allowlist(None, FakeProc(), env)
+    assert line is not None
+    assert "not checkable" in line and "lacks" not in line
+
+
+def test_an_empty_allowlist_gates_nothing(monkeypatch, tmp_path):
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    env = lean_ctx_config(tmp_path, "shell_allowlist = []\n")
+    assert _check_shell_allowlist(None, FakeProc(), env) is None
+
+
+def test_the_config_line_of_allow_list_wins_over_the_environment(monkeypatch, tmp_path):
+    """`lean-ctx allow --list` names the file it enforces -- that one is read."""
     monkeypatch.setattr("shutil.which", which_stub(True))
-    granted = FakeProc(replies={("allow", "--list"): "Extra (additive): lean-herdr"})
-    assert _check_allowlist(granted) is None
-    silent = FakeProc(replies={("allow", "--list"): "Mode: restricted -- 73 command(s)"})
-    line = _check_allowlist(silent)
-    assert line is not None and "lean-ctx allow lean-herdr" in line
+    lean_ctx_config(tmp_path / "named", "shell_allowlist = []\n")
+    env = lean_ctx_config(tmp_path / "env", 'shell_allowlist = ["git"]\n')
+    listing = (
+        "Shell allowlist (enforced by the MCP tools):\n"
+        f"  Config: {tmp_path / 'named' / 'config.toml'}\n"
+        "  Mode: restricted — 80 command(s) permitted\n"
+    )
+    proc = FakeProc(replies={("allow", "--list"): listing})
+    assert _check_shell_allowlist(None, proc, env) is None
+
+
+def test_the_projects_own_gate_command_is_checked_too(monkeypatch, repo, tmp_path):
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    assert workspace_init(root=repo, test="cargo test", lint="cargo clippy")["ok"] is True
+    env = lean_ctx_config(
+        tmp_path / "cfg", f"shell_allowlist = {json.dumps(list(SHELL_REQUIRED))}\n"
+    )
+    line = _check_shell_allowlist(repo, FakeProc(), env)
+    assert line is not None and "lacks cargo" in line
+
+
+def test_an_unreadable_config_is_not_checkable_either(monkeypatch, tmp_path):
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    env = lean_ctx_config(tmp_path, "shell_allowlist = [\n")
+    line = _check_shell_allowlist(None, FakeProc(), env)
+    assert line is not None
+    assert line.startswith(f"{tmp_path / 'config.toml'} cannot be read: ")
+    assert line.endswith("not checkable")
 
 
 @pytest.mark.parametrize(
@@ -722,6 +781,7 @@ def lean_md_ready(monkeypatch, repo, tmp_path_factory):
     config = tmp_path_factory.mktemp("lean-ctx")
     skills = tmp_path_factory.mktemp("skills")
     (config / "config.toml").write_text(
+        f"shell_allowlist = {json.dumps(list(SHELL_REQUIRED))}\n"
         f'[[gateway.servers]]\nname = "lean-md"\n\n[gateway.servers.env]\nLEAN_MD_SKILLS_DIR = "{skills}"\n',
         encoding="utf-8",
     )

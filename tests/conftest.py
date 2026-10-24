@@ -1,9 +1,11 @@
 """Suite-wide fixtures."""
 
+import json
 from collections.abc import Iterator
 
 import pytest
 
+from lean_herdr.workspace.checkcmd import SHELL_REQUIRED
 from tests.doubles import StubServer, serve
 
 # pytest 9 hands a conftest's fixtures to the FIRST node of its directory only. One call that
@@ -33,6 +35,21 @@ def no_user_lean_ctx_data(monkeypatch, tmp_path_factory):
     itself overrides this one; a test that deletes it gets the XDG fallback it asked for.
     """
     monkeypatch.setenv("LEAN_CTX_DATA_DIR", str(tmp_path_factory.mktemp("lean-ctx-data")))
+
+
+@pytest.fixture(autouse=True)
+def no_user_lean_ctx_config(monkeypatch, tmp_path_factory):
+    """`workspace check` reads lean-ctx's config: the shell allowlist and the lean-md gateway.
+
+    Never this machine's own in here: every test starts with a config that permits exactly
+    SHELL_REQUIRED and names no gateway entry. A test that sets LEAN_CTX_CONFIG_DIR itself
+    overrides this one.
+    """
+    config = tmp_path_factory.mktemp("lean-ctx-config")
+    (config / "config.toml").write_text(
+        f"shell_allowlist = {json.dumps(list(SHELL_REQUIRED))}\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("LEAN_CTX_CONFIG_DIR", str(config))
 
 
 @pytest.fixture(autouse=True)

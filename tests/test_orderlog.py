@@ -1,6 +1,7 @@
 import hashlib
 import json
 from dataclasses import FrozenInstanceError
+from pathlib import Path
 
 import pytest
 
@@ -10,6 +11,7 @@ from lean_herdr.orders.orderlog import (
     SEQUENCE_DIGITS,
     OrderLogError,
     append,
+    lean_ctx_config_dir,
     lean_ctx_data_dir,
     new_task_id,
     read_events,
@@ -278,3 +280,20 @@ def test_a_non_empty_marker_directory_still_selects_legacy(tmp_path, monkeypatch
     sessions.mkdir(parents=True)
     (sessions / "s1.json").write_text("{}", encoding="utf-8")
     assert lean_ctx_data_dir() == tmp_path / ".lean-ctx"
+
+
+def test_the_config_dir_follows_lean_ctxs_own_order(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    both = {"LEAN_CTX_CONFIG_DIR": "/c", "LEAN_CTX_DATA_DIR": "/d", "XDG_CONFIG_HOME": "/x"}
+    assert lean_ctx_config_dir(both) == Path("/c")
+    assert lean_ctx_config_dir({"LEAN_CTX_DATA_DIR": "/d", "XDG_CONFIG_HOME": "/x"}) == Path("/d")
+    assert lean_ctx_config_dir({"XDG_CONFIG_HOME": "/x"}) == Path("/x/lean-ctx")
+    assert lean_ctx_config_dir({}) == tmp_path / "home" / ".config" / "lean-ctx"
+
+
+def test_a_legacy_install_with_data_holds_the_config_too(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".lean-ctx").mkdir(parents=True)
+    (home / ".lean-ctx" / "stats.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    assert lean_ctx_config_dir({"XDG_CONFIG_HOME": "/x"}) == home / ".lean-ctx"

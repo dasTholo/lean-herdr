@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from lean_herdr.workspace.checkcmd import COMMITTED_FILES, lean_md_warnings
+from lean_herdr.workspace.checkcmd import COMMITTED_FILES, _check_gateway, lean_md_warnings
 from tests.doubles import Completed, FakeProc
 
 OUTLINE = {"phases": [], "macros": {}, "errors": []}
@@ -120,3 +120,15 @@ def test_files_nobody_committed_are_named(ready):
             "branches off main and lacks them; commit them on main"
         )
     ]
+
+
+def test_the_gateway_entry_is_read_where_lean_ctx_reads_its_config(ready, tmp_path, monkeypatch):
+    """`$XDG_CONFIG_HOME` counts, as it does for lean-ctx (spec 0)."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    (tmp_path / "xdg" / "lean-ctx").mkdir(parents=True)
+    (tmp_path / "xdg" / "lean-ctx" / "config.toml").write_text(
+        GATEWAY.format(skills=skills), encoding="utf-8"
+    )
+    assert _check_gateway({"XDG_CONFIG_HOME": str(tmp_path / "xdg")}) is None
