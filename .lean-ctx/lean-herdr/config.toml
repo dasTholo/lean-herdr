@@ -21,23 +21,23 @@ kind  = "opencode"   # claude | opencode -- built-in for THIS role only
 #                      # `dispatch orchestrator` still needs --model or this key
 model = "openrouter/xiaomi/mimo-v2.6-flash"  # instead of "": suggested, see README
 
-# [roles.builder]
-# kind  = "claude"     # workers have no built-in kind -- say it here or
-# model = "sonnet"     # pass --kind/--model on every dispatch
+[roles.builder]
+kind  = "claude"     # workers have no built-in kind -- say it here or
+model = "sonnet"     # pass --kind/--model on every dispatch
 
-# [roles.reviewer]
-# kind  = "claude"
-# model = "opus"       # a DIFFERENT model than the builder: different
+[roles.reviewer]
+kind  = "claude"
+model = "opus"       # a DIFFERENT model than the builder: different
 #                      # blind spots is the whole point of the second pass
 # shares_reviewed_model = false  # true: a role it reviews shares its model, meant
 
-# [roles.plan-writer]
-# kind  = "claude"
-# model = "opus"       # writes the plan every task follows
+[roles.plan-writer]
+kind  = "claude"
+model = "opus"       # writes the plan every task follows
 
-# [roles.plan-reviewer]
-# kind  = "opencode"
-# model = ""           # a DIFFERENT model than the plan writer
+[roles.plan-reviewer]
+kind  = "claude"
+model = "opus"           # a DIFFERENT model than the plan writer
 # model = "openrouter/xiaomi/mimo-v2.6-pro"  # instead of "": suggested, see README
 # shares_reviewed_model = false  # true: the plan writer shares its model, meant
 

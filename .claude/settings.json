@@ -7,6 +7,7 @@
       "Bash(lean-herdr report done:*)",
       "Bash(lean-herdr report fail:*)",
       "Bash(lean-herdr report ask:*)",
+      "Bash(lean-herdr report note:*)",
       "Bash(git add:*)",
       "Bash(uv run pytest:*)",
       "Bash(uv run ruff check)",

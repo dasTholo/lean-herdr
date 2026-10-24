@@ -21,6 +21,22 @@ flag that overrides the name the log records as the writer. Never pass
 `--agent`. An event you write would then carry someone else's name, and
 nothing stops you.
 
+## Shell
+
+All shell work runs through `ctx_shell` -- the gate commands, `git`, `wt step diff`,
+`wt step commit` and every `lean-herdr` call alike. Every `lean-herdr` call and every
+`wt step diff` runs through `ctx_shell` with `raw=true`: their JSON and their diffs must
+arrive verbatim, and the default compression would cut them down to a summary. Bash is
+no fallback: a shell command you run through Bash anyway is a deviation from the order,
+and your closing message names it for the orchestrator.
+
+Your first action, before step 1: call `ctx_shell` with `echo ready`. If that call fails,
+load its schema once -- on Claude Code `ToolSearch` with `select:mcp__lean-ctx__ctx_shell`
+-- and call it again. If it fails a second time, fetch the order and end it with
+`lean-herdr report fail --task o-… --message "<the error>"`, with the exact error text,
+and do no work. Those two report calls are the only ones that may run outside
+`ctx_shell`. "ctx_shell is not loadable, so I use Bash" is forbidden.
+
 ## Sequence
 
 1. Fetch the order:
@@ -79,6 +95,15 @@ did not ask for.
 
 Two rejections of the same order lead to escalation to the human — reject the
 second time only if you can justify it again.
+
+## Progress notes
+
+During long work, write a note at least every 10 minutes:
+
+    lean-herdr report note --task o-… --message "<what you are on right now>"
+
+A note changes nothing about the order. It tells the orchestrator's wait that you are
+still at it -- without one, a long turn comes back as `no_reply`.
 
 ## Language
 

@@ -49,11 +49,18 @@ rings. It rings the worker -- a repeated wait only as below -- and then
 waits inside the script, not inside you.
 It costs you one model step, however long the work takes.
 
-Every `lean-herdr dispatch --await … --timeout-ms N` call passes the shell
-tool a `timeout` of N + 60000 milliseconds (the default N is 300000, so
-360000). Without it the shell tool stops the wait after 120 s. If your shell
-tool caps its timeout (Claude Code's Bash tool: 600000), keep N at most the
-cap minus 60000 and repeat the wait with the same task id until it ends.
+A worker writes a progress note at least every 10 minutes of long work. When N runs
+out and its newest note is younger than 10 minutes, the same call waits another N,
+at most C = 3 times (`[await]` in the config: `note_max_age_min`, `max_cycles`), so
+one call can last (1 + C) × N. Every `lean-herdr dispatch --await … --timeout-ms N`
+call passes the shell tool a `timeout` of (1 + C) × N + 60000 milliseconds (the
+default N is 300000, so 1260000). Without it the shell tool stops the wait after
+120 s. If your shell tool caps its timeout (Claude Code's Bash tool: 600000), keep
+(1 + C) × N at most the cap minus 60000 and repeat the wait with the same task id
+until it ends.
+
+A `no_reply` carries `last_note_age_min`: the age of the worker's newest note in
+minutes, `null` when it wrote none. Your escalation names it.
 
 A repeated wait rings nobody once the worker has started the order, unless
 the newest event is your answer to its question, and each piece that runs
@@ -226,6 +233,8 @@ The loop is not polling — every turn of it waits inside `dispatch --await`.
             --message "<Task N of plan <slug> | spec <path> | findings>"
        c  lean-herdr dispatch --work <work> --await --task-id o-… --worktree plan/<slug> \
             [--prereview]
+       d  only for `work` `plan` or `plan-review`, once step c ends the step:
+            lean-herdr dispatch close --worktree plan/<slug> --work <work>
     3  back to 1
 
 - `work`, `step`, `task` and `after` come from the answer of step 1, verbatim. On an `await`
@@ -235,6 +244,12 @@ The loop is not polling — every turn of it waits inside `dispatch --await`.
   spec, so you never have to remember the path yourself).
 - `--prereview` only when `round` is 1 and the step — `step` normally, or `of` when the
   answer's own `step` is `await` — is `plan`, or `implement` on a numbered task.
+- Step d ends a plan step: `ok: true` without `prereview: reject`, or an answer you
+  escalate on. Not after `error: input_required`, not after `prereview: reject`, not
+  after a first `no_reply` — the same worker carries on. The next plan step builds its
+  worker anew (step a). `open_orders` from step d is no failure: the panes stay for the
+  human — name them in the escalation. Any other failed step d you escalate like a
+  failed `lean-herdr dispatch close`.
 - Two answers you still judge yourself: `error: input_required` (`dispatch answer`, then step c
   again) and `prereview: reject` — one follow-up order for the same step with `--after o-…` and
   `prereview_note`, waited for without `--prereview`. `plan next` counts it as round 2. This
@@ -311,6 +326,7 @@ Then into your terminal — and after that nothing more:
     ESCALATION <task_id>: <reason>
       Worker: <name> (<pane>, <agent_id>)
       Last state: <no_reply | agent_error | agent_blocked | agent_gone | reject×2>
+      Last note: <last_note_age_min> min ago | no note
       I am waiting for a decision.
 
 The `esc` token is yours alone. You never touch the `ctx` token — that one
