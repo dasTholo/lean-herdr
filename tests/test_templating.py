@@ -163,7 +163,7 @@ def test_a_missing_lock_is_no_values_and_no_entries(tmp_path):
 
 def test_the_lock_may_still_name_a_retired_template(tmp_path):
     """A project set up before `pylsp` came with the install still carries its entry."""
-    assert RETIRED == {".lean-ctx/lean-herdr/bin/pylsp"}
+    assert RETIRED == {".lean-ctx/lean-herdr/bin/pylsp", ".opencode/plugins/lean-ctx-policy.js"}
     assert not RETIRED & set(LAYOUT.values())
     files = {".lean-ctx/lean-herdr/bin/pylsp": digest(b"x")}
     write_lock(tmp_path, values=DEFAULT_VALUES, files=files)

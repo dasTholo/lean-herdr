@@ -20,7 +20,7 @@
     ".lean-ctx/lean-md/herdr-plan-template.lmd.md": "ffd5a4b3df8024392187b9d1f0e564c40366f0d95158821cef59a167fb41e725",
     ".lean-ctx/lean-md/herdr-recipes.lmd.md": "275a17c6012462b2046a6baff7d4276515971f550c90f3d9067ec37ad4ed6013",
     ".lean-ctx/lean-md/lang/python.lmd.md": "f5e1a2ca72e61abfa4a62d7915ddc5e7b92bf72c90007d9ae18603e1ac57ca88",
-    ".opencode/plugins/lean-ctx-policy.js": "1094a4f71b8ffb0028952123f973be3a436e1a4b7135ec52b012a1d904ccaa1b",
+    ".opencode/plugins/lean-ctx-policy/index.js": "0cf7f68a31acc2012b7d6b5f23cf510f6d130a65031a6773c5e5b3c8b65606e9",
     "opencode.jsonc": "50ca715a854c00a717e8ad5c7d634b21a65b8980426424efa5c55ff0497bfb54"
   },
   "values": {

@@ -1,8 +1,14 @@
 /**
- * Runs the existing lean-ctx policy hooks under opencode.
+ * Runs the existing lean-ctx policy hooks under opencode 2.
  *
  * The adapter only translates the protocol -- it decides nothing. A rule
  * exists exactly once, in the Python scripts Claude Code already runs.
+ *
+ * A default export without opencode's own import: `Plugin.define` from
+ * `@opencode/plugin` carries types only, and a bare import would keep `node`
+ * from loading this file in tests/test_policy_adapter.py. opencode 2 loads a
+ * local plugin only as a directory, hence `lean-ctx-policy/index.js`.
+ * Measured against opencode 2.1.3 (plan opencode-v2, M7).
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -37,18 +43,24 @@ function findHook(script, root) {
   return null;
 }
 
-/** Tool name (lower-cased) -> the scripts in charge, in this order. */
+/** `event.tool` (lower-cased) -> the scripts in charge, in this order. */
 const SCRIPTS = {
   read: ["read-search-discipline.py"],
   grep: ["read-search-discipline.py"],
   glob: ["read-search-discipline.py"],
-  list: ["read-search-discipline.py"],
-  ls: ["read-search-discipline.py"],
-  bash: ["bash-enforce-ctx-shell.py", "lean-ctx-policy-guard.py"],
+  shell: ["bash-enforce-ctx-shell.py", "lean-ctx-policy-guard.py"],
   edit: ["edit-tool-discipline.py", "lean-ctx-policy-guard.py"],
   write: ["edit-tool-discipline.py", "lean-ctx-policy-guard.py"],
-  patch: ["edit-tool-discipline.py", "lean-ctx-policy-guard.py"],
 };
+
+/**
+ * `event.tool` -> the `tool_name` the Python hooks know from Claude Code's
+ * payload, so no hook changes. A name not listed passes through as it is.
+ */
+const HOOK_NAMES = { shell: "bash" };
+
+/** Whether `execute.before` may replace `event.input` (M7). */
+const INPUT_REPLACEABLE = true;
 
 function note(text) {
   process.stderr.write(`[lean-ctx-policy] ${text}\n`);
@@ -144,58 +156,74 @@ function observe(payload) {
   });
 }
 
-export const LeanCtxPolicy = async ({ project, directory }) => ({
-  "tool.execute.before": async (input, output) => {
-    const name = String(input.tool || "").toLowerCase();
+/** The `event.tool` (lower-cased) and the name a Python hook gets for it. */
+function hookName(event) {
+  const tool = String(event?.tool || "").toLowerCase();
+  return [tool, HOOK_NAMES[tool] ?? tool];
+}
+
+export default {
+  id: "lean-herdr.lean-ctx-policy",
+  async setup(ctx) {
     // The repository root, not the working directory: a repo-local hook set
     // belongs to the checkout, not to whatever subdirectory a tool runs in.
-    const root = project?.worktree ?? directory ?? process.cwd();
-    for (const script of SCRIPTS[name] ?? []) {
-      const decision = await runHook(
-        script,
-        {
-          tool_name: name,
-          tool_input: output.args ?? {},
-          cwd: directory ?? project?.worktree ?? process.cwd(),
-          session_id: input.sessionID ?? null,
-        },
-        root,
-      );
-      if (decision?.permissionDecision === "deny") {
-        // Throwing blocks the tool call; opencode shows the reason as a tool
-        // error. The turn continues -- never a session abort.
-        throw new Error(
-          decision.permissionDecisionReason || `[lean-ctx-policy] ${name} is blocked`,
-        );
-      }
-      if (decision?.updatedInput) {
-        Object.assign(output.args, decision.updatedInput);
-      }
-    }
-  },
+    const root = ctx?.location?.project?.directory ?? ctx?.location?.directory ?? process.cwd();
+    const cwd = ctx?.location?.directory ?? root;
 
-  "tool.execute.after": async (input, output) => {
-    // `lean-ctx hook observe` feeds cache and ledger with what the tool
-    // actually did -- the same payload shape as PostToolUse on Claude. It
-    // decides nothing, prints nothing and exits 0; measured against
-    // lean-ctx 3.10.1.
-    //
-    // The arguments sit on `input` here, not on `output`: opencode calls
-    // this hook as (input={tool,sessionID,callID,args}, output={title,
-    // metadata,output}). Reading `output.args` alone left every observation
-    // with an empty tool_input -- cache and ledger never learned WHICH file
-    // was read. The fallback keeps the hook whole should the shape move.
-    await observe({
-      tool_name: String(input.tool || "").toLowerCase(),
-      tool_input: input.args ?? output.args ?? {},
-      tool_response: output.output ?? output.result ?? {},
-      cwd: directory ?? project?.worktree ?? process.cwd(),
-      session_id: input.sessionID ?? null,
+    ctx.tool.hook("execute.before", async (event) => {
+      const [tool, name] = hookName(event);
+      for (const script of SCRIPTS[tool] ?? []) {
+        const decision = await runHook(
+          script,
+          {
+            tool_name: name,
+            tool_input: event.input ?? {},
+            cwd,
+            session_id: event.sessionID ?? null,
+          },
+          root,
+        );
+        if (decision?.permissionDecision === "deny") {
+          // Throwing blocks the tool call; opencode shows the reason as a tool
+          // error. The turn continues -- never a session abort.
+          throw new Error(
+            decision.permissionDecisionReason || `[lean-ctx-policy] ${name} is blocked`,
+          );
+        }
+        if (decision?.updatedInput) {
+          if (INPUT_REPLACEABLE) {
+            event.input = { ...(event.input ?? {}), ...decision.updatedInput };
+          } else {
+            note(`${script} rewrote ${name}'s input -- opencode cannot take it, ignored`);
+          }
+        }
+      }
+    });
+
+    ctx.tool.hook("execute.after", async (event) => {
+      // `lean-ctx hook observe` feeds cache and ledger with what the tool
+      // actually did -- the same payload shape as PostToolUse on Claude. It
+      // decides nothing, prints nothing and exits 0.
+      const [, name] = hookName(event);
+      await observe({
+        tool_name: name,
+        tool_input: event.input ?? {},
+        tool_response:
+          event.status === "completed"
+            ? (event.result ?? {})
+            : { error: event.error?.message ?? String(event.error ?? "") },
+        cwd,
+        session_id: event.sessionID ?? null,
+      });
+    });
+
+    ctx.permission.hook("evaluate", async (event) => {
+      // The second net behind default-deny (V2): no human sits at a worker
+      // pane, and asking means hanging. A configured `deny` never gets here.
+      if (event.effect === "ask") {
+        event.effect = "deny";
+        event.message = "[lean-ctx-policy] no human sits at a worker pane";
+      }
     });
   },
-
-  "permission.ask": async (_permission, output) => {
-    // No human sits at a worker pane. Asking means hanging.
-    output.status = "deny";
-  },
-});
+};

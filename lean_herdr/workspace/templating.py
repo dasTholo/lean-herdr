@@ -60,7 +60,7 @@ LAYOUT = {
     "opencode.jsonc": "opencode.jsonc",
     "settings.json": ".claude/settings.json",
     "wt.toml": ".config/wt.toml",
-    "lean-ctx-policy.js": ".opencode/plugins/lean-ctx-policy.js",
+    "lean-ctx-policy/index.js": ".opencode/plugins/lean-ctx-policy/index.js",
     "lean-md/herdr-plan-template.lmd.md": ".lean-ctx/lean-md/herdr-plan-template.lmd.md",
     "lean-md/herdr-recipes.lmd.md": ".lean-ctx/lean-md/herdr-recipes.lmd.md",
     "lean-md/lang/python.lmd.md": ".lean-ctx/lean-md/lang/python.lmd.md",
@@ -73,8 +73,8 @@ LAYOUT = {
 #: Targets `init` wrote once and writes no more. A lock may still name one: `read_lock`
 #: accepts the entry, `init --update` and `--force` clear it (`initcmd._retire`), and
 #: `check` names a file that is still there. `bin/pylsp` left when `pylsp` came with the
-#: install.
-RETIRED = frozenset({".lean-ctx/lean-herdr/bin/pylsp"})
+#: install; the single-file plugin when opencode 2 began loading local plugins as directories.
+RETIRED = frozenset({".lean-ctx/lean-herdr/bin/pylsp", ".opencode/plugins/lean-ctx-policy.js"})
 
 #: What `init` renders when neither a flag nor the lock names a value. `ruff
 #: check` without a path checks `.`, and this repository is green under both.

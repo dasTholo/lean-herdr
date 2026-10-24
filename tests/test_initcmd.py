@@ -136,7 +136,7 @@ def test_force_does_not_write_through_a_symlinked_parent_either(monkeypatch, rep
     link.symlink_to(outside, target_is_directory=True)
     answer = workspace_init(root=repo, force=True)
     assert list(outside.iterdir()) == [], "init wrote past the project root"
-    assert ".opencode/plugins/lean-ctx-policy.js" in answer["skipped"]
+    assert ".opencode/plugins/lean-ctx-policy/index.js" in answer["skipped"]
     assert link.is_symlink(), "the operator's link is not init's to remove"
 
 
@@ -683,7 +683,7 @@ def test_force_writes_everything_and_locks_it(monkeypatch, repo):
 def test_a_run_stopped_mid_loop_still_locks_what_landed(monkeypatch, repo):
     """Without the lock, the rerun forgets the value it was given and calls its own file unknown."""
     quiet(monkeypatch)
-    blocker = repo / ".opencode" / "plugins" / "lean-ctx-policy.js"
+    blocker = repo / ".opencode" / "plugins" / "lean-ctx-policy" / "index.js"
     blocker.mkdir(parents=True)
     answer = workspace_init(root=repo, test="cargo test")
     assert answer["error"].startswith("init_stopped: "), answer
@@ -942,10 +942,44 @@ def test_a_run_stopped_mid_loop_still_retires(monkeypatch, repo):
     quiet(monkeypatch)
     workspace_init(root=repo)
     plant_pylsp(repo, on_disk=OLD_PYLSP)
-    blocker = repo / ".opencode" / "plugins" / "lean-ctx-policy.js"
+    blocker = repo / ".opencode" / "plugins" / "lean-ctx-policy" / "index.js"
     blocker.unlink()
     blocker.mkdir()
     answer = workspace_init(root=repo, update=True)
     assert answer["error"].startswith("init_stopped: "), answer
     assert answer["removed"] == [PYLSP]
     assert PYLSP not in _lock(repo)["files"]
+
+
+#: The plugin file opencode 1 loaded, retired when v2 wanted a directory (spec opencode-v2, 3).
+OLD_PLUGIN = ".opencode/plugins/lean-ctx-policy.js"
+OLD_PLUGIN_BYTES = b"export const LeanCtxPolicy = async () => ({});\n"
+
+
+def plant_old_plugin(repo, *, on_disk: bytes) -> None:
+    """An older project: the lock names the v1 plugin, and `on_disk` is what lies there."""
+    lock = _lock(repo)
+    lock["files"][OLD_PLUGIN] = digest(OLD_PLUGIN_BYTES)
+    (repo / LOCK_PATH).write_text(json.dumps(lock), encoding="utf-8")
+    (repo / OLD_PLUGIN).write_bytes(on_disk)
+
+
+def test_the_v1_plugin_nobody_touched_is_retired(monkeypatch, repo):
+    quiet(monkeypatch)
+    workspace_init(root=repo)
+    plant_old_plugin(repo, on_disk=OLD_PLUGIN_BYTES)
+    answer = workspace_init(root=repo, update=True)
+    assert answer["removed"] == [OLD_PLUGIN]
+    assert not (repo / OLD_PLUGIN).exists()
+    assert (repo / ".opencode/plugins/lean-ctx-policy/index.js").is_file()
+    assert OLD_PLUGIN not in _lock(repo)["files"]
+
+
+def test_an_edited_v1_plugin_is_named_and_kept(monkeypatch, repo):
+    quiet(monkeypatch)
+    workspace_init(root=repo)
+    plant_old_plugin(repo, on_disk=b"// mine\n")
+    answer = workspace_init(root=repo, update=True)
+    assert answer["removed"] == []
+    assert OLD_PLUGIN in answer["skipped"]
+    assert (repo / OLD_PLUGIN).read_bytes() == b"// mine\n"

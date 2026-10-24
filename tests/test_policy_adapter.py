@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -6,8 +7,26 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-ADAPTER = ROOT / ".opencode" / "plugins" / "lean-ctx-policy.js"
+ADAPTER = ROOT / ".opencode" / "plugins" / "lean-ctx-policy" / "index.js"
 HOOKS = Path.home() / ".claude" / "hooks"
+
+
+def loader(adapter: Path, root: str = "process.cwd()") -> str:
+    """JS that loads the plugin with a test `ctx` recording every hook it registers.
+
+    `root` is a JS expression for the project directory; `hooks["tool.execute.before"]`,
+    `hooks["tool.execute.after"]` and `hooks["permission.evaluate"]` hold the handlers.
+    """
+    return f"""
+    const {{ default: plugin }} = await import({json.dumps(str(adapter))});
+    const hooks = {{}};
+    const ctx = {{
+      location: {{ directory: process.cwd(), project: {{ directory: {root} }} }},
+      tool: {{ hook: (name, fn) => {{ hooks[`tool.${{name}}`] = fn; }} }},
+      permission: {{ hook: (name, fn) => {{ hooks[`permission.${{name}}`] = fn; }} }},
+    }};
+    await plugin.setup(ctx);
+    """
 
 
 def test_the_adapter_is_project_local_and_does_not_hardwire_claude():
@@ -31,20 +50,28 @@ def test_the_adapter_throws_only_on_deny():
     text = ADAPTER.read_text(encoding="utf-8")
     assert 'permissionDecision === "deny"' in text
     assert "throw new Error" in text
-    assert 'output.status = "deny"' in text, "permission.ask does not ask"
+    assert 'event.effect = "deny"' in text, "evaluate does not turn ask into deny"
 
 
 def test_all_three_hook_points_are_wired():
     text = ADAPTER.read_text(encoding="utf-8")
-    for point in ("tool.execute.before", "tool.execute.after", "permission.ask"):
-        assert f'"{point}"' in text, f"{point} is missing from the adapter"
-    assert '"hook", "observe"' in text, "tool.execute.after must feed lean-ctx"
+    for point in ('"execute.before"', '"execute.after"', '"evaluate"'):
+        assert point in text, f"{point} is missing from the adapter"
+    assert '"hook", "observe"' in text, "execute.after must feed lean-ctx"
+
+
+def test_the_adapter_is_a_default_export_without_a_bare_import():
+    """`@opencode/plugin` only carries types, and a bare import breaks loading it with node."""
+    text = ADAPTER.read_text(encoding="utf-8")
+    assert "export default" in text
+    specifiers = re.findall(r'from "([^"]+)"', text)
+    assert specifiers and all(s.startswith("node:") for s in specifiers), specifiers
 
 
 def test_the_adapter_is_syntactically_loadable():
     """Not marked `integration` on purpose -- this one has to run by default.
 
-    The four tests above search the file for substrings. A file that node
+    The tests above search the file for substrings. A file that node
     rejects outright can carry every one of them, so all four stay green on
     an adapter opencode cannot even import. The tests that really load it are
     deselected by `addopts` in pyproject.toml, which leaves `pytest -q` with
@@ -87,11 +114,9 @@ def test_a_real_hook_denies_native_grep_through_the_adapter(tmp_path):
     proc = node_driver(
         tmp_path,
         f"""
-        const {{ LeanCtxPolicy }} = await import({json.dumps(str(ADAPTER))});
-        const hooks = await LeanCtxPolicy({{ directory: process.cwd() }});
-        const output = {{ args: {{ command: "grep -r foo ." }} }};
+        {loader(ADAPTER)}
         try {{
-          await hooks["tool.execute.before"]({{ tool: "bash" }}, output);
+          await hooks["tool.execute.before"]({{ tool: "shell", input: {{ command: "grep -r foo ." }} }});
           console.log("PASSED");
         }} catch (err) {{
           console.log("DENIED: " + err.message);
@@ -106,11 +131,8 @@ def test_a_real_hook_denies_native_grep_through_the_adapter(tmp_path):
 def test_the_adapter_reports_every_tool_call_to_lean_ctx(tmp_path):
     """tool.execute.after -> `lean-ctx hook observe`, or lean-ctx sees nothing.
 
-    The payload is the one opencode really passes: the arguments ride on the
-    FIRST parameter (input={tool,sessionID,callID,args}), the second one
-    carries the result (output={title,metadata,output}). A driver that puts
-    `args` on the second parameter would let an adapter reading `output.args`
-    look healthy while every real observation arrives empty.
+    The payload is the v2 event: `input`, `status` and `result` ride on the one
+    event object, not on an (input, output) pair.
     """
     if shutil.which("lean-ctx") is None:
         pytest.skip("lean-ctx not installed")
@@ -128,24 +150,18 @@ def test_the_adapter_reports_every_tool_call_to_lean_ctx(tmp_path):
         tmp_path,
         f"""
         process.env.PATH = {json.dumps(str(stub_dir))} + ":" + process.env.PATH;
-        const {{ LeanCtxPolicy }} = await import({json.dumps(str(ADAPTER))});
-        const hooks = await LeanCtxPolicy({{ directory: process.cwd() }});
-        await hooks["tool.execute.after"](
-          {{
-            tool: "Read",
-            sessionID: "ses_1",
-            callID: "call_1",
-            args: {{ filePath: "README.md" }},
-          }},
-          {{ title: "README.md", metadata: {{}}, output: "x" }},
-        );
+        {loader(ADAPTER)}
+        await hooks["tool.execute.after"]({{
+          tool: "read", sessionID: "ses_1", input: {{ path: "README.md" }},
+          status: "completed", result: "x",
+        }});
         console.log("observed");
         """,
     )
     assert "observed" in proc.stdout, proc.stderr
     seen = json.loads(transcript.read_text(encoding="utf-8"))
-    assert seen["tool_name"] == "read", "the name is passed through lower-cased"
-    assert seen["tool_input"] == {"filePath": "README.md"}, "args ride on `input`"
+    assert seen["tool_name"] == "read", "a name not listed passes through"
+    assert seen["tool_input"] == {"path": "README.md"}, "the input rides on the event"
     assert seen["tool_response"] == "x"
     assert seen["session_id"] == "ses_1"
 
@@ -153,22 +169,14 @@ def test_the_adapter_reports_every_tool_call_to_lean_ctx(tmp_path):
 @pytest.mark.integration
 def test_a_missing_script_lets_the_tool_through(tmp_path):
     """A broken hardening must not be worse than none."""
-    if shutil.which("node") is None:
-        pytest.skip("node not installed")
-    driver = tmp_path / "driver.mjs"
-    driver.write_text(
+    proc = node_driver(
+        tmp_path,
         f"""
         process.env.LEAN_HERDR_HOOKS_DIR = {json.dumps(str(tmp_path / "empty"))};
-        const {{ LeanCtxPolicy }} = await import({json.dumps(str(ADAPTER))});
-        const hooks = await LeanCtxPolicy({{ directory: process.cwd() }});
-        const output = {{ args: {{ command: "grep -r foo ." }} }};
-        await hooks["tool.execute.before"]({{ tool: "bash" }}, output);
+        {loader(ADAPTER)}
+        await hooks["tool.execute.before"]({{ tool: "shell", input: {{ command: "grep -r foo ." }} }});
         console.log("passed through");
         """,
-        encoding="utf-8",
-    )
-    proc = subprocess.run(
-        ["node", str(driver)], capture_output=True, text=True, timeout=30, check=False
     )
     assert "passed through" in proc.stdout, proc.stderr
     assert "is missing" in proc.stderr, "the outage is noted on stderr"
@@ -196,11 +204,8 @@ def test_a_crashing_script_passes_through_but_is_never_silent(tmp_path):
         tmp_path,
         f"""
         process.env.LEAN_HERDR_HOOKS_DIR = {json.dumps(str(hooks))};
-        const {{ LeanCtxPolicy }} = await import({json.dumps(str(ADAPTER))});
-        const hooks = await LeanCtxPolicy({{ directory: process.cwd() }});
-        await hooks["tool.execute.before"](
-          {{ tool: "bash" }}, {{ args: {{ command: "echo hi" }} }},
-        );
+        {loader(ADAPTER)}
+        await hooks["tool.execute.before"]({{ tool: "shell", input: {{ command: "echo hi" }} }});
         console.log("passed through");
         """,
     )
@@ -222,10 +227,9 @@ def test_a_script_that_ignores_stdin_does_not_kill_the_session(tmp_path):
         tmp_path,
         f"""
         process.env.LEAN_HERDR_HOOKS_DIR = {json.dumps(str(hooks))};
-        const {{ LeanCtxPolicy }} = await import({json.dumps(str(ADAPTER))});
-        const hooks = await LeanCtxPolicy({{ directory: process.cwd() }});
+        {loader(ADAPTER)}
         await hooks["tool.execute.before"](
-          {{ tool: "bash" }}, {{ args: {{ command: "x".repeat(4_000_000) }} }},
+          {{ tool: "shell", input: {{ command: "x".repeat(4_000_000) }} }},
         );
         console.log("survived");
         """,
@@ -256,12 +260,9 @@ def test_hooks_may_live_inside_the_repository(tmp_path):
         tmp_path,
         f"""
         delete process.env.LEAN_HERDR_HOOKS_DIR;
-        const {{ LeanCtxPolicy }} = await import({json.dumps(str(ADAPTER))});
-        const hooks = await LeanCtxPolicy({{ project: {{ worktree: {json.dumps(str(root))} }} }});
+        {loader(ADAPTER, json.dumps(str(root)))}
         try {{
-          await hooks["tool.execute.before"](
-            {{ tool: "bash" }}, {{ args: {{ command: "echo hi" }} }},
-          );
+          await hooks["tool.execute.before"]({{ tool: "shell", input: {{ command: "echo hi" }} }});
           console.log("ALLOWED");
         }} catch (err) {{
           console.log("DENIED: " + err.message);
@@ -271,3 +272,48 @@ def test_hooks_may_live_inside_the_repository(tmp_path):
     assert "DENIED: denied by the repository-local hook" in proc.stdout, (
         f"stdout={proc.stdout} stderr={proc.stderr}"
     )
+
+
+def test_a_failed_tool_reaches_observe_as_an_error(tmp_path):
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir()
+    transcript = tmp_path / "seen.json"
+    (stub_dir / "lean-ctx").write_text(
+        "#!/bin/sh\ncat > " + json.dumps(str(transcript))[1:-1] + "\n", encoding="utf-8"
+    )
+    (stub_dir / "lean-ctx").chmod(0o755)
+    proc = node_driver(
+        tmp_path,
+        f"""
+        process.env.PATH = {json.dumps(str(stub_dir))} + ":" + process.env.PATH;
+        {loader(ADAPTER)}
+        await hooks["tool.execute.after"]({{
+          tool: "shell", sessionID: "ses_2", input: {{ command: "false" }},
+          status: "error", error: {{ message: "exit 1" }},
+        }});
+        console.log("observed");
+        """,
+    )
+    assert "observed" in proc.stdout, proc.stderr
+    seen = json.loads(transcript.read_text(encoding="utf-8"))
+    assert seen["tool_name"] == "bash", "the Python hooks' name for the shell"
+    assert seen["tool_response"] == {"error": "exit 1"}
+
+
+def test_evaluate_turns_ask_into_deny_and_leaves_the_rest(tmp_path):
+    """No human sits at a worker pane: an `ask` that gets through V2 becomes a `deny`."""
+    proc = node_driver(
+        tmp_path,
+        f"""
+        {loader(ADAPTER)}
+        const asked = {{ effect: "ask", action: "edit" }};
+        const allowed = {{ effect: "allow", action: "read" }};
+        await hooks["permission.evaluate"](asked);
+        await hooks["permission.evaluate"](allowed);
+        console.log(JSON.stringify([asked, allowed]));
+        """,
+    )
+    asked, allowed = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert asked["effect"] == "deny"
+    assert "no human sits at a worker pane" in asked["message"]
+    assert allowed == {"effect": "allow", "action": "read"}
