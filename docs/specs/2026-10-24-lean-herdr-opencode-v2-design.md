@@ -170,6 +170,12 @@ Vier neue Warnungen, jede nach dem Muster der bestehenden (Hinweis statt Urteil,
 | `opencode.jsonc` des Projekts hat `agent` auf oberster Ebene | `opencode.jsonc is still in the v1 format -- run: lean-herdr workspace init --update` |
 
 - Antwortet `opencode` oder `herdr` nicht, entfällt die jeweilige Zeile. Kein Fehler.
+- **Nebenbei korrigiert:** `_check_generator` (`checkcmd.py:326`) liest `commit.generation.command` nur auf
+  oberster Ebene der User- und System-Config. Ein Wert unter `[projects."<identifier>"]` der User-Config,
+  der nur für dieses Repo gilt, ergibt deshalb fälschlich „worktrunk has no commit.generation.command“.
+  Neu: Zuerst zählt `user.config.projects[<project.identifier>]` aus `wt config show --format json`,
+  danach die oberste Ebene von User und System wie heute. Ein Schlüssel mit `*` wird nicht ausgewertet,
+  das bleibt beim heutigen Hinweis. Der Text der Warnung nennt beide Orte. Test in `test_checkcmd.py`.
 - Eine liegengebliebene `.opencode/plugins/lean-ctx-policy.js` meldet schon der bestehende Bericht über
   stillgelegte Dateien (`checkcmd._retired_line`).
 
@@ -222,7 +228,8 @@ Task 1, gegen opencode 2.1.3 und herdr 0.9.5, in einem Wegwerf-Repo, ohne Änder
 - `providers/test_refresh.py`: Die geschriebene Datei hat `providers…settings.provider` (bzw. `body` nach
   M5). Eine liegende Datei im v1-Format wird bei `unchanged` und bei `repriced` neu geschrieben, der Grund
   bleibt, und es entsteht keine Ladezeile; eine Datei im v2-Format bleibt bei `unchanged` unberührt.
-- `test_checkcmd.py`: die vier Warnungen aus §5 und ihr Wegfall, wenn die Quelle nicht antwortet.
+- `test_checkcmd.py`: die vier Warnungen aus §5 und ihr Wegfall, wenn die Quelle nicht antwortet; ein
+  `commit.generation.command` unter `projects.<identifier>` gilt, einer unter einem anderen Projekt nicht.
 
 ## 9. Doku, Templates, Auslieferung
 
