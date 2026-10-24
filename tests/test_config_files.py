@@ -2,6 +2,7 @@ import tomllib
 from pathlib import Path
 
 from lean_herdr.settings import load_jsonc
+from tests.opencode_rules import DENY_ALL, allows, effect, shell_patterns
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,41 +22,47 @@ def opencode() -> dict:
 
 
 def test_opencode_jsonc_is_valid_and_lives_in_the_repo():
-    assert set(opencode()) >= {"mcp", "agent"}
+    assert set(opencode()) >= {"mcp", "agents"}
 
 
 def test_lean_ctx_is_registered_as_a_stdio_server():
-    server = opencode()["mcp"]["lean-ctx"]
+    server = opencode()["mcp"]["servers"]["lean-ctx"]
     assert server["type"] == "local"
     assert server["command"] == ["lean-ctx"], "serve is the HTTP server, not stdio"
-    assert server["enabled"] is True
+    assert "disabled" not in server and "enabled" not in server, "a server is active without either"
 
 
 def test_both_opencode_agents_have_role_text_a_cap_and_a_guard():
     cfg = opencode()
     for name in ("orchestrator", "reviewer"):
-        agent = cfg["agent"][name]
-        assert agent["prompt"] == f"{{file:./.lean-ctx/lean-herdr/roles/{name}.md}}"
+        agent = cfg["agents"][name]
+        assert agent["system"] == f"{{file:./.lean-ctx/lean-herdr/roles/{name}.md}}"
         assert isinstance(agent["steps"], int) and agent["steps"] > 0
-        perm = agent["permission"]
-        assert perm["edit"] == "deny" and perm["write"] == "deny"
-        assert perm["bash"]["*"] == "deny", "Guard applies only here (B4)"
+        permissions = agent["permissions"]
+        assert permissions[0] == DENY_ALL, "Guard applies only here (B4)"
+        assert effect(permissions, "edit", "src/x.py") == "deny"
+        assert effect(permissions, "shell", "rm -rf src") == "deny"
 
 
 def test_orchestrator_may_dispatch_wt_and_two_herdr_subcommands():
-    bash = opencode()["agent"]["orchestrator"]["permission"]["bash"]
-    assert bash["lean-herdr dispatch *"] == "allow"
-    assert bash["wt *"] == "allow"
-    assert "herdr *" not in bash, "E3: no herdr agent, no herdr pane"
-    assert "herdr workspace close *" not in bash, "A 3.4: dispatch close closes a branch's panes"
+    permissions = opencode()["agents"]["orchestrator"]["permissions"]
+    patterns = shell_patterns(permissions)
+    assert allows(permissions, "shell", "lean-herdr dispatch order --work implement")
+    assert allows(permissions, "shell", "wt merge main")
+    assert "herdr *" not in patterns, "E3: no herdr agent, no herdr pane"
+    assert not allows(permissions, "shell", "herdr workspace close w1"), (
+        "A 3.4: dispatch close closes a branch's panes"
+    )
     for pattern in ("herdr worktree list *", "herdr workspace report-metadata *"):
-        assert bash[pattern] == "allow", pattern
+        assert pattern in patterns, pattern
 
 
 def test_reviewer_may_write_nothing_and_no_wt():
-    bash = opencode()["agent"]["reviewer"]["permission"]["bash"]
-    assert "wt *" not in bash, "the reviewer does not merge"
-    assert set(bash) >= {"*", "git diff*", "git log*"}
+    permissions = opencode()["agents"]["reviewer"]["permissions"]
+    assert not allows(permissions, "shell", "wt merge main"), "the reviewer does not merge"
+    assert allows(permissions, "shell", "git diff HEAD") and allows(
+        permissions, "shell", "git log -1"
+    )
 
 
 def test_wt_toml_has_the_pre_merge_gate_with_test_and_lint():

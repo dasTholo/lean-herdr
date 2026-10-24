@@ -886,7 +886,7 @@ def _refactorer(repo: Path, kind: str, *, prompt: bool = True) -> Path:
         pytest.param(
             "opencode",
             True,
-            "opencode.jsonc in {repo} defines no agent.refactorer",
+            "opencode.jsonc in {repo} defines no agents.refactorer",
             id="no opencode block",
         ),
         pytest.param("claude", True, "no claude settings at {claude}", id="no claude file"),

@@ -173,7 +173,7 @@ def agent_args(kind: str, model: str, role_file: Path, role: str, *, root: Path)
     if kind == "opencode":
         # opencode 2.0's TUI refuses `--model` and `--agent`: the first session,
         # created over the pane's server, carries both (`opencode.start`). The
-        # role prompt hangs on agent.<role>.prompt in opencode.jsonc.
+        # role prompt hangs on agents.<role>.system in opencode.jsonc.
         return []
     raise ValueError(f"unknown kind: {kind}")
 

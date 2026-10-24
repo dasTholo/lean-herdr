@@ -23,6 +23,7 @@ from lean_herdr.workspace.templating import (
     state_warnings,
     write_lock,
 )
+from tests.opencode_rules import allows
 
 #: Another project's commands. Every assertion that holds for the defaults must
 #: hold for these too, or a render shifted a line.
@@ -94,9 +95,9 @@ def test_the_gate_and_the_permissions_carry_the_same_two_commands(tmp_path):
     assert "Bash(cargo clippy:*)" in builder
     jsonc = tmp_path / "opencode.jsonc"
     jsonc.write_bytes(render("opencode.jsonc", FOREIGN))
-    bash = load_jsonc(jsonc).data["agent"]["builder"]["permission"]["bash"]
-    assert bash["cargo test*"] == "allow"
-    assert bash["cargo clippy*"] == "allow"
+    rules = load_jsonc(jsonc).data["agents"]["builder"]["permissions"]
+    assert allows(rules, "shell", "cargo test --workspace")
+    assert allows(rules, "shell", "cargo clippy --fix")
 
 
 def test_the_list_schema_wt_ignores_is_gone():

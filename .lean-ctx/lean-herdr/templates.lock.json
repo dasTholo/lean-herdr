@@ -21,7 +21,7 @@
     ".lean-ctx/lean-md/herdr-recipes.lmd.md": "275a17c6012462b2046a6baff7d4276515971f550c90f3d9067ec37ad4ed6013",
     ".lean-ctx/lean-md/lang/python.lmd.md": "f5e1a2ca72e61abfa4a62d7915ddc5e7b92bf72c90007d9ae18603e1ac57ca88",
     ".opencode/plugins/lean-ctx-policy.js": "1094a4f71b8ffb0028952123f973be3a436e1a4b7135ec52b012a1d904ccaa1b",
-    "opencode.jsonc": "12b018e94854fed00e67fb9a54fe62b2f98b05ad9fc3ea8bdbad8de7fdb68beb"
+    "opencode.jsonc": "50ca715a854c00a717e8ad5c7d634b21a65b8980426424efa5c55ff0497bfb54"
   },
   "values": {
     "lint": "uv run ruff check",

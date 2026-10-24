@@ -665,12 +665,12 @@ def test_an_unparseable_opencode_config_gets_its_own_words(monkeypatch, tmp_path
 def test_an_opencode_config_without_the_orchestrator_is_named_as_such(monkeypatch, tmp_path):
     """A file that parses is still no agent -- the third repair."""
     (tmp_path / "opencode.jsonc").write_text(
-        '{"agent": {"builder": {"mode": "primary"}}}\n', encoding="utf-8"
+        '{"agents": {"builder": {"mode": "primary"}}}\n', encoding="utf-8"
     )
     herdr, proc = herdr_with(monkeypatch, WOULD_WORK)
     error = core(herdr, root=tmp_path)["error"]
     assert error.startswith("no_agent_config: ")
-    assert "defines no agent.orchestrator" in error and INIT_HINT in error
+    assert "defines no agents.orchestrator" in error and INIT_HINT in error
     assert proc.calls == [], proc.flat()
 
 

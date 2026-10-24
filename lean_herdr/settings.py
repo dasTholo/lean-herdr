@@ -877,6 +877,11 @@ def load_jsonc(path: str | Path) -> JsoncFile:
 #: root. Not configurable: opencode looks for exactly this name.
 OPENCODE_CONFIG = "opencode.jsonc"
 
+#: What a guard says about an opencode.jsonc still in opencode 1's shape -- `agent`, not `agents`.
+OPENCODE_V1 = (
+    f"{OPENCODE_CONFIG} is still in the v1 format -- run: lean-herdr workspace init --update"
+)
+
 
 def role_prompt_path(root: Path, role: str) -> Path:
     """The prompt a role brings along when `--role-file` names none."""
@@ -904,9 +909,9 @@ def missing_agent_config(root: Path, kind: str, agent: str) -> str | None:
     Only opencode resolves a project-level agent name, so only opencode is
     checked; a claude worker's role travels as files (dispatch.agent_args).
 
-    Three answers, because they are three repairs: absent (init has not run),
-    present but unparseable (an editor), parsed without this agent (a config
-    written for other roles).
+    Four answers, because they are four repairs: absent (init has not run),
+    present but unparseable (an editor), still in the v1 format (init --update),
+    parsed without this agent (a config written for other roles).
 
     It lives here and not in workspace.py, where it started: `workspace`
     imports `dispatch`, and `dispatch` needs this guard for every role.
@@ -918,9 +923,11 @@ def missing_agent_config(root: Path, kind: str, agent: str) -> str | None:
         return f"no {OPENCODE_CONFIG} in {root}"
     if config.error:
         return f"{OPENCODE_CONFIG} in {root} is {config.error}"
-    agents = config.data.get("agent")
+    if "agent" in config.data:
+        return OPENCODE_V1
+    agents = config.data.get("agents")
     if not isinstance(agents, dict) or not isinstance(agents.get(agent), dict):
-        return f"{OPENCODE_CONFIG} in {root} defines no agent.{agent}"
+        return f"{OPENCODE_CONFIG} in {root} defines no agents.{agent}"
     return None
 
 

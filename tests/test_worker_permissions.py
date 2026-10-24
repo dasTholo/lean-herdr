@@ -20,14 +20,24 @@ import pytest
 from lean_herdr.orders.report import SUBCOMMANDS
 from lean_herdr.settings import load_jsonc
 from lean_herdr.workspace.templating import LAYOUT, read_lock, render, resolve_values
+from tests.opencode_rules import DENY_ALL, NO_EXTERNAL, allows, effect, keys, shell_patterns
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKERS = ("builder", "reviewer", "plan-writer", "plan-reviewer")
 
 #: lean-ctx's own write tools, under the names opencode gives an MCP tool --
-#: measured against opencode 1.18.29 (plan 2026-09-14, task 1). `edit` and
-#: `write` deny opencode's built-in tools only; these three pass both.
-LEAN_CTX_WRITERS = ("lean-ctx_ctx_patch", "lean-ctx_ctx_edit", "lean-ctx_ctx_refactor")
+#: measured against opencode 2.1.3 (plan opencode-v2, M1). `edit` denies
+#: opencode's built-in editors only; these three pass it.
+LEAN_CTX_PREFIX = "lean-ctx_"
+LEAN_CTX_WRITERS = tuple(
+    f"{LEAN_CTX_PREFIX}{tool}" for tool in ("ctx_patch", "ctx_edit", "ctx_refactor")
+)
+
+#: Every opencode role.
+ROLES = ("orchestrator", *WORKERS)
+
+#: Keys only the v1 format had.
+V1_KEYS = {"agent", "permission", "prompt", "bash"}
 
 #: The opencode agents that change no file.
 NON_WRITING = ("orchestrator", "reviewer", "plan-reviewer")
@@ -107,20 +117,31 @@ BUILDER_TOOLING = (
 )
 
 
-def opencode_key(command: str) -> str:
-    """One pattern per subcommand -- a wildcard behind the program name
-    would let through anything at all. `next` is the only one that takes no
-    flags, so it is the only one without a trailing ` *`.
-    """
-    return "lean-herdr report next" if command == "next" else f"lean-herdr report {command} *"
-
-
 def claude_key(command: str) -> str:
     return (
         "Bash(lean-herdr report next)"
         if command == "next"
         else f"Bash(lean-herdr report {command}:*)"
     )
+
+
+def report_command(command: str) -> str:
+    """A real call of the subcommand: `next` takes no flags, every other one a task."""
+    return (
+        "lean-herdr report next" if command == "next" else f"lean-herdr report {command} --task o-1"
+    )
+
+
+def samples(pattern: str) -> tuple[str, ...]:
+    """Commands a pattern is there to let through: the bare one, then one with an argument.
+
+    The last one alone is what a forbidden pattern must NOT let through -- the bare
+    form of a wider pattern may well be allowed (`uv run ruff check` for the reviewer).
+    """
+    if not pattern.endswith("*"):
+        return (pattern,)
+    bare = pattern.rstrip("*").rstrip()
+    return (bare, f"{bare} --probe")
 
 
 def opencode(root: Path = ROOT) -> dict:
@@ -134,6 +155,16 @@ def opencode(root: Path = ROOT) -> dict:
     assert cfg.found, f"no opencode.jsonc at {root}"
     assert not cfg.error, cfg.error
     return cfg.data
+
+
+def rules(role: str, root: Path = ROOT) -> list[dict]:
+    """`agents.<role>.permissions` of opencode.jsonc under `root`."""
+    return opencode(root)["agents"][role]["permissions"]
+
+
+def may(role: str, command: str, root: Path = ROOT) -> bool:
+    """Whether the role's shell gate lets `command` through -- evaluated, not looked up."""
+    return allows(rules(role, root), "shell", command)
 
 
 @pytest.fixture(scope="module")
@@ -162,15 +193,14 @@ def gate_root(request, foreign_root) -> Path:
 
 @pytest.mark.parametrize("role", WORKERS)
 def test_every_worker_is_configured_at_all(role):
-    assert role in opencode()["agent"], f"{role} has no opencode agent block"
+    assert role in opencode()["agents"], f"{role} has no opencode agent block"
 
 
 @pytest.mark.parametrize("role", WORKERS)
 def test_every_worker_may_run_every_report_subcommand(role):
-    allowed = opencode()["agent"][role]["permission"]["bash"]
-    assert allowed["*"] == "deny", "the default must stay deny"
+    assert rules(role)[0] == DENY_ALL, "the default must stay deny"
     for command in SUBCOMMANDS:
-        assert allowed.get(opencode_key(command)) == "allow", f"{role} cannot run `{command}`"
+        assert may(role, report_command(command)), f"{role} cannot run `{command}`"
 
 
 def test_the_permission_is_never_a_bare_wildcard(gate_root):
@@ -182,9 +212,10 @@ def test_the_permission_is_never_a_bare_wildcard(gate_root):
     own verb -- `order`, `answer`, `cancel` and `remember` included.
     """
     for role in WORKERS:
-        allowed = opencode(gate_root)["agent"][role]["permission"]["bash"]
+        patterns = shell_patterns(rules(role, gate_root))
         for wildcard in ("lean-herdr *", "lean-herdr*", "lean-herdr report *"):
-            assert wildcard not in allowed, f"{role}: {wildcard} is too wide"
+            assert wildcard not in patterns, f"{role}: {wildcard} is too wide"
+        assert not may(role, "lean-herdr dispatch order --work implement", gate_root), role
     for entry in claude_allow(gate_root):
         assert entry not in ("Bash(lean-herdr:*)", "Bash(lean-herdr)"), entry
 
@@ -197,8 +228,7 @@ def test_no_worker_gate_ever_names_the_dispatch_verb(gate_root):
     an order under the sender the other workers trust.
     """
     for role in WORKERS:
-        allowed = opencode(gate_root)["agent"][role]["permission"]["bash"]
-        offenders = [key for key in allowed if "dispatch" in key]
+        offenders = [p for p in shell_patterns(rules(role, gate_root)) if "dispatch" in p]
         assert not offenders, f"{role} may run the dispatch verb: {offenders}"
     offenders = [key for key in claude_allow(gate_root) if "dispatch" in key]
     assert not offenders, f".claude/settings.json: {offenders}"
@@ -209,11 +239,8 @@ def test_no_worker_gate_ever_names_the_dispatch_verb(gate_root):
 
 def test_no_gate_names_the_providers_verb(gate_root):
     """`lean-herdr providers` is the operator's alone (spec 6.6): no agent ranks or applies."""
-    for role, block in opencode(gate_root)["agent"].items():
-        bash = (block.get("permission") or {}).get("bash") or {}
-        named = (
-            [key for key in bash if "lean-herdr providers" in key] if isinstance(bash, dict) else []
-        )
+    for role, block in opencode(gate_root)["agents"].items():
+        named = [p for p in shell_patterns(block["permissions"]) if "lean-herdr providers" in p]
         assert not named, f"{role} may run the providers verb: {named}"
     named = [rule for rule in claude_allow(gate_root) if "lean-herdr providers" in rule]
     assert not named, f".claude/settings.json: {named}"
@@ -251,7 +278,7 @@ def test_no_permission_file_names_a_subcommand_the_cli_does_not_have():
     for role in WORKERS:
         named = {
             key.removeprefix("lean-herdr report ").removesuffix(" *")
-            for key in opencode()["agent"][role]["permission"]["bash"]
+            for key in shell_patterns(rules(role))
             if key.startswith("lean-herdr report")
         }
         assert named == expected, f"{role}: {sorted(named ^ expected)}"
@@ -270,15 +297,14 @@ def test_the_builder_may_run_the_gate_its_role_text_demands():
     six report patterns -- so `uv run pytest` and `git commit` were both
     denied, and the role text prescribing them could not be followed at all.
     """
-    allowed = opencode()["agent"]["builder"]["permission"]["bash"]
-    assert allowed["*"] == "deny", "the fallback must stay deny"
+    assert rules("builder")[0] == DENY_ALL, "the fallback must stay deny"
     for pattern in BUILDER_TOOLING:
-        assert allowed.get(pattern) == "allow", f"the builder cannot run `{pattern}`"
+        for command in samples(pattern):
+            assert may("builder", command), f"the builder cannot run `{command}`"
 
 
 def test_the_builders_gate_is_not_a_blank_cheque(gate_root):
     """`nothing more` is half the operator's decision -- pin that half too."""
-    allowed = opencode(gate_root)["agent"]["builder"]["permission"]["bash"]
     for forbidden in (
         "git push*",
         "git *",
@@ -289,7 +315,9 @@ def test_the_builders_gate_is_not_a_blank_cheque(gate_root):
         "wt *",
         "wt step *",
     ):
-        assert forbidden not in allowed, f"{forbidden} widens the builder's gate"
+        assert not may("builder", samples(forbidden)[-1], gate_root), (
+            f"{forbidden} widens the builder's gate"
+        )
 
 
 #: The gate's formatter and type check (plan C final review, F1): the builder
@@ -303,27 +331,30 @@ def test_the_opencode_builder_may_run_the_formatter_and_ty_check():
     Without these the builder is stopped at `uv run ruff format` and
     `uv run ty check` exactly like it was at `uv run pytest` before F1.
     """
-    allowed = opencode()["agent"]["builder"]["permission"]["bash"]
     for pattern in GATE_FORMATTER_AND_TYPES:
-        assert allowed.get(pattern) == "allow", f"the builder cannot run `{pattern}`"
+        for command in samples(pattern):
+            assert may("builder", command), f"the builder cannot run `{command}`"
 
 
 def test_the_opencode_reviewer_runs_the_done_bar_in_its_reading_forms(gate_root):
     """`--fix` and a bare `ruff format` write -- the task reviewer gets neither (spec C 2)."""
     values = gate_values(gate_root)
-    allowed = opencode(gate_root)["agent"]["reviewer"]["permission"]["bash"]
     for pattern, _rule in reading_done_bar(values):
-        assert allowed.get(pattern) == "allow", f"the reviewer cannot run `{pattern}`"
+        for command in samples(pattern):
+            assert may("reviewer", command, gate_root), f"the reviewer cannot run `{command}`"
     for wider in (f"{values['lint']}*", "uv run ruff format*"):
-        assert wider not in allowed, f"`{wider}` lets the reviewer write"
+        assert not may("reviewer", samples(wider)[-1], gate_root), (
+            f"`{wider}` lets the reviewer write"
+        )
 
 
 def test_the_opencode_plan_reviewer_runs_no_gate_command(gate_root):
     """The plan reviewer judges a plan, not code: no test, lint, format or type check."""
     values = gate_values(gate_root)
-    allowed = opencode(gate_root)["agent"]["plan-reviewer"]["permission"]["bash"]
     for pattern in (*(p for p, _rule in reading_done_bar(values)), *GATE_FORMATTER_AND_TYPES):
-        assert pattern not in allowed, f"the plan reviewer may run `{pattern}`"
+        assert not may("plan-reviewer", samples(pattern)[-1], gate_root), (
+            f"the plan reviewer may run `{pattern}`"
+        )
 
 
 def test_the_shared_claude_list_holds_no_writing_form_of_lint_or_format(gate_root):
@@ -344,11 +375,11 @@ def test_the_claude_builder_carries_the_writing_forms_itself(gate_root):
 def test_both_runtimes_hand_the_task_reviewer_the_same_done_bar(gate_root):
     """opencode's reviewer block, and claude's shared list minus reviewer.json's denies (spec C, L1)."""
     values = gate_values(gate_root)
-    bash = opencode(gate_root)["agent"]["reviewer"]["permission"]["bash"]
     allow = claude_allow(gate_root)
     denied = claude_rules("reviewer", "deny", gate_root)
     for pattern, rule in reading_done_bar(values):
-        assert bash.get(pattern) == "allow", pattern
+        for command in samples(pattern):
+            assert may("reviewer", command, gate_root), command
         assert rule in allow and rule not in denied, rule
 
 
@@ -425,24 +456,24 @@ def test_no_permission_file_hands_out_worktrunk_wholesale(gate_root):
 
 
 def test_the_reviewer_still_may_not_write():
-    permission = opencode()["agent"]["reviewer"]["permission"]
-    assert permission["edit"] == "deny"
-    assert permission["write"] == "deny"
+    assert effect(rules("reviewer"), "edit", "src/x.py") == "deny"
 
 
 @pytest.mark.parametrize("role", NON_WRITING)
 def test_a_role_that_writes_nothing_cannot_reach_lean_ctxs_write_tools(role, gate_root):
     """`edit: deny` stops opencode's own editor, not an MCP tool with a name of its own."""
-    permission = opencode(gate_root)["agent"][role]["permission"]
+    permissions = rules(role, gate_root)
     for tool in LEAN_CTX_WRITERS:
-        assert permission.get(tool) == "deny", f"{role} may still call {tool}"
+        assert effect(permissions, tool) == "deny", f"{role} may still call {tool}"
+    assert allows(permissions, f"{LEAN_CTX_PREFIX}ctx_read"), (
+        f"{role} lost lean-ctx's reading tools"
+    )
 
 
 def test_the_builder_keeps_lean_ctxs_write_tools(gate_root):
     """The block is for the roles that write nothing -- the builder writes."""
-    agent = opencode(gate_root)["agent"]["builder"]
-    named = set(agent["permission"]) | set(agent.get("tools", {}))
-    assert not named & set(LEAN_CTX_WRITERS), sorted(named & set(LEAN_CTX_WRITERS))
+    for tool in LEAN_CTX_WRITERS:
+        assert allows(rules("builder", gate_root), tool), tool
 
 
 def test_every_worker_ships_a_claude_role_file():
@@ -510,45 +541,49 @@ def test_no_claude_worker_may_push_or_merge(role):
 
 
 def test_the_plan_writer_may_write_commit_and_check_its_plan(gate_root):
-    agent = opencode(gate_root)["agent"]["plan-writer"]
-    assert "edit" not in agent["permission"] and "write" not in agent["permission"]
-    bash = agent["permission"]["bash"]
+    assert allows(rules("plan-writer", gate_root), "edit", "docs/lean-md/plans/x.lmd.md")
     for pattern in (
         "lean-herdr plan brief *",
         "lean-herdr plan check *",
         "git add*",
         "wt step commit *",
     ):
-        assert bash.get(pattern) == "allow", f"the plan writer cannot run `{pattern}`"
-    assert "wt *" not in bash and "git push*" not in bash
+        for command in samples(pattern):
+            assert may("plan-writer", command, gate_root), f"the plan writer cannot run `{command}`"
+    for forbidden in ("wt *", "git push*"):
+        assert not may("plan-writer", samples(forbidden)[-1], gate_root), forbidden
 
 
 def test_the_plan_reviewer_may_check_and_diff_but_not_commit(gate_root):
-    bash = opencode(gate_root)["agent"]["plan-reviewer"]["permission"]["bash"]
     for pattern in ("lean-herdr plan brief *", "lean-herdr plan check *", "wt step diff *"):
-        assert bash.get(pattern) == "allow", f"the plan reviewer cannot run `{pattern}`"
+        for command in samples(pattern):
+            assert may("plan-reviewer", command, gate_root), (
+                f"the plan reviewer cannot run `{command}`"
+            )
     for forbidden in ("git add*", "git commit*", "wt step commit *"):
-        assert forbidden not in bash, forbidden
+        assert not may("plan-reviewer", samples(forbidden)[-1], gate_root), forbidden
 
 
 @pytest.mark.parametrize("role", WORKERS)
 def test_every_worker_may_fetch_its_brief(role, gate_root):
-    bash = opencode(gate_root)["agent"][role]["permission"]["bash"]
-    assert bash.get("lean-herdr plan brief *") == "allow", f"{role} cannot run `plan brief`"
+    assert may(role, "lean-herdr plan brief --task o-1", gate_root), (
+        f"{role} cannot run `plan brief`"
+    )
 
 
 @pytest.mark.parametrize("role", ("builder", "reviewer", "plan-reviewer"))
 def test_the_diff_is_open_to_whoever_writes_or_judges_a_task(role, gate_root):
-    bash = opencode(gate_root)["agent"][role]["permission"]["bash"]
-    assert bash.get("wt step diff") == "allow", f"{role} cannot run a bare `wt step diff`"
-    assert bash.get("wt step diff *") == "allow", f"{role} cannot run `wt step diff <sha>`"
+    assert may(role, "wt step diff", gate_root), f"{role} cannot run a bare `wt step diff`"
+    assert may(role, "wt step diff abc123", gate_root), f"{role} cannot run `wt step diff <sha>`"
 
 
 def test_the_orchestrator_steers_a_plan_and_fetches_no_brief(gate_root):
-    bash = opencode(gate_root)["agent"]["orchestrator"]["permission"]["bash"]
     for pattern in ("lean-herdr plan next *", "lean-herdr plan show *", "lean-herdr plan check *"):
-        assert bash.get(pattern) == "allow", f"the orchestrator cannot run `{pattern}`"
-    assert "lean-herdr plan brief *" not in bash
+        for command in samples(pattern):
+            assert may("orchestrator", command, gate_root), (
+                f"the orchestrator cannot run `{command}`"
+            )
+    assert not may("orchestrator", "lean-herdr plan brief --task o-1", gate_root)
 
 
 def test_claude_may_run_the_four_plan_commands_and_the_diff(gate_root):
@@ -565,13 +600,54 @@ def test_claude_may_run_the_four_plan_commands_and_the_diff(gate_root):
 
 def test_the_opencode_orchestrator_runs_exactly_two_herdr_subcommands(gate_root):
     """E3: no `herdr agent`, no `herdr pane` -- a keystroke into a worker's pane is not its to send."""
-    bash = opencode(gate_root)["agent"]["orchestrator"]["permission"]["bash"]
-    assert sorted(key for key in bash if key.startswith("herdr")) == sorted(ORCHESTRATOR_HERDR)
+    herdr = [p for p in shell_patterns(rules("orchestrator", gate_root)) if p.startswith("herdr")]
+    assert sorted(herdr) == sorted(ORCHESTRATOR_HERDR)
     for pattern in ORCHESTRATOR_HERDR:
-        assert bash[pattern] == "allow", pattern
+        assert may("orchestrator", samples(pattern)[-1], gate_root), pattern
+    for command in ("herdr agent list", "herdr pane send-keys p1 y"):
+        assert not may("orchestrator", command, gate_root), command
 
 
 def test_the_claude_orchestrator_is_denied_herdr_agent_and_pane(gate_root):
     denied = claude_rules("orchestrator", "deny", gate_root)
     for rule in ("Bash(herdr agent:*)", "Bash(herdr pane:*)"):
         assert rule in denied, f"claude/orchestrator.json does not deny {rule}"
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_every_role_starts_denying_everything_and_ends_denying_other_directories(role, gate_root):
+    permissions = rules(role, gate_root)
+    assert permissions[0] == DENY_ALL, f"{role} does not start with `* * deny`"
+    assert permissions[-1] == NO_EXTERNAL, f"{role} does not end with external_directory deny"
+    assert effect(permissions, "external_directory", "/etc") == "deny"
+
+
+@pytest.mark.parametrize("role", NON_WRITING)
+def test_a_role_that_writes_nothing_may_not_edit(role, gate_root):
+    assert effect(rules(role, gate_root), "edit", "src/x.py") == "deny", role
+
+
+def test_only_the_orchestrator_reads_no_project_file(gate_root):
+    for role in ROLES:
+        for action in ("read", "glob", "grep"):
+            expected = role != "orchestrator"
+            assert allows(rules(role, gate_root), action, "src/x.py") is expected, (role, action)
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_every_role_reaches_lean_ctx_through_execute_and_no_opencode_tool(role, gate_root):
+    """M1: an MCP tool is only reachable through `execute`. The `opencode_*` tools that
+    `execute` also exposes stay behind `* * deny`: no role names them."""
+    permissions = rules(role, gate_root)
+    assert allows(permissions, "execute"), f"{role} sees no lean-ctx tool without `execute`"
+    for tool in ("opencode_models", "opencode_session_rename"):
+        assert effect(permissions, tool) == "deny", f"{role} may call {tool}"
+
+
+def test_no_v1_key_and_no_ask_is_left(gate_root):
+    """V1/V2: the template carries no v1 key, and no rule asks -- nobody sits at a worker pane."""
+    config = opencode(gate_root)
+    assert not V1_KEYS & set(keys(config)), sorted(V1_KEYS & set(keys(config)))
+    for role in ROLES:
+        effects = {rule["effect"] for rule in rules(role, gate_root)}
+        assert effects <= {"allow", "deny"}, f"{role}: {effects}"

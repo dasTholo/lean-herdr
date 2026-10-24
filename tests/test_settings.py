@@ -766,10 +766,10 @@ def test_routing_that_is_no_table_is_a_settings_error():
 
 def test_the_opencode_guard_asks_for_the_agent_it_is_given(tmp_path):
     """One guard for every role now, not only the orchestrator."""
-    (tmp_path / "opencode.jsonc").write_text('{"agent": {"refactorer": {}}}\n', encoding="utf-8")
+    (tmp_path / "opencode.jsonc").write_text('{"agents": {"refactorer": {}}}\n', encoding="utf-8")
     assert missing_agent_config(tmp_path, "opencode", "refactorer") is None
     assert missing_agent_config(tmp_path, "opencode", "orchestrator") == (
-        f"opencode.jsonc in {tmp_path} defines no agent.orchestrator"
+        f"opencode.jsonc in {tmp_path} defines no agents.orchestrator"
     )
     assert missing_agent_config(tmp_path, "claude", "orchestrator") is None
 
@@ -794,9 +794,17 @@ def test_a_role_problem_is_named_in_the_order_dispatch_checks(tmp_path):
 
     claude.parent.mkdir(parents=True)
     claude.write_text("{}\n", encoding="utf-8")
-    (tmp_path / "opencode.jsonc").write_text('{"agent": {"refactorer": {}}}\n', encoding="utf-8")
+    (tmp_path / "opencode.jsonc").write_text('{"agents": {"refactorer": {}}}\n', encoding="utf-8")
     for kind in KINDS:
         assert role_problem(tmp_path, "refactorer", kind, prompt) is None
+
+
+def test_a_v1_opencode_config_is_named_as_such(tmp_path):
+    """`agent` at the top level is opencode 1's shape: init --update is the repair (spec opencode-v2, 2)."""
+    (tmp_path / "opencode.jsonc").write_text('{"agent": {"orchestrator": {}}}\n', encoding="utf-8")
+    assert missing_agent_config(tmp_path, "opencode", "orchestrator") == (
+        "opencode.jsonc is still in the v1 format -- run: lean-herdr workspace init --update"
+    )
 
 
 # -- providers: [providers] ------------------------------------------------

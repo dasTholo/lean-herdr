@@ -964,7 +964,7 @@ def test_a_role_that_cannot_run_is_refused_before_any_pane(
     elif drop == "claude file":
         claude_settings_path(root, "builder").unlink()
     else:
-        (root / "opencode.jsonc").write_text('{"agent": {"reviewer": {}}}\n', encoding="utf-8")
+        (root / "opencode.jsonc").write_text('{"agents": {"reviewer": {}}}\n', encoding="utf-8")
     monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
     proc = FakeProc()
     monkeypatch.setattr("lean_herdr.workers.dispatch.Herdr", lambda *a, **kw: Herdr(runner=proc))
