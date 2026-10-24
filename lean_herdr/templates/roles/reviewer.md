@@ -96,6 +96,15 @@ did not ask for.
 Two rejections of the same order lead to escalation to the human — reject the
 second time only if you can justify it again.
 
+## Progress notes
+
+During long work, write a note at least every 10 minutes:
+
+    lean-herdr report note --task o-… --message "<what you are on right now>"
+
+A note changes nothing about the order. It tells the orchestrator's wait that you are
+still at it -- without one, a long turn comes back as `no_reply`.
+
 ## Language
 
 Every report message, question, verdict and commit is written in English, whatever language

@@ -80,6 +80,15 @@ and do no work. Those two report calls are the only ones that may run outside
 6. **Then stop.** No second look into the order log, no follow-up order, no further
    model step without a new order.
 
+## Progress notes
+
+During long work, write a note at least every 10 minutes:
+
+    lean-herdr report note --task o-… --message "<what you are on right now>"
+
+A note changes nothing about the order. It tells the orchestrator's wait that you are
+still at it -- without one, a long turn comes back as `no_reply`.
+
 ## Language
 
 Every report message, question, verdict and commit is written in English, whatever language

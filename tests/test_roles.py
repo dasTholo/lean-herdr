@@ -190,3 +190,10 @@ def test_every_worker_proves_ctx_shell_before_any_work(name):
         '"ctx_shell is not loadable, so I use Bash" is forbidden.',
     ):
         assert part in text, part
+
+
+@pytest.mark.parametrize("name", WORKERS)
+def test_every_worker_writes_progress_notes(name):
+    text = _text(name)
+    assert "write a note at least every 10 minutes" in text
+    assert 'lean-herdr report note --task o-… --message "<what you are on right now>"' in text

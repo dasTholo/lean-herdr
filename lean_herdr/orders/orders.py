@@ -38,6 +38,11 @@ TERMINAL_STATES = frozenset({"completed", "failed", "canceled"})
 #: working again. Every other kind names its own state.
 _STATE_OF: dict[str, str] = {kind: kind for kind in EVENT_KINDS} | {"answered": "working"}
 
+#: A worker's progress note (`lean-herdr report note`, spec A). It changes neither the
+#: state nor the messages of its order: `fold` passes over it, `last_note_at` reads it,
+#: and the wait mode ages it to decide whether to wait on.
+NOTE_KIND = "note"
+
 
 #: The four steps of a plan run an order can belong to (`dispatch order --step`).
 PLAN_STEPS = ("plan", "plan-review", "implement", "review")
@@ -145,6 +150,8 @@ def _commit(value: Any) -> str | None:
 
 
 def _apply(order: Order, event: Event) -> Order:
+    if event.kind == NOTE_KIND:
+        return order
     messages = order.messages
     text = event.message.strip()
     if text:
@@ -190,6 +197,12 @@ def message_from(order: Order, actor: str) -> str | None:
         if who == actor:
             return text
     return None
+
+
+def last_note_at(events: Iterable[Event]) -> str | None:
+    """`at` of the newest note among the events -- None when there is none."""
+    notes = [event.at for event in events if event.kind == NOTE_KIND]
+    return notes[-1] if notes else None
 
 
 def newest_open(orders: Iterable[Order], agent: str) -> Order | None:

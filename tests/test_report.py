@@ -9,8 +9,10 @@ from lean_herdr.orders.report import (
     AGENT_ENV,
     ROLE_ENV,
     ReportError,
+    build_parser,
     current_branch,
     main,
+    missing_flags,
     next_order,
     report,
     resolve_agent,
@@ -122,6 +124,26 @@ def test_each_command_appends_its_own_kind(tmp_path, command, kind):
     result = report(ME, command, "o-a-1", "a word", orders_dir=tmp_path)
     assert result["ok"] is True
     assert fold(read_events("o-a-1", orders=tmp_path)).state == kind
+
+
+def test_a_note_appends_an_event_and_leaves_the_state_alone(tmp_path):
+    order(tmp_path, "o-a-1")
+    report(ME, "start", "o-a-1", "", orders_dir=tmp_path)
+    result = report(ME, "note", "o-a-1", "tests written, now the parser", orders_dir=tmp_path)
+    assert result == {"ok": True, "agent": ME, "task_id": "o-a-1", "state": "working"}
+    events = read_events("o-a-1", orders=tmp_path)
+    assert [e.kind for e in events] == ["created", "working", "note"]
+    assert events[-1].message == "tests written, now the parser"
+    assert fold(events).state == "working"
+
+
+def test_a_note_needs_a_message_and_a_finished_order_takes_none(tmp_path):
+    assert missing_flags(build_parser().parse_args(["note", "--task", "o-a-1"])) == (
+        "note needs --message"
+    )
+    order(tmp_path, "o-a-1")
+    append("o-a-1", "completed", ME, {"message": "done"}, orders=tmp_path)
+    assert "already completed" in report(ME, "note", "o-a-1", "late", orders_dir=tmp_path)["error"]
 
 
 def test_a_worker_never_writes_on_a_foreign_order(tmp_path):

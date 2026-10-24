@@ -87,6 +87,15 @@ and do no work. Those two report calls are the only ones that may run outside
 Between two orders the operator resets you with `/clear`. This role file survives that, your
 order context does not. Do not rely on remembering the last order.
 
+## Progress notes
+
+During long work, write a note at least every 10 minutes:
+
+    lean-herdr report note --task o-… --message "<what you are on right now>"
+
+A note changes nothing about the order. It tells the orchestrator's wait that you are
+still at it -- without one, a long turn comes back as `no_reply`.
+
 ## Language
 
 Every report message, question, verdict and commit is written in English, whatever language

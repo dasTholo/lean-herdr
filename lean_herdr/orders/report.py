@@ -1,10 +1,12 @@
 """The worker's side of the order log. One JSON line, exit ALWAYS 0.
 
-Six subcommands: next, show, start, done, fail, ask. Deliberately no
-`note` and no `recall`: knowledge is INJECTED, not fetched. A `ctx_read`
-brings the relevant entries along unasked, capped by `recall_facts_limit`
-and filtered by a relevance threshold, so a read step would cost a tool
-call for something already in the context.
+Seven subcommands: next, show, start, done, fail, ask, note. `note` is a
+progress note: an event that changes nothing about the order and tells the
+orchestrator's wait that the worker is still at it (spec A). Deliberately no
+`recall`: knowledge is INJECTED, not fetched. A `ctx_read` brings the
+relevant entries along unasked, capped by `recall_facts_limit` and filtered
+by a relevance threshold, so a read step would cost a tool call for
+something already in the context.
 
 Thin on purpose, like lean-herdr dispatch: the mechanics live in
 orderlog.py and orders.py, and this module only decides who is asking and
@@ -30,7 +32,7 @@ from lean_herdr.orders.orderlog import (
     state_dir,
     task_ids,
 )
-from lean_herdr.orders.orders import Order, fold, is_terminal, message_from, newest_open
+from lean_herdr.orders.orders import NOTE_KIND, Order, fold, is_terminal, message_from, newest_open
 from lean_herdr.settings import (
     SETTINGS_PATH,
     SettingsError,
@@ -65,6 +67,7 @@ KIND_OF = {
     "done": "completed",
     "fail": "failed",
     "ask": "input-required",
+    "note": NOTE_KIND,
 }
 
 #: The two subcommands that only read.
@@ -72,7 +75,7 @@ READING = ("next", "show")
 
 #: Every subcommand this CLI accepts -- the parser's own `choices`, and the
 #: list tests/test_worker_permissions.py holds BOTH permission files to.
-#: The six words used to stand in four unbound copies (here, .claude/
+#: The words used to stand in four unbound copies (here, .claude/
 #: settings.json, opencode.jsonc, the test), so a seventh subcommand
 #: shipped green with no permission anywhere and failed at the worker in a
 #: way that looks exactly like a crash.
@@ -298,7 +301,9 @@ def report(
     if stamper is not None and command in STAMPED:
         payload.update(stamper())
     event = append(task_id, KIND_OF[command], agent, payload, orders=orders_dir)
-    return {"ok": True, "agent": agent, "task_id": task_id, "state": event.kind}
+    # A note leaves the order where it stands; the answer says where that is.
+    state = order.state if command == "note" else event.kind
+    return {"ok": True, "agent": agent, "task_id": task_id, "state": state}
 
 
 class UsageError(Exception):
@@ -320,7 +325,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = _Parser(prog="lean-herdr report", description="Report on a work order.")
     p.add_argument("command", choices=SUBCOMMANDS)
     p.add_argument("--task", default=None, help="the order id; not used by `next`")
-    p.add_argument("--message", default=None, help="required for done, fail and ask")
+    p.add_argument("--message", default=None, help="required for done, fail, ask and note")
     p.add_argument(
         "--agent",
         default=None,
@@ -339,7 +344,7 @@ def missing_flags(args: argparse.Namespace) -> str | None:
         return f"next does not take {stray}" if stray else None
     if not args.task:
         return f"{args.command} needs --task"
-    if args.command in ("done", "fail", "ask") and not args.message:
+    if args.command in ("done", "fail", "ask", "note") and not args.message:
         return f"{args.command} needs --message"
     if args.command in ("show", "start") and args.message is not None:
         return f"{args.command} does not take --message"

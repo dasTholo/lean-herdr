@@ -1,13 +1,15 @@
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 
 import pytest
 
 from lean_herdr.orders.orderlog import Event
 from lean_herdr.orders.orders import (
     EVENT_KINDS,
+    NOTE_KIND,
     Order,
     fold,
     is_terminal,
+    last_note_at,
     message_from,
     newest_open,
 )
@@ -216,3 +218,16 @@ def test_every_kind_of_the_design_is_known():
         "failed",
         "canceled",
     }
+
+
+def test_a_note_changes_neither_the_state_nor_the_messages():
+    order = fold([created(), event("working", seq=2), event(NOTE_KIND, seq=3, message="halfway")])
+    assert order.state == "working"
+    assert message_from(order, WORKER) is None
+
+
+def test_the_newest_note_is_found_by_its_time():
+    first = event(NOTE_KIND, seq=2, message="a")
+    later = replace(event(NOTE_KIND, seq=3, message="b"), at="2026-09-03T07:22:04Z")
+    assert last_note_at([created(), first, later]) == "2026-09-03T07:22:04Z"
+    assert last_note_at([created(), event("working", seq=2)]) is None
