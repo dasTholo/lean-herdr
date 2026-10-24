@@ -11,7 +11,13 @@ from pathlib import Path
 import pytest
 
 from lean_herdr.adapters.bus import BusError, GitUnusable
-from lean_herdr.settings import OVERLAY_PATH, SETTINGS_PATH, claude_settings_path, role_prompt_path
+from lean_herdr.settings import (
+    OPENCODE_V1,
+    OVERLAY_PATH,
+    SETTINGS_PATH,
+    claude_settings_path,
+    role_prompt_path,
+)
 from lean_herdr.workspace import checkcmd
 from lean_herdr.workspace.checkcmd import (
     PYCACHE_IGNORE,
@@ -21,6 +27,9 @@ from lean_herdr.workspace.checkcmd import (
     _check_allowlist,
     _check_approvals,
     _check_generator,
+    _check_integrations,
+    _check_opencode_format,
+    _check_opencode_version,
     _check_overlay_ignored,
     _check_plugins,
     _check_pycache_ignored,
@@ -260,7 +269,7 @@ def test_an_undecodable_answer_is_no_green_verdict(monkeypatch, tmp_path, judge)
     assert judge(tmp_path, child) is not None
 
 
-def wt_show(user=None, system=None) -> str:
+def wt_show(user=None, system=None, identifier=None) -> str:
     """wt's own shape (0.77.0), with the stderr line `_read` appends behind the JSON."""
     shown = {
         "user": {"config": user, "exists": user is not None, "path": "/home/x/.config/wt.toml"},
@@ -268,6 +277,12 @@ def wt_show(user=None, system=None) -> str:
     }
     if system is not None:
         shown["system"]["config"] = system
+    if identifier is not None:
+        shown["project"] = {
+            "identifier": identifier,
+            "exists": True,
+            "path": "/repo/.config/wt.toml",
+        }
     return json.dumps(shown, indent=2) + "\n\n▲ Project config has key list.json-schema\n"
 
 
@@ -310,6 +325,136 @@ def test_an_unreadable_wt_answer_is_no_green_verdict(monkeypatch, tmp_path):
     monkeypatch.setattr("shutil.which", which_stub(True))
     line = _check_generator(tmp_path, FakeProc(replies={("config", "show"): "error: no"}))
     assert line is not None and "no readable answer" in line
+
+
+REPO_ID = "github.com/x/repo"
+
+HERDR_STATUS = (
+    "pi: not installed (/home/x/.pi/agent/extensions/herdr-agent-state.ts)\n"
+    "claude: current (v11) (/home/x/.claude/hooks/herdr-agent-state.sh)\n"
+    "opencode: current (v13) (/home/x/.config/opencode/plugins/herdr-agent-state.js)\n"
+    "letta (experimental): not installed (/home/x/.letta/hooks/herdr-agent-session.sh)\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("user", "warned"),
+    [
+        pytest.param(
+            {"projects": {REPO_ID: generation("lean-herdr llm generate")}}, False, id="this project"
+        ),
+        pytest.param(
+            {"projects": {"github.com/x/other": generation("lean-herdr llm generate")}},
+            True,
+            id="another project",
+        ),
+        pytest.param(
+            {"projects": {"github.com/x/*": generation("lean-herdr llm generate")}},
+            True,
+            id="a wildcard key",
+        ),
+        pytest.param(
+            {
+                **generation("/old/herdr-llm generate"),
+                "projects": {REPO_ID: generation("lean-herdr llm generate")},
+            },
+            False,
+            id="the project before the top level",
+        ),
+    ],
+)
+def test_a_generator_scoped_to_this_project_counts(monkeypatch, tmp_path, user, warned):
+    monkeypatch.setattr("shutil.which", which_stub(True))
+    reply = wt_show(user, identifier=REPO_ID)
+    line = _check_generator(tmp_path, FakeProc(replies={("config", "show"): reply}))
+    assert (line is not None) is warned, line
+
+
+def test_a_missing_generator_names_both_places(monkeypatch, tmp_path):
+    monkeypatch.setattr("shutil.which", which_stub(True))
+    reply = wt_show(identifier=REPO_ID)
+    line = _check_generator(tmp_path, FakeProc(replies={("config", "show"): reply}))
+    assert line is not None
+    assert "[commit.generation]" in line and f'[projects."{REPO_ID}".commit.generation]' in line
+
+
+@pytest.mark.parametrize(
+    ("reply", "line"),
+    [
+        pytest.param(
+            "opencode v2.0.6\n",
+            "opencode 2.0.6 is older than 2.1.3, the version lean-herdr is measured against",
+            id="old",
+        ),
+        pytest.param("opencode v2.1.3\n", None, id="measured"),
+        pytest.param("opencode v2.2.0\n", None, id="newer"),
+        pytest.param("", None, id="no answer"),
+    ],
+)
+def test_an_opencode_older_than_measured_is_named(monkeypatch, reply, line):
+    monkeypatch.setattr("shutil.which", which_stub(True))
+    assert _check_opencode_version(FakeProc(replies={("--version",): reply})) == line
+
+
+def test_without_opencode_there_is_no_version_line(monkeypatch):
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    assert _check_opencode_version(FakeProc(default="opencode v1.0.0")) is None
+
+
+@pytest.mark.parametrize(
+    ("status", "data", "lines"),
+    [
+        pytest.param(HERDR_STATUS, {}, [], id="current"),
+        pytest.param(
+            HERDR_STATUS.replace("opencode: current (v13)", "opencode: outdated (v10 < v13)"),
+            {},
+            [
+                "herdr's opencode integration is outdated (v10 < v13) -- run: herdr integration install opencode"
+            ],
+            id="outdated",
+        ),
+        pytest.param(
+            HERDR_STATUS.replace("claude: current (v11)", "claude: not installed"),
+            {},
+            [],
+            id="missing but no role on it",
+        ),
+        pytest.param(
+            HERDR_STATUS.replace("claude: current (v11)", "claude: not installed"),
+            {"roles": {"builder": {"kind": "claude"}}},
+            [
+                "herdr's claude integration is not installed -- run: herdr integration install claude"
+            ],
+            id="missing and a role on it",
+        ),
+    ],
+)
+def test_herdrs_integrations_are_named(monkeypatch, status, data, lines):
+    monkeypatch.setattr("shutil.which", which_stub(True))
+    proc = FakeProc(replies={("integration", "status"): status})
+    assert _check_integrations(proc, data) == lines
+
+
+def test_without_herdr_there_is_no_integration_line(monkeypatch):
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    assert _check_integrations(FakeProc(default="claude: outdated (v1 < v11)"), {}) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        pytest.param('{"agent": {"orchestrator": {}}}\n', OPENCODE_V1, id="v1"),
+        pytest.param('{"agents": {"orchestrator": {}}}\n', None, id="v2"),
+        pytest.param('{"agent": {\n', None, id="broken: missing_agent_config's line"),
+    ],
+)
+def test_an_opencode_config_in_the_v1_format_is_named(tmp_path, text, line):
+    (tmp_path / "opencode.jsonc").write_text(text, encoding="utf-8")
+    assert _check_opencode_format(tmp_path) == line
+
+
+def test_without_an_opencode_config_there_is_no_format_line(tmp_path):
+    assert _check_opencode_format(tmp_path) is None
 
 
 def prefix_with(tmp_path: Path, *, receipt: bool = True) -> tuple[Path, Path]:
@@ -551,6 +696,8 @@ def snapshot(monkeypatch):
 def healthy_machine() -> FakeProc:
     return FakeProc(
         replies={
+            ("--version",): "opencode v2.1.3\n",
+            ("integration", "status"): HERDR_STATUS,
             ("allow", "--list"): "Extra (additive, via `lean-ctx allow`): lean-herdr",
             ("config", "approvals"): '{"state": "approved"}',
             ("config", "show"): wt_show(generation("lean-herdr llm generate")),
@@ -622,7 +769,7 @@ def test_check_changes_nothing_and_runs_nothing_that_writes(monkeypatch, repo, s
         ("allow", "lean-herdr"),
         ("approvals", "add"),
         ("plugin", "link"),
-        ("opencode",),
+        ("opencode", "debug"),
     ):
         assert not proc.called_with(*forbidden), proc.flat()
 

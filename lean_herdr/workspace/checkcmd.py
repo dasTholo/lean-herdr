@@ -32,6 +32,8 @@ import lean_herdr
 from lean_herdr.adapters.bus import BusError, GitUnusable, canonical_root
 from lean_herdr.adapters.dialogs import claude_trusts
 from lean_herdr.settings import (
+    OPENCODE_CONFIG,
+    OPENCODE_V1,
     ORCHESTRATOR_AGENT,
     OVERLAY_PATH,
     SETTINGS_PATH,
@@ -39,6 +41,7 @@ from lean_herdr.settings import (
     SettingsError,
     claude_settings_path,
     llm_settings_layered,
+    load_jsonc,
     missing_agent_config,
     model_warnings,
     models_settings,
@@ -96,6 +99,21 @@ FORMAT_GRANT = "Bash(uv run ruff format:*)"
 #: What worktrunk's `commit.generation.command` has to start with. Flags behind
 #: it are the operator's.
 GENERATOR = ("lean-herdr", "llm", "generate")
+
+#: The opencode lean-herdr is measured against (spec opencode-v2). Older ones get a line.
+OPENCODE_MIN = (2, 1, 3)
+
+#: `opencode --version` answers `opencode v2.1.3`.
+_VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+
+#: The runtimes a role may run on -- each has an integration of the same name in herdr.
+RUNTIMES = ("claude", "opencode")
+
+#: One line of `herdr integration status` (herdr 0.9.5):
+#: `<name>[ (<note>)]: <state>[ (<detail>)] (<path>)` -- the detail starts with `v`.
+_INTEGRATION = re.compile(
+    r"(?P<name>[\w-]+)(?: \([^)]*\))?: (?P<state>current|outdated|not installed)(?: \((?P<detail>v[^)]*)\))?"
+)
 
 PLUGIN_ID = "lean.herdr"
 
@@ -326,6 +344,9 @@ def _dig(data: Any, *keys: str) -> Any:
 def _check_generator(root: Path | None, runner: Any) -> str | None:
     """worktrunk's effective `commit.generation.command`, user config before system.
 
+    A command under `projects."<project.identifier>"` of the user config counts
+    first; a key with `*` is not evaluated.
+
     `wt config show --format json` names both levels with `path`, `exists` and
     `config`. `_read` appends stderr, and wt writes its warnings there -- after
     the JSON -- so the object is decoded from the first brace and whatever
@@ -344,17 +365,27 @@ def _check_generator(root: Path | None, runner: Any) -> str | None:
             "wt config show --format json gave no readable answer -- whether commits "
             "get their message from `lean-herdr llm generate` is unknown"
         )
-    command = ""
-    for level in ("user", "system"):
-        found = _dig(shown, level, "config", "commit", "generation", "command")
-        if isinstance(found, str) and found:
-            command = found
-            break
+    identifier = _dig(shown, "project", "identifier")
+    scoped = (
+        _dig(shown, "user", "config", "projects", identifier, "commit", "generation", "command")
+        if isinstance(identifier, str) and identifier
+        else None
+    )
+    candidates = [
+        scoped,
+        *(
+            _dig(shown, level, "config", "commit", "generation", "command")
+            for level in ("user", "system")
+        ),
+    ]
+    command = next((found for found in candidates if isinstance(found, str) and found), "")
     if not command:
+        project = identifier if isinstance(identifier, str) and identifier else "<identifier>"
         return (
             "worktrunk has no commit.generation.command -- commits fall back to file "
             "names. Add to ~/.config/worktrunk/config.toml: [commit.generation] "
-            'command = "lean-herdr llm generate"'
+            'command = "lean-herdr llm generate", or for this repository alone under '
+            f'[projects."{project}".commit.generation]'
         )
     try:
         words = shlex.split(command)
@@ -366,6 +397,54 @@ def _check_generator(root: Path | None, runner: Any) -> str | None:
         f"commit.generation.command is {command!r}, not `lean-herdr llm generate` -- "
         "the installed snapshot does not write the commit messages"
     )
+
+
+def _check_opencode_version(runner: Any) -> str | None:
+    """`opencode --version` below OPENCODE_MIN. No opencode, or no version in its answer: no line."""
+    found = _VERSION.search(_read(runner, "opencode", "--version") or "")
+    if found is None or tuple(int(part) for part in found.groups()) >= OPENCODE_MIN:
+        return None
+    return (
+        f"opencode {found.group(0)} is older than 2.1.3, the version lean-herdr is measured against"
+    )
+
+
+def _check_integrations(runner: Any, data: dict[str, Any]) -> list[str]:
+    """herdr's integration per runtime: outdated always named, missing where a role runs on it.
+
+    `data` is config.toml already read and valid, `{}` otherwise. No herdr: no line.
+    """
+    states: dict[str, tuple[str, str]] = {}
+    for line in (_read(runner, "herdr", "integration", "status") or "").splitlines():
+        hit = _INTEGRATION.match(line.strip())
+        if hit:
+            states[hit["name"]] = (hit["state"], hit["detail"] or "")
+    used = {settings_for(role, data).kind for role in (*ROLES, *work_roles(data).values())}
+    lines: list[str] = []
+    for name in RUNTIMES:
+        state, detail = states.get(name, ("", ""))
+        if state == "outdated":
+            lines.append(
+                f"herdr's {name} integration is outdated ({detail}) -- run: herdr integration install {name}"
+            )
+        elif state == "not installed" and name in used:
+            lines.append(
+                f"herdr's {name} integration is not installed -- run: herdr integration install {name}"
+            )
+    return lines
+
+
+def _check_opencode_format(root: Path) -> str | None:
+    """The project's opencode.jsonc still in opencode 1's shape. Absent or broken: other lines say so."""
+    config = load_jsonc(root / OPENCODE_CONFIG)
+    if (
+        config.found
+        and not config.error
+        and isinstance(config.data, dict)
+        and "agent" in config.data
+    ):
+        return OPENCODE_V1
+    return None
 
 
 def _direct_url() -> str | None:
@@ -525,6 +604,7 @@ def machine_report(
         _check_plugins(runner),
         plugin_line,
         _check_generator(root, runner),
+        _check_opencode_version(runner),
     ]
     if root is not None:
         checks += [
@@ -536,8 +616,10 @@ def machine_report(
             # Only a Python project asks, and `init` still writes no rule (E5).
             _check_pycache_ignored(root, runner),
             _check_temp_leftovers(root),
+            _check_opencode_format(root),
         ]
     found.extend(line for line in checks if line is not None)
+    found.extend(_check_integrations(runner, data))
     found.extend(model_warnings(data))
     return install, found
 

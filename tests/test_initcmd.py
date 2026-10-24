@@ -375,7 +375,8 @@ def test_init_warms_the_project_once_and_says_so(monkeypatch, repo):
     proc = FakeProc(default="")
     answer = workspace_init(root=repo, runner=proc)
     assert answer["warmed"] is True
-    warm = [c for c in proc.calls if c[0] == "opencode"]
+    # `opencode --version` is the machine report's read, not the warm-up.
+    warm = [c for c in proc.calls if c[0] == "opencode" and c[1:] != ["--version"]]
     assert warm == [["opencode", "debug", "agent", OPENCODE_ORCHESTRATOR]]
     assert "--pure" not in warm[0], (
         "--pure skips external plugins -- exactly the step to be warmed "
@@ -424,7 +425,7 @@ def test_a_claude_project_is_not_warmed(monkeypatch, repo):
     proc = FakeProc(default="")
     answer = workspace_init(root=repo, runner=proc)
     assert answer["warmed"] is False
-    assert not any(c[0] == "opencode" for c in proc.calls), proc.flat()
+    assert not any(c[0] == "opencode" and c[1:] != ["--version"] for c in proc.calls), proc.flat()
 
 
 def test_a_leftover_workspace_kind_is_named_here_not_left_for_up(monkeypatch, repo):
