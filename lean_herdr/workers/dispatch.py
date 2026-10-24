@@ -448,6 +448,7 @@ def close_worktree(
     root: Path,
     raw: dict[str, Any],
     orders_dir: str | Path | None = None,
+    work: str | None = None,
 ) -> dict[str, Any]:
     """`dispatch close --worktree <branch>`: close the panes of the branch's agents (spec A 3.3).
 
@@ -456,9 +457,16 @@ def close_worktree(
     never a suffix, which would hit `builder-x` and `builder-feat-x` alike. An open order
     to any of them closes nothing: `open_orders` names it, and `dispatch cancel` ends it.
     A pane's opencode server dies with the pane (M1). Idempotent. Raises only the
-    SettingsError of a broken role table, which `main` answers as `config_error`.
+    SettingsError of a broken role table or an unknown work, which `main` answers as
+    `config_error`.
     """
-    roles = set(work_roles(raw).values()) | set(raw.get("roles") or {})
+    # With a work, the one role behind it -- a plan step's pane closes while the branch's
+    # other workers keep running (spec C). Resolved before herdr is asked.
+    roles = (
+        {role_for_work(work, raw)}
+        if work is not None
+        else set(work_roles(raw).values()) | set(raw.get("roles") or {})
+    )
     names = {agent_name(role, branch, settings=settings_for(role, raw)) for role in roles}
     agents = raw_agent_list(herdr)
     if agents is None:
@@ -527,7 +535,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     # A role or --work, exactly one; role_or_work() says which is wrong. Not
     # argparse: a JSON line, not exit 2.
-    p.add_argument("--work", default=None, help="a kind of work; [routing] names its role")
+    p.add_argument(
+        "--work",
+        default=None,
+        help="a kind of work; [routing] names its role -- with `close`, only that role's panes close",
+    )
     # No longer `required=True`: `order` and `cancel` take no kind, and
     # argparse would refuse a perfectly valid call. missing_flags() enforces it
     # for the two modes that DO need it -- there it answers with a JSON line
@@ -605,10 +617,14 @@ def role_or_work(args: argparse.Namespace) -> str | None:
 
     Checked before the config is read, unlike missing_flags(): no file can
     answer it, and `--work` has to become a role before settings_for() can read
-    that role's table. With a log command `--work` is a stray flag like any other.
+    that role's table. With a log command `--work` is a stray flag like any other;
+    `close --work` names the role whose panes close.
     """
     if args.command in LOG_COMMANDS:
-        return f"`{args.command}` does not take --work" if args.work is not None else None
+        # `close` alone reads --work: it narrows the panes to the role behind it (spec C).
+        if args.work is None or args.command == "close":
+            return None
+        return f"`{args.command}` does not take --work"
     if args.command is None and args.work is None:
         return "name a role or --work"
     if args.command is not None and args.work is not None:
@@ -878,7 +894,7 @@ def main(argv: list[str] | None = None) -> int:
         # one that would otherwise stay silent.
         root = canonical_root()
         raw = read_settings(root / SETTINGS_PATH)
-        if args.work is not None:
+        if args.work is not None and args.command is None:
             # From here on the resolved role IS the command: settings_for,
             # missing_flags(), both modes and the warning read one name.
             args.command = role_for_work(args.work, raw)
@@ -955,7 +971,9 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "remember":
                 result = remember_branch(args.key, args.message, root=root)
             elif args.command == "close":
-                result = close_worktree(args.worktree, herdr=Herdr(), root=root, raw=raw)
+                result = close_worktree(
+                    args.worktree, herdr=Herdr(), root=root, raw=raw, work=args.work
+                )
             elif args.waiting:
                 # Imported on the call: awaiting imports this module (spec A0 §5).
                 from lean_herdr.workers.awaiting import AwaitRequest, await_task

@@ -2123,6 +2123,21 @@ def test_close_takes_exact_names_never_a_suffix(monkeypatch, tmp_path):
     assert mine not in fake.panes and other in fake.panes
 
 
+def test_close_with_a_work_closes_only_that_roles_pane(monkeypatch, tmp_path):
+    """A plan step's pane goes, the branch's other workers stay (spec C)."""
+    fake = run_layout(str(ROOT))
+    writer = str(fake.split("w1:p2", "down", 0.5, "/repo.plan-shop", {}))
+    builder = str(fake.split("w1:p3", "down", 0.5, "/repo.plan-shop", {}))
+    herdr, _ = closing(
+        monkeypatch, fake, {"plan-writer-plan-shop": writer, "builder-plan-shop": builder}
+    )
+    answer = close_worktree(
+        "plan/shop", herdr=herdr, root=ROOT, raw={}, orders_dir=tmp_path, work="plan"
+    )
+    assert answer == {"ok": True, "closed": [{"agent": "plan-writer-plan-shop", "pane": writer}]}
+    assert writer not in fake.panes and builder in fake.panes
+
+
 def test_close_finds_a_role_known_only_from_its_roles_table(monkeypatch, tmp_path):
     fake = run_layout(str(ROOT))
     pane = str(fake.split("w1:p2", "down", 0.5, "/repo.feat-x", {}))
@@ -2271,6 +2286,32 @@ def test_main_routes_close_into_close_worktree(monkeypatch, tmp_path, capsys):
         "closed": [],
     }
     assert seen == [("feat/x", root)]
+
+
+def test_main_hands_close_its_work(monkeypatch, tmp_path, capsys):
+    root = tmp_path / "repo"
+    root.mkdir()
+    seen: list[str | None] = []
+
+    def spy(_branch, **kwargs):
+        seen.append(kwargs.get("work"))
+        return {"ok": True, "closed": []}
+
+    monkeypatch.setattr("lean_herdr.workers.dispatch.close_worktree", spy)
+    argv = ["close", "--worktree", "plan/shop", "--work", "plan-review"]
+    assert _line(argv, root, monkeypatch, capsys) == {"ok": True, "closed": []}
+    assert _line(["close", "--worktree", "plan/shop"], root, monkeypatch, capsys)["ok"] is True
+    assert seen == ["plan-review", None]
+
+
+def test_close_with_an_unknown_work_is_a_config_error(monkeypatch, tmp_path, capsys):
+    root = tmp_path / "repo"
+    root.mkdir()
+    argv = ["close", "--worktree", "plan/shop", "--work", "nope"]
+    assert _line(argv, root, monkeypatch, capsys) == {
+        "ok": False,
+        "error": "config_error: no role for work 'nope'",
+    }
 
 
 def test_main_hands_the_await_table_to_the_wait(monkeypatch, tmp_path, capsys):

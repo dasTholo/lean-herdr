@@ -233,6 +233,8 @@ The loop is not polling — every turn of it waits inside `dispatch --await`.
             --message "<Task N of plan <slug> | spec <path> | findings>"
        c  lean-herdr dispatch --work <work> --await --task-id o-… --worktree plan/<slug> \
             [--prereview]
+       d  only for `work` `plan` or `plan-review`, once step c ends the step:
+            lean-herdr dispatch close --worktree plan/<slug> --work <work>
     3  back to 1
 
 - `work`, `step`, `task` and `after` come from the answer of step 1, verbatim. On an `await`
@@ -242,6 +244,12 @@ The loop is not polling — every turn of it waits inside `dispatch --await`.
   spec, so you never have to remember the path yourself).
 - `--prereview` only when `round` is 1 and the step — `step` normally, or `of` when the
   answer's own `step` is `await` — is `plan`, or `implement` on a numbered task.
+- Step d ends a plan step: `ok: true` without `prereview: reject`, or an answer you
+  escalate on. Not after `error: input_required`, not after `prereview: reject`, not
+  after a first `no_reply` — the same worker carries on. The next plan step builds its
+  worker anew (step a). `open_orders` from step d is no failure: the panes stay for the
+  human — name them in the escalation. Any other failed step d you escalate like a
+  failed `lean-herdr dispatch close`.
 - Two answers you still judge yourself: `error: input_required` (`dispatch answer`, then step c
   again) and `prereview: reject` — one follow-up order for the same step with `--after o-…` and
   `prereview_note`, waited for without `--prereview`. `plan next` counts it as round 2. This

@@ -110,7 +110,12 @@ def test_the_plan_roles_work_from_their_brief(name):
 def test_orchestrator_knows_plan_mode():
     text = (ROLES / "orchestrator.md").read_text(encoding="utf-8")
     assert "## Plan mode" in text
-    for part in ("lean-herdr plan next", "lean-herdr plan show", "--plan <slug> --step <step>"):
+    for part in (
+        "lean-herdr plan next",
+        "lean-herdr plan show",
+        "--plan <slug> --step <step>",
+        "lean-herdr dispatch close --worktree plan/<slug> --work <work>",
+    ):
         assert part in text, part
 
 
@@ -203,3 +208,14 @@ def test_orchestrator_names_the_age_of_the_last_note():
     text = _text("orchestrator")
     assert "`last_note_age_min`" in text
     assert "Last note: <last_note_age_min> min ago | no note" in text
+
+
+def test_orchestrator_closes_a_plan_steps_panes_once_the_step_ends():
+    text = _text("orchestrator")
+    for part in (
+        "only for `work` `plan` or `plan-review`, once step c ends the step:",
+        "Not after `error: input_required`, not after `prereview: reject`, not after a first `no_reply`",
+        "The next plan step builds its worker anew (step a).",
+        "`open_orders` from step d is no failure:",
+    ):
+        assert part in text, part
