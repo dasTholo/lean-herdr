@@ -96,13 +96,16 @@ opencode.jsonc, .opencode/plugins/…, .lean-ctx/lean-herdr/templates.lock.json 
   im selben Commit.
 - `README.md` darf laut `test_readme_leaves_the_installation_to_install_md` kein `uv tool install` tragen. Der
   Upgrade-Hinweis aus Spec §9 verweist dafür auf `INSTALL.md#updating` statt die Zeile zu wiederholen.
-- Shell-Allowlist: kein `cat`, `sed`, `head`, `tail`, `ls`, `cmp`, kein `python -c`, kein Pipe in einen
-  Interpreter. Hilfsskripte unter `/tmp/lh-ocv2/` entstehen mit dem nativen Write-Werkzeug.
+- Shell-Allowlist (lean-ctx, im Plan-Review gemessen): kein `cat`, `sed`, `head`, `tail`, `ls`, `cmp`, `wc`,
+  `timeout`, `sqlite3`, `mv`, kein `python -c`, kein Pipe in einen Interpreter; erlaubt u. a. `opencode`, `herdr`,
+  `curl`, `git`, `mkdir`, `uv`. Hilfsskripte unter `/tmp/lh-ocv2/` entstehen mit dem nativen Write-Werkzeug und
+  laufen mit `uv run python`.
 
 **Werte aus Task 1:** Tasks 2–4 lesen den Abschnitt `### Messergebnisse` in Spec §7
 (`ctx_search pattern="Messergebnisse" path=docs/specs/2026-10-24-lean-herdr-opencode-v2-design.md`, dann
-`ctx_read` des Abschnitts). Wo eine Task einen erwarteten Wert wörtlich nennt (z. B. `lean-ctx_`, `settings`),
-gilt der gemessene, falls er abweicht.
+`ctx_read` des Abschnitts). Wo eine Task einen erwarteten Wert wörtlich nennt — Präfix (`lean-ctx_`), Schlüssel
+(`settings`), Feldnamen der Plugin-Events, Werkzeug- und Aktionsnamen (`shell`, `read`, `edit` in Regeln, Plugin,
+Treibern und Tests) —, gilt der gemessene, falls er abweicht; die Task ersetzt ihn an jeder Stelle, die ihn nennt.
 
 Produktions-LOC messen (nie `wc -l`), der Block steht ohne Einrückung, so wie er in die Shell geht:
 
@@ -156,6 +159,9 @@ EOF
   `tests/test_templates.py::test_every_lock_entry_is_the_checked_in_copy[config.toml-.lean-ctx/lean-herdr/config.toml]`.
   Ursache: `42617ce` setzt `kind`/`model` je Rolle in der Config dieses Repos. Keine Task überschreibt diese
   Config oder repariert die drei Tests.
+- Spec §10 (Abnahme) ist keine Task. `uv run pytest -q` ganz grün und `pytest -m integration tests/test_layout.py`
+  setzen voraus, dass der Betreiber vor dem Merge `.lean-ctx/lean-herdr/config.toml` wiederherstellt oder neu lockt
+  (Baseline oben); die Ein-Task-Probe fährt der Betreiber. Jede Task misst gegen die Baseline.
 - Reihenfolge: Task 1 vor allem. Lane `config`: Tasks 2 → 3 → 5 → 6 (Task 3 baut auf Task 2s Kopien und Lock,
   Task 5 importiert `OPENCODE_V1` aus Task 2, Task 6 beschreibt Tasks 2–5). Lane `providers`: Task 4, parallel zu
   `config` (keine gemeinsame Datei).
@@ -222,19 +228,78 @@ EOF
          }
        }
 
+4. `/tmp/lh-ocv2/run.py` (natives Write, verbatim) — der Läufer für jedes Kommando im Probe-Repo; er ersetzt
+   `timeout` (Shell-Allowlist, Meta-Kopf). Grenze 300 s, `exit TIMEOUT` heißt: hing an einem Dialog. Die volle
+   Ausgabe landet in `/tmp/lh-ocv2/last.out` und `last.err`; `--grep` filtert die Zeilen, `--show` druckt eine
+   Datei (ohne Kommando: nur das).
+
+       """Run one command in the probe repo with a 300 s limit; print its exit code and output."""
+
+       import argparse
+       import os
+       import re
+       import subprocess
+       from pathlib import Path
+
+       PROBE = "/tmp/lh-ocv2/probe"
+
+       parser = argparse.ArgumentParser()
+       parser.add_argument("--env", action="append", default=[], metavar="KEY=VALUE")
+       parser.add_argument("--grep", metavar="REGEX")
+       parser.add_argument("--show", action="append", default=[], metavar="FILE")
+       parser.add_argument("argv", nargs=argparse.REMAINDER)
+       args = parser.parse_args()
+       argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
+       env = {**os.environ, **dict(item.split("=", 1) for item in args.env)}
+       if argv:
+           try:
+               done = subprocess.run(argv, cwd=PROBE, env=env, capture_output=True, text=True, timeout=300)
+               print("exit", done.returncode)
+               out, err = done.stdout, done.stderr
+           except subprocess.TimeoutExpired as exc:
+               print("exit TIMEOUT -- hung on a dialog")
+               out, err = [s.decode(errors="replace") if isinstance(s, bytes) else s or "" for s in (exc.stdout, exc.stderr)]
+           Path("/tmp/lh-ocv2/last.out").write_text(out)
+           Path("/tmp/lh-ocv2/last.err").write_text(err)
+           for name, text in (("stdout", out), ("stderr", err)):
+               lines = text.splitlines()
+               lines = [line for line in lines if re.search(args.grep, line)] if args.grep else lines[-80:]
+               print(f"--- {name}", f"grep {args.grep}" if args.grep else "(tail)")
+               print("\n".join(lines))
+       for path in args.show:
+           print(f"--- {path}")
+           print(Path(path).read_text() if Path(path).exists() else "(missing)")
+
+   Aufruf im Root dieses Worktrees (`uv run` braucht das Projekt, der Läufer setzt `cwd` selbst):
+   `uv run python /tmp/lh-ocv2/run.py [--env K=V] [--grep RE] [--show DATEI] -- <argv>`.
+5. `/tmp/lh-ocv2/plugin.py` (natives Write, verbatim) — ersetzt `mv` in Step 5:
+
+       """Move the probe plugin out of the probe repo (off) or back in (on)."""
+
+       import sys
+       from pathlib import Path
+
+       INSIDE = Path("/tmp/lh-ocv2/probe/.opencode/plugins/probe")
+       OUTSIDE = Path("/tmp/lh-ocv2/probe-plugin-off")
+       src, dst = (INSIDE, OUTSIDE) if sys.argv[1] == "off" else (OUTSIDE, INSIDE)
+       src.rename(dst)
+       print("moved", src, "->", dst)
+
 ### Step 2 — M1, M2, M3 (Aktionen, Default-Deny, nötige Aktionen)
 
-Alle Läufe im Probe-Repo, je mit `timeout 300`; Exit 124 heißt: hing an einem Dialog.
+Alle Läufe über den Läufer aus Step 1.4, im Root dieses Worktrees; `exit TIMEOUT` heißt: hing an einem Dialog.
+Trifft `--grep` nichts, ohne `--grep` wiederholen oder `/tmp/lh-ocv2/last.err` per `--show` lesen.
 
-1. Run: `opencode debug config` und `opencode debug agents` — Agent `probe` erscheint mit der Regel-Liste oben;
+1. Run: `uv run python /tmp/lh-ocv2/run.py -- opencode debug config` und
+   `uv run python /tmp/lh-ocv2/run.py -- opencode debug agents` — Agent `probe` erscheint mit der Regel-Liste oben;
    `$schema`-URL der v2-Config notieren.
-2. Run: `timeout 300 opencode run --agent probe --print-logs --log-level DEBUG "Read README.md with the read tool."`
-   — M2 trägt, wenn der Lauf von selbst endet (Exit ≠ 124) und den Inhalt nennt, obwohl die globale
+2. Run: `uv run python /tmp/lh-ocv2/run.py -- opencode run --agent probe --print-logs --log-level DEBUG "Read README.md with the read tool."`
+   — M2 trägt, wenn der Lauf von selbst endet (kein `exit TIMEOUT`) und den Inhalt nennt, obwohl die globale
    `~/.config/opencode/opencode.jsonc` `read: ask` setzt.
-3. Run: `timeout 300 opencode run --agent probe --print-logs --log-level DEBUG "Call the lean-ctx tool ctx_tree on . and then the lean-ctx tool ctx_patch on README.md."`
+3. Run: `uv run python /tmp/lh-ocv2/run.py --grep "(?i)permission|lean-ctx_" -- opencode run --agent probe --print-logs --log-level DEBUG "Call the lean-ctx tool ctx_tree on . and then the lean-ctx tool ctx_patch on README.md."`
    — M1: der Aktionsname, den die Logzeile der Permission-Auswertung für beide Werkzeuge nennt (erwartet
    `lean-ctx_ctx_tree` erlaubt, `lean-ctx_ctx_patch` abgelehnt).
-4. Run: `timeout 300 opencode run --agent probe --print-logs --log-level DEBUG "Run git status, list all files with glob, search for probe with grep, write a todo list of these steps, then stop."`
+4. Run: `uv run python /tmp/lh-ocv2/run.py --grep "(?i)permission" -- opencode run --agent probe --print-logs --log-level DEBUG "Run git status, list all files with glob, search for probe with grep, write a todo list of these steps, then stop."`
    — M3: jede in den Logs ausgewertete Aktion außer `read`, `glob`, `grep`, `edit`, `shell` und den
    `lean-ctx_*`-Werkzeugen notieren (Kandidaten: `question`, `skill`, `todowrite`, `subagent`). Eine Aktion, die
    abgelehnt wurde und die der Ablauf einer Rolle (`report next` … `report done`, Lesen, Committen) braucht,
@@ -272,10 +337,11 @@ Alle Läufe im Probe-Repo, je mit `timeout 300`; Exit 124 heißt: hing an einem 
          },
        };
 
-2. Run: `opencode plugin list` (im Probe-Repo) — `lean-herdr.probe` erscheint.
-3. Run: `timeout 300 opencode run --agent probe "Read the file NOPE.md with the read tool, search for probe with grep, then edit README.md."`
+2. Run: `uv run python /tmp/lh-ocv2/run.py -- opencode plugin list` — `lean-herdr.probe` erscheint.
+3. Run: `uv run python /tmp/lh-ocv2/run.py --show /tmp/lh-ocv2/m7.log -- opencode run --agent probe "Read the file NOPE.md with the read tool, search for probe with grep, then edit README.md."`
    — aus `/tmp/lh-ocv2/m7.log`: Namen in `event.tool` (auch für Shell- und Schreibwerkzeuge: Step 2.4 erneut
-   laufen lassen), Felder beider Events, ob `read` den Inhalt von `README.md` lieferte (Ersetzen trägt), ob
+   laufen lassen, danach `uv run python /tmp/lh-ocv2/run.py --show /tmp/lh-ocv2/m7.log` ohne Kommando),
+   Felder beider Events, ob `read` den Inhalt von `README.md` lieferte (Ersetzen trägt), ob
    `grep` mit „probe denies grep“ abgelehnt wurde, und ob ein `evaluate` mit `effect: "ask"` kam und zu `deny`
    wurde. Für `evaluate` vorübergehend die Regel `{"action": "edit", "resource": "*", "effect": "ask"}` an das
    Ende der `probe`-Rechte setzen (vor `external_directory`) und Schritt 3 wiederholen.
@@ -295,8 +361,10 @@ Alle Läufe im Probe-Repo, je mit `timeout 300`; Exit 124 heißt: hing an einem 
        import json
        import os
        import secrets
+       import sqlite3
        import subprocess
        import time
+       from pathlib import Path
 
        from lean_herdr.adapters import opencode
 
@@ -325,14 +393,19 @@ Alle Läufe im Probe-Repo, je mit `timeout 300`; Exit 124 heißt: hing an einem 
            server_proc.terminate()
            server_proc.wait(timeout=10)
 
+       db = Path.home() / ".local/share/opencode/opencode.db"
+       con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+       print("schema session_v2", con.execute("SELECT sql FROM sqlite_master WHERE name = 'session_v2'").fetchone())
+       con.close()
+
    — M4: Der Modell-Eintrag aus `provider.json` erscheint in `info` (bzw. in der Server-Konfiguration). M6:
    Jede Antwort hat die Form, die `lean_herdr/adapters/opencode.py` erwartet (`@read lean_herdr/adapters/opencode.py
    mode=signatures`, `Server.info/create_session/active/messages/reload`); dazu
-   `sqlite3 ~/.local/share/opencode/opencode.db ".schema session_v2"` gegen `tests/providers/opencode_db.py`.
+   die Zeile `schema session_v2` aus `m46.py` (Pythons `sqlite3`-Modul, kein `sqlite3`-Kommando) gegen `tests/providers/opencode_db.py`.
    Jede Abweichung wörtlich notieren.
-3. M5: Run im Probe-Repo:
-   `OPENCODE_CONFIG=/tmp/lh-ocv2/provider.json timeout 300 opencode run --agent probe --model openrouter/xiaomi/mimo-v2.6-pro "Say ok."`
-   Die Generation-ID steht in der Session-Nachricht (`opencode export` der letzten Session oder `messages` wie in
+3. M5: Run im Root dieses Worktrees:
+   `uv run python /tmp/lh-ocv2/run.py --env OPENCODE_CONFIG=/tmp/lh-ocv2/provider.json -- opencode run --agent probe --model openrouter/xiaomi/mimo-v2.6-pro "Say ok."`
+   Die Generation-ID steht in der Session-Nachricht (`uv run python /tmp/lh-ocv2/run.py -- opencode export` der letzten Session oder `messages` wie in
    Schritt 2); dann `curl -s -H "Authorization: Bearer $OPENROUTER_API_KEY" "https://openrouter.ai/api/v1/generation?id=<id>"`
    — `provider_name` = `<tag>`: `settings` trägt. Sonst `provider.json` mit `"body"` statt `"settings"` und
    wiederholen. Keins trägt: Stopp-Regel.
@@ -341,11 +414,11 @@ Alle Läufe im Probe-Repo, je mit `timeout 300`; Exit 124 heißt: hing an einem 
 
 1. M8: In einem neuen herdr-Pane im Probe-Repo `opencode --agent probe` starten (`herdr pane split --help` für die
    Syntax); `herdr agent list` → `idle`. Einen Prompt senden (`herdr pane send-keys`, Syntax per `--help`) →
-   `working`. Mit der `ask`-Regel aus Step 3 einen `edit` auslösen, ohne Plugin (`mv` des Plugin-Verzeichnisses nach
-   `/tmp/lh-ocv2/`) → `blocked`. Pane schließen.
+   `working`. Mit der `ask`-Regel aus Step 3 einen `edit` auslösen, ohne Plugin (vorher `uv run python
+   /tmp/lh-ocv2/plugin.py off`, danach `uv run python /tmp/lh-ocv2/plugin.py on`) → `blocked`. Pane schließen.
 2. M9: Im Probe-Repo `.lean-ctx/lean-herdr/config.toml` (natives Write) mit
    `[roles.orchestrator]\nkind = "opencode"\nmodel = "openrouter/xiaomi/mimo-v2.6-flash"\n`, dann
-   `lean-herdr providers list` — der Consumer `orchestrator` erscheint mit gerankten Endpunkten, deren
+   `uv run python /tmp/lh-ocv2/run.py -- lean-herdr providers list` — der Consumer `orchestrator` erscheint mit gerankten Endpunkten, deren
    `supported_parameters` `tools` tragen.
 
 ### Step 6 — Ergebnis eintragen, committen, Stopp-Regeln
@@ -966,6 +1039,8 @@ Run: `uv run pytest -q tests/test_worker_permissions.py tests/test_config_files.
 `.opencode/plugins/lean-ctx-policy.js` (entfernt), `.lean-ctx/lean-herdr/templates.lock.json`.
 
 **Consumes (Spec §7 M7):** `event.tool`-Namen, Feldnamen der Events, „`event.input` ersetzbar“, `setup(ctx)`-Felder.
+Misst M7 für die Shell einen anderen Werkzeugnamen als `shell` (z. B. `bash`), steht der gemessene in den Treibern
+aus Step 1.4, in `test_a_failed_tool_reaches_observe_as_an_error` und in der Namensabbildung des Plugins.
 
 **Produces:** `LAYOUT["lean-ctx-policy/index.js"] == ".opencode/plugins/lean-ctx-policy/index.js"`;
 `RETIRED == {".lean-ctx/lean-herdr/bin/pylsp", ".opencode/plugins/lean-ctx-policy.js"}`; das Plugin als
@@ -1782,8 +1857,8 @@ Template, im Test und im README.
 
            lean-herdr workspace init --update
 
-       It rewrites `opencode.jsonc` in the v2 format and replaces `.opencode/plugins/lean-ctx-policy.js` by
-       the plugin directory; a copy you edited is reported and left alone. Once per machine:
+       It rewrites `opencode.jsonc` in the v2 format and replaces opencode 1's single-file policy plugin by
+       `.opencode/plugins/lean-ctx-policy/index.js`; a copy you edited is reported and left alone. Once per machine:
 
            herdr integration install opencode
            herdr integration install claude
