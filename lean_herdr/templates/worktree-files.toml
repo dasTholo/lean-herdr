@@ -1,0 +1,83 @@
+# Files a worker needs that git does not carry into its worktree (spec B): the
+# skill directories under .claude/skills/ are ignored, the config may carry
+# uncommitted changes. `lean-herdr dispatch --worktree` copies every file of the
+# role's list from the main checkout into the worktree -- only where the worktree
+# lacks it, never over an existing file -- and builds no worker when one is
+# missing at the source. Paths are relative to the repository root; a role
+# without a table gets nothing copied.
+
+[builder]
+files = [
+  ".claude/skills/herdr/SKILL.md",
+  ".claude/skills/lmd-brainstorm/SKILL.md",
+  ".claude/skills/lmd-brainstorm/scripts/frame-template.html",
+  ".claude/skills/lmd-brainstorm/scripts/helper.js",
+  ".claude/skills/lmd-brainstorm/scripts/server.cjs",
+  ".claude/skills/lmd-brainstorm/scripts/start-server.sh",
+  ".claude/skills/lmd-brainstorm/scripts/stop-server.sh",
+  ".claude/skills/lmd-dispatching-parallel-agents/SKILL.md",
+  ".claude/skills/lmd-executing-plans/SKILL.md",
+  ".claude/skills/lmd-finishing-a-development-branch/SKILL.md",
+  ".claude/skills/lmd-subagent-driven-development/SKILL.md",
+  ".claude/skills/lmd-test-driven-development/SKILL.md",
+  ".claude/skills/lmd-writing-skills/SKILL.md",
+  ".claude/skills/lmd-writing-skills/render-graphs.js",
+  ".lean-ctx/lean-herdr/config.toml",
+]
+
+[reviewer]
+files = [
+  ".claude/skills/herdr/SKILL.md",
+  ".claude/skills/lmd-brainstorm/SKILL.md",
+  ".claude/skills/lmd-brainstorm/scripts/frame-template.html",
+  ".claude/skills/lmd-brainstorm/scripts/helper.js",
+  ".claude/skills/lmd-brainstorm/scripts/server.cjs",
+  ".claude/skills/lmd-brainstorm/scripts/start-server.sh",
+  ".claude/skills/lmd-brainstorm/scripts/stop-server.sh",
+  ".claude/skills/lmd-dispatching-parallel-agents/SKILL.md",
+  ".claude/skills/lmd-executing-plans/SKILL.md",
+  ".claude/skills/lmd-finishing-a-development-branch/SKILL.md",
+  ".claude/skills/lmd-subagent-driven-development/SKILL.md",
+  ".claude/skills/lmd-test-driven-development/SKILL.md",
+  ".claude/skills/lmd-writing-skills/SKILL.md",
+  ".claude/skills/lmd-writing-skills/render-graphs.js",
+  ".lean-ctx/lean-herdr/config.toml",
+]
+
+[plan-writer]
+files = [
+  ".claude/skills/herdr/SKILL.md",
+  ".claude/skills/lmd-brainstorm/SKILL.md",
+  ".claude/skills/lmd-brainstorm/scripts/frame-template.html",
+  ".claude/skills/lmd-brainstorm/scripts/helper.js",
+  ".claude/skills/lmd-brainstorm/scripts/server.cjs",
+  ".claude/skills/lmd-brainstorm/scripts/start-server.sh",
+  ".claude/skills/lmd-brainstorm/scripts/stop-server.sh",
+  ".claude/skills/lmd-dispatching-parallel-agents/SKILL.md",
+  ".claude/skills/lmd-executing-plans/SKILL.md",
+  ".claude/skills/lmd-finishing-a-development-branch/SKILL.md",
+  ".claude/skills/lmd-subagent-driven-development/SKILL.md",
+  ".claude/skills/lmd-test-driven-development/SKILL.md",
+  ".claude/skills/lmd-writing-skills/SKILL.md",
+  ".claude/skills/lmd-writing-skills/render-graphs.js",
+  ".lean-ctx/lean-herdr/config.toml",
+]
+
+[plan-reviewer]
+files = [
+  ".claude/skills/herdr/SKILL.md",
+  ".claude/skills/lmd-brainstorm/SKILL.md",
+  ".claude/skills/lmd-brainstorm/scripts/frame-template.html",
+  ".claude/skills/lmd-brainstorm/scripts/helper.js",
+  ".claude/skills/lmd-brainstorm/scripts/server.cjs",
+  ".claude/skills/lmd-brainstorm/scripts/start-server.sh",
+  ".claude/skills/lmd-brainstorm/scripts/stop-server.sh",
+  ".claude/skills/lmd-dispatching-parallel-agents/SKILL.md",
+  ".claude/skills/lmd-executing-plans/SKILL.md",
+  ".claude/skills/lmd-finishing-a-development-branch/SKILL.md",
+  ".claude/skills/lmd-subagent-driven-development/SKILL.md",
+  ".claude/skills/lmd-test-driven-development/SKILL.md",
+  ".claude/skills/lmd-writing-skills/SKILL.md",
+  ".claude/skills/lmd-writing-skills/render-graphs.js",
+  ".lean-ctx/lean-herdr/config.toml",
+]

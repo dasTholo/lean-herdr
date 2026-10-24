@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -17,9 +18,17 @@ from lean_herdr.adapters.herdr import Herdr
 
 WT_TIMEOUT_S = 120.0
 
+#: Per role, the files a worker needs from the main checkout that git does not carry into a
+#: worktree (spec B). `workspace init` writes it from templates/worktree-files.toml.
+WORKTREE_FILES = Path(".lean-ctx") / "lean-herdr" / "worktree-files.toml"
+
 
 class WorktrunkMissing(RuntimeError):
     """`wt` is not installed — everything still works without --worktree."""
+
+
+class ProvisionError(RuntimeError):
+    """The role's list is broken, or names a file the main checkout lacks or that lies outside it."""
 
 
 def repo_root_from(worktree_list: dict[str, Any]) -> Path | None:
@@ -116,3 +125,51 @@ def ensure_worktree(
     if path is None:
         raise WorktrunkMissing(f"wt switch returned no path for {branch}")
     return path
+
+
+def role_files(root: Path, role: str) -> list[str]:
+    """The paths `worktree-files.toml` lists for `role` -- none without the file or the table.
+
+    A file that is there but broken is an error, never an empty list: a worker would
+    otherwise start without the skills the list exists for.
+    """
+    path = root / WORKTREE_FILES
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise ProvisionError(f"worktree_files_unreadable: {path}: {exc}") from exc
+    table = data.get(role)
+    if table is None:
+        return []
+    files = table.get("files", []) if isinstance(table, dict) else None
+    if not isinstance(files, list) or not all(isinstance(rel, str) for rel in files):
+        raise ProvisionError(
+            f"worktree_files_unreadable: {path}: [{role}].files is no list of paths"
+        )
+    return files
+
+
+def provision(root: Path, worktree: Path, files: list[str]) -> list[str]:
+    """Copy every listed file the worktree lacks out of the main checkout. Never overwrites.
+
+    Every path is checked before anything is copied: one outside the repository, or one
+    the main checkout lacks, raises and leaves the worktree untouched -- a worker never
+    starts without its skill. Returns the paths it copied.
+    """
+    outside = [rel for rel in files if Path(rel).is_absolute() or ".." in Path(rel).parts]
+    if outside:
+        raise ProvisionError(f"worktree_file_outside: {', '.join(outside)}")
+    missing = [rel for rel in files if not (root / rel).is_file()]
+    if missing:
+        raise ProvisionError(f"worktree_file_missing: {', '.join(missing)}")
+    copied: list[str] = []
+    for rel in files:
+        target = worktree / rel
+        if target.exists():
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(root / rel, target)
+        copied.append(rel)
+    return copied

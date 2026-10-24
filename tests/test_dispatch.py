@@ -17,6 +17,7 @@ from lean_herdr.adapters.opencode import (
     serve_line,
     session_path,
 )
+from lean_herdr.adapters.worktree import WORKTREE_FILES
 from lean_herdr.orders.orderlog import OrderLogError, append, state_dir
 from lean_herdr.orders.report import resolve_agent
 from lean_herdr.providers import store
@@ -1535,6 +1536,50 @@ def test_a_missing_worktrunk_reports_worktrunk_missing(world, monkeypatch):
     }
     result = run_dispatch(world, reg=registry(), request=req(worktree="feat/new"))
     assert result["error"] == "worktrunk_missing"
+
+
+def provisioned_world(monkeypatch, tmp_path, *, with_source: bool):
+    """A root whose list names one skill for the builder, and the worktree dispatch lands in."""
+    root, tree = tmp_path / "repo", tmp_path / "repo.feat-auth"
+    (root / WORKTREE_FILES).parent.mkdir(parents=True)
+    (root / WORKTREE_FILES).write_text(
+        '[builder]\nfiles = [".claude/skills/herdr/SKILL.md"]\n', encoding="utf-8"
+    )
+    if with_source:
+        skill = root / ".claude" / "skills" / "herdr" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("skill\n", encoding="utf-8")
+    tree.mkdir()
+    monkeypatch.setattr("lean_herdr.workers.dispatch.ensure_worktree", lambda *_a, **_kw: tree)
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
+    proc = FakeProc(replies={**STARTED}, layout=run_layout(str(root)))
+    registry_file = tmp_path / "registry.json"
+    registry_file.write_text(json.dumps(registry()), encoding="utf-8")
+    result = dispatch(
+        req(worktree="feat/auth"),
+        herdr=Herdr(runner=proc),
+        root=root,
+        registry_path=registry_file,
+        waiter=lambda *_a, **_kw: AGENT_ID,
+    )
+    return result, proc, tree
+
+
+def test_a_worktree_dispatch_copies_the_roles_files_into_the_worktree(monkeypatch, tmp_path):
+    result, _, tree = provisioned_world(monkeypatch, tmp_path, with_source=True)
+    assert result["ok"] is True, result
+    assert (tree / ".claude/skills/herdr/SKILL.md").read_text(encoding="utf-8") == "skill\n"
+
+
+def test_a_missing_source_builds_no_worker(monkeypatch, tmp_path):
+    result, proc, _ = provisioned_world(monkeypatch, tmp_path, with_source=False)
+    assert result == {
+        "ok": False,
+        "pane": None,
+        "agent_id": None,
+        "error": "worktree_file_missing: .claude/skills/herdr/SKILL.md",
+    }
+    assert not proc.called_with("pane", "split")
 
 
 def test_plan_flags_belong_to_a_log_command(monkeypatch, tmp_path, capsys):

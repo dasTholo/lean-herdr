@@ -5,10 +5,14 @@ import pytest
 
 from lean_herdr.adapters.herdr import Herdr
 from lean_herdr.adapters.worktree import (
+    WORKTREE_FILES,
+    ProvisionError,
     WorktrunkMissing,
     ensure_worktree,
     find_worktree,
+    provision,
     repo_root_from,
+    role_files,
     wt_switch,
 )
 from tests.doubles import Completed, FakeProc, which_stub
@@ -144,3 +148,69 @@ def test_wt_switch_base_is_overridable(monkeypatch):
 
     wt_switch("feat/x", cwd="/repo", runner=runner, base="main")
     assert calls[0][:6] == ["wt", "switch", "--create", "feat/x", "--base", "main"]
+
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def write_list(root: Path, text: str) -> None:
+    (root / WORKTREE_FILES).parent.mkdir(parents=True, exist_ok=True)
+    (root / WORKTREE_FILES).write_text(text, encoding="utf-8")
+
+
+def test_role_files_reads_the_roles_table(tmp_path):
+    write_list(tmp_path, '[builder]\nfiles = ["a/x.md", "b.toml"]\n')
+    assert role_files(tmp_path, "builder") == ["a/x.md", "b.toml"]
+    assert role_files(tmp_path, "reviewer") == []
+
+
+def test_without_the_list_nothing_is_named(tmp_path):
+    assert role_files(tmp_path, "builder") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["[builder\n", '[builder]\nfiles = "a.md"\n', "builder = 1\n", "[builder]\nfiles = [1]\n"],
+)
+def test_a_broken_list_is_an_error_never_an_empty_one(tmp_path, text):
+    write_list(tmp_path, text)
+    with pytest.raises(ProvisionError, match="worktree_files_unreadable"):
+        role_files(tmp_path, "builder")
+
+
+def test_provision_copies_only_what_the_worktree_lacks(tmp_path):
+    root, tree = tmp_path / "repo", tmp_path / "repo.feat-x"
+    for rel, text in (("skills/a/SKILL.md", "a\n"), ("cfg.toml", "main\n")):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    tree.mkdir()
+    (tree / "cfg.toml").write_text("worktree\n", encoding="utf-8")
+    assert provision(root, tree, ["skills/a/SKILL.md", "cfg.toml"]) == ["skills/a/SKILL.md"]
+    assert (tree / "skills/a/SKILL.md").read_text(encoding="utf-8") == "a\n"
+    assert (tree / "cfg.toml").read_text(encoding="utf-8") == "worktree\n", "never overwritten"
+
+
+def test_a_missing_source_copies_nothing_and_names_it(tmp_path):
+    root, tree = tmp_path / "repo", tmp_path / "repo.feat-x"
+    root.mkdir()
+    tree.mkdir()
+    (root / "a.md").write_text("a\n", encoding="utf-8")
+    with pytest.raises(ProvisionError, match="worktree_file_missing: gone.md"):
+        provision(root, tree, ["a.md", "gone.md"])
+    assert not (tree / "a.md").exists()
+
+
+@pytest.mark.parametrize("rel", ["../escape.md", "/etc/hostname"])
+def test_a_path_out_of_the_repository_is_refused(tmp_path, rel):
+    with pytest.raises(ProvisionError, match="worktree_file_outside"):
+        provision(tmp_path / "repo", tmp_path / "tree", [rel])
+
+
+def test_the_shipped_list_hands_every_worker_the_same_files():
+    lists = {
+        role: role_files(REPO, role)
+        for role in ("builder", "reviewer", "plan-writer", "plan-reviewer")
+    }
+    assert len({tuple(files) for files in lists.values()}) == 1, lists
+    assert ".lean-ctx/lean-herdr/config.toml" in lists["builder"]
+    assert ".claude/skills/herdr/SKILL.md" in lists["builder"]

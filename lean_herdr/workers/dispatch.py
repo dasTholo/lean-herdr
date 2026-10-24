@@ -32,7 +32,13 @@ from lean_herdr.adapters.herdr import (
 )
 from lean_herdr.adapters.join import resolve_agent_id
 from lean_herdr.adapters.leanctx import LeanCtx
-from lean_herdr.adapters.worktree import WorktrunkMissing, ensure_worktree
+from lean_herdr.adapters.worktree import (
+    ProvisionError,
+    WorktrunkMissing,
+    ensure_worktree,
+    provision,
+    role_files,
+)
 
 # The write path lives next door since this file grew past comfort (plan 3g).
 # Not because it crossed the 800-production-LOC ceiling -- it never has; the
@@ -275,11 +281,16 @@ def dispatch(
     name = agent_name(req.role, req.worktree, settings=cfg)
     target_cwd = cwd if cwd is not None else root
     if req.worktree:
-        # Only a directory now: the pane lands in the run's workspace (spec A 1).
+        # Only a directory now: the pane lands in the run's workspace (spec A 1). What git does
+        # not carry into it -- ignored skills, an uncommitted config -- comes from the main
+        # checkout, before any pane exists (spec B).
         try:
             target_cwd = ensure_worktree(req.worktree, herdr=herdr, cwd=root)
+            provision(root, target_cwd, role_files(root, req.role))
         except WorktrunkMissing:
             return _result(False, None, None, error="worktrunk_missing")
+        except ProvisionError as exc:
+            return _result(False, None, None, error=str(exc))
 
     # On the call, never at module level (spec 1.3): `report` imports this module on
     # every worker step. `feedback` answers only for opencode on an `openrouter/` model.

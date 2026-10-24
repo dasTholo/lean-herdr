@@ -57,6 +57,7 @@ LAYOUT = {
     "claude/reviewer.json": ".lean-ctx/lean-herdr/claude/reviewer.json",
     "claude/plan-writer.json": ".lean-ctx/lean-herdr/claude/plan-writer.json",
     "claude/plan-reviewer.json": ".lean-ctx/lean-herdr/claude/plan-reviewer.json",
+    "worktree-files.toml": ".lean-ctx/lean-herdr/worktree-files.toml",
     "opencode.jsonc": "opencode.jsonc",
     "settings.json": ".claude/settings.json",
     "wt.toml": ".config/wt.toml",
