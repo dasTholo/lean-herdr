@@ -60,6 +60,11 @@ load its schema once -- on Claude Code `ToolSearch` with `select:mcp__lean-ctx__
 and do no work. Those two report calls are the only ones that may run outside
 `ctx_shell`. "ctx_shell is not loadable, so I use Bash" is forbidden.
 
+If `ctx_shell` is still not loadable after `ToolSearch("select:mcp__lean-ctx__ctx_shell")`,
+report it with
+`lean-herdr report fail --task o-… --message "tool_unavailable: ctx_shell nicht ladbar; <details>"`
+and you run no review. The `tool_unavailable:` prefix is the convention the orchestrator reads.
+
 ## Sequence
 
 1. Fetch the order:

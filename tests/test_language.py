@@ -74,7 +74,9 @@ FROZEN_IDS = {
 #: spelled this way. No count here on purpose: the previous wording named
 #: one ("eleven lines in five files") and was wrong by the time it was
 #: read.
-PROTOCOL_TOKENS = ("VERDIKT",)
+#: `ctx_shell nicht ladbar` is the fixed tail of the `tool_unavailable:` failure
+#: prefix the four worker roles report and the orchestrator matches (O6).
+PROTOCOL_TOKENS = ("VERDIKT", "ctx_shell nicht ladbar")
 
 _TOKEN = re.compile(r"[A-Za-zÄÖÜäöüß]+")
 

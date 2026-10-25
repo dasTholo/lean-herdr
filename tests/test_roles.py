@@ -216,3 +216,11 @@ def test_orchestrator_closes_a_plan_steps_panes_once_the_step_ends():
         "`open_orders` from step d is no failure:",
     ):
         assert part in text, part
+
+
+@pytest.mark.parametrize("name", WORKERS)
+def test_every_worker_reports_an_unloadable_ctx_shell_as_tool_unavailable(name):
+    """The prefix is the convention the orchestrator reads (O6); no review follows."""
+    text = _text(name)
+    assert "tool_unavailable: ctx_shell nicht ladbar; <details>" in text
+    assert "you run no review" in text
