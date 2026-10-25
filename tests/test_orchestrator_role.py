@@ -12,6 +12,8 @@ def test_roles_name_mcp_shell_tool_and_wait_step():
         text = path.read_text(encoding="utf-8")
         assert "lean-ctx_ctx_shell" in text
         assert "ctx_expand" in text
+        assert "lean-ctx_ctx_call" in text
+        assert "name=ctx_expand" in text
         assert "90000" in text
         assert "no_reply" in text
         assert "last_note_age_min" in text

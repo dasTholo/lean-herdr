@@ -58,8 +58,8 @@ While the answer is `no_reply` and its `last_note_age_min` is below `note_max_ag
 (`[await]` in the config), repeat `dispatch --await` with the same task id. Without a
 fresh note, escalate. The repeats are capped by your step limit, `steps: 60`.
 
-Read archived results with `ctx_expand` (with `id`, `search` or `head`), never with
-`cat` or `grep`.
+Read archived results with `lean-ctx_ctx_call` and `name=ctx_expand` (with `id`, `search`
+or `head`). `ctx_expand` is not a direct tool; never read archives with `cat` or `grep`.
 
 A `no_reply` carries `last_note_age_min`: the age of the worker's newest note in
 minutes, `null` when it wrote none. Your escalation names it.
