@@ -21,11 +21,13 @@ deren Auftrag sie konkret vorgibt.
   Sicherheitsregeln (Trust, BOUNDARY) bei einem günstigeren Modell nicht gekürzt
   werden sollen.
 - **Übernommen ohne Änderung:** Trust (`ORCHESTRATOR = orch`), Shell (alles über
-  `ctx_shell`), Sequence 1, 2, 5 und 6, Progress notes, Language, BOUNDARY.
-- **Commit:** bei `implement` wie beim Builder über `wt step commit --stage none
-  --yes`. Bei `setup` nur, wenn der Auftrag einen Commit verlangt.
-- **Außerhalb des Scopes:** Die Rolle führt den Auftrag nicht aus, sondern
-  antwortet mit `report ask` oder beendet ihn mit `report fail`. Sie rät nicht.
+  `ctx_shell`), Sequence 1, 2, 3, 5 und 6, Progress notes, Language, BOUNDARY.
+  Sequence 4 bleibt, wird aber durch den Abschnitt „Scope“ überschrieben (siehe unten).
+- **Commit:** bei `implement` wie in Sequence 4 des Builders über `wt step commit
+  --stage none --yes`. Bei `setup` nur, wenn der Auftrag einen Commit ausdrücklich verlangt.
+- **Außerhalb des Scopes:** Die Rolle führt den Auftrag nicht aus und meldet ihn
+  immer mit `report ask`. Sie rät nicht. `report fail` ist nur für einen Fehler im
+  Ausführen gedacht, nicht für einen Auftrag außerhalb des Scopes.
 - **Fehler:** `report fail` mit dem exakten Fehlertext. Keine Umgehung.
 
 ## Komponenten
@@ -34,7 +36,33 @@ deren Auftrag sie konkret vorgibt.
 |---|---|
 | `.lean-ctx/lean-herdr/roles/lite.md` | Builder-Kopie plus Abschnitt „Scope“ |
 | `.lean-ctx/lean-herdr/claude/lite.json` | Kopie von `claude/builder.json` |
-| Allowlist (lean-ctx) | `uv init` und `cp`, falls sie fehlen. Eintrag über `lean-ctx allow`, nicht durch die Rolle selbst |
+| Allowlist (lean-ctx) | `uv init` und `cp`, falls sie fehlen. Eintrag über `lean-ctx allow` durch den Betreiber, eigene Aufgabe vor Test 2. Die Rolle ändert die Allowlist nie selbst |
+
+### Wortlaut des Abschnitts „Scope“ in `lite.md`
+
+Der Abschnitt steht in der Rollendatei auf Englisch, direkt nach der Einleitung:
+
+    ## Scope
+
+    You do mechanical work only: `setup` steps (`uv init`, copying files, the
+    skeleton the order names) and `implement` steps whose order states the exact
+    change (a rename, a config value, a copy from a named source). Follow the
+    order exactly.
+
+    You do not do test-first work, refactoring or any design decision. Where the
+    order leaves a choice open, or asks for more than these steps, do not decide:
+
+        lean-herdr report ask --task o-… --message "<what is out of scope or unclear>"
+
+    and stop. Never guess.
+
+Der Abschnitt überschreibt zwei Stellen der kopierten Sequence 4:
+
+- „Work: TDD, no refactoring outside the order“ wird zu „Work: do the exact change
+  the order states. No test-first work.“
+- Der Commit bei `setup` gilt nur, wenn der Auftrag ihn verlangt (siehe oben).
+
+Sequence 3 (`plan brief`) und der `.tmp-commit-hint` aus Sequence 4 bleiben unverändert.
 
 ## Datenfluss
 
