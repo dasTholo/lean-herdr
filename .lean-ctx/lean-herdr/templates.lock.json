@@ -1,7 +1,7 @@
 {
   "files": {
     ".claude/settings.json": "06ae6cbe8ac5e91067f37aca75d25ecf2753023325033fdfd57c5931f031f86f",
-    ".config/wt.toml": "106f44990549fd06a4d88e6d100f691eaa6c155ab513e458ece75a1ccf2c5e7e",
+    ".config/wt.toml": "ed7e6cd9282271c648e226273b72979d3a0083cd67a2095f4825bc362e733fdd",
     ".lean-ctx/lean-herdr/briefs/implement.lmd.md": "5f2ca7e6d31fb8f96e354fb42dfe6ca23a69e32c1566315d80dda3a0df7572c4",
     ".lean-ctx/lean-herdr/briefs/plan-review.lmd.md": "c6200b11718f52a52cf3a0da0e66bac92ecaad0ab9c14cc5c3b12c03b7f2587c",
     ".lean-ctx/lean-herdr/briefs/plan.lmd.md": "7b54e3b07a67cd35750b19ec49b2a80e10c3deb7da66cacee617819749c541aa",
