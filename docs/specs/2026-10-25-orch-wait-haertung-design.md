@@ -45,6 +45,10 @@ Beobachtet und im Code belegt (Ursachen teils nur vermutet, siehe Einzelpunkte):
 - **B7 — Idle-Wake funktioniert.** `herdr agent prompt orch` hat den untätigen
   Orchestrator geweckt, er hat mit „OK“ geantwortet. Der Busy-Fall ist nicht geprüft
   (siehe Testplan 8).
+- **B8 — Verlängerung innerhalb eines Aufrufs (Code belegt, Spec-Review).**
+  `awaiting.py:326–330` verlängert einen Wait bis zu `max_cycles` (Standard 3) Mal um je
+  `timeout_ms`, wenn eine frische Notiz existiert. Bei 90-s-Scheiben könnte ein Aufruf
+  rund 360 s dauern und R2 verletzen.
 
 ## 3. Anforderungen
 
@@ -70,6 +74,9 @@ Beobachtet und im Code belegt (Ursachen teils nur vermutet, siehe Einzelpunkte):
   native `shell` ist für ihn gesperrt (`opencode.jsonc:54-72`, Grundregel „deny“,
   erlaubt sind nur einzelne Muster). Die Rolle muss den Tool-Namen nennen, damit das
   Modell ihn nicht erraten muss.
+- **R8:** Ein Wait-Aufruf wartet höchstens `--timeout-ms` und verlängert sich nicht
+  selbst. Nach Ablauf ist die Antwort `no_reply` mit `last_note_age_min`, kein neuer
+  Status. Abnahme: Ein Test mit 90000 ms endet nach etwa 90 s mit `no_reply` (Testplan 10).
 
 ## 4. Design (Ansatz B: kurze, wiederholte Waits)
 
@@ -78,18 +85,26 @@ Vordergrundgrenze. Der Orchestrator wartet aktiv, in Schritten, und hängt sich 
 einen Hintergrundjob. Dadurch entfällt die Abhängigkeit von der Benachrichtigung, die
 B1 nicht zuverlässig liefert.
 
-- **D1:** `dispatch --await` bekommt eine Obergrenze pro Aufruf, die unter der
-  Vordergrundgrenze liegt (Vorschlag: 90 s). Der Aufruf meldet nach dieser Zeit
-  „noch nicht fertig“ und endet, ohne die Order abzubrechen.
-- **D2:** Der Orchestrator wiederholt `dispatch --await` mit derselben Task-ID, bis der
-  Lauf endet. `roles/orchestrator.md` schreibt das vor. Die Formel
-  `(1 + C) × N + 60000` entfällt als Timeout des Shell-Aufrufs.
-- **D3:** `[await]` (`note_max_age_min`, `max_cycles`) bleibt in seiner Bedeutung. Die
-  Progress-Notiz verlängert den Wait nicht mehr als einen Aufruf, sondern bestimmt, ob
-  der Orchestrator weiter wiederholt. Die genaue Semantik folgt aus dem Plan.
+- **D1:** Die In-Call-Verlängerung in `lean_herdr/workers/awaiting.py` entfällt: die
+  Schleife, der Zähler `cycles` und das Neusetzen des `deadline` in `await_task`
+  (Zeilen 193–196, 210–212, 324–330). Ein Aufruf wartet höchstens `--timeout-ms`. Die
+  Rolle setzt 90000 explizit. Läuft die Zeit ab, antwortet `dispatch --await` mit dem
+  bestehenden `no_reply` samt `last_note_age_min` (`awaiting.py:333–347`). Ein neuer
+  Status ist nicht nötig.
+- **D2:** Der Orchestrator wiederholt `dispatch --await` mit derselben Task-ID, solange
+  `no_reply` eine frische Notiz zeigt (`last_note_age_min` < `note_max_age_min`). Ohne
+  frische Notiz eskaliert er, wie es die Rolle schon vorsieht. Die Obergrenze für
+  Wiederholungen ist das Schrittlimit `steps: 60` aus `opencode.jsonc`, nicht
+  `max_cycles`. Die Formel `(1 + C) × N + 60000` entfällt als Timeout.
+- **D3:** `note_max_age_min` bleibt und steuert nur noch die Entscheidung des
+  Orchestrators (wiederholen oder eskalieren). `max_cycles` entfällt (siehe O4).
+  Betroffen: `settings.py:794–802`, `templates/config.toml:104–109`,
+  `roles/orchestrator.md:54`, `workers/awaiting.py:194`.
 - **D4:** Archiv-Ergebnisse werden über `ctx_expand` gelesen (siehe R3).
-- **D5:** Worker melden einen nicht ladbaren `ctx_shell` über `lean-herdr report fail`
-  mit einem eigenen Grund (siehe R4).
+- **D5:** Worker melden einen nicht ladbaren `ctx_shell` über
+  `lean-herdr report fail --message "tool_unavailable: ctx_shell nicht ladbar; <Details>"`.
+  `report fail` kennt kein eigenes Grundfeld, nur `--message` (`orders/report.py:324-351`).
+  Der Präfix ist die Konvention; der Plan legt ihn fest (siehe R4, O6).
 - **D6:** `workspace init --update` bekommt zwei explizite Flags, nach dem Muster von
   `--trust-claude` (siehe R6):
   - `--link-plugin`: führt `herdr plugin unlink lean.herdr` und dann
@@ -99,6 +114,8 @@ B1 nicht zuverlässig liefert.
   - `--approve-hooks`: führt `wt config approvals add` aus. Vorher werden die Befehle
     angezeigt, und die Freigabe erfolgt wie bei `wt` nur nach Bestätigung im Terminal.
     Ohne das Flag bleibt `init` bei der Warnung.
+    Ohne TTY bricht `--approve-hooks` mit einem Fehler ab und ändert nichts. Es gibt
+    keine stille Freigabe.
   Ohne beide Flags verhält sich `init` wie heute. Die Flags ändern nur Dinge, die der
   Nutzer ausdrücklich angefordert hat.
 - **D7:** `.lean-ctx/lean-herdr/roles/orchestrator.md` (und Template-Kopie) nennt den
@@ -106,10 +123,12 @@ B1 nicht zuverlässig liefert.
   nicht erwähnt, und Bash-Verweise aus Claude Code werden entfernt (siehe R7).
 
 Betroffene Dateien: `.lean-ctx/lean-herdr/roles/orchestrator.md`,
-`lean_herdr/templates/roles/orchestrator.md`, `lean_herdr/settings.py` (Semantik von
-`[await]`), `lean_herdr/workers/awaiting.py` (Obergrenze pro Aufruf),
-`lean_herdr/workspace/checkcmd.py`, die Lock-Datei `templates.lock.json`, und die
-Worker-Rollen aus `2f95547`.
+`lean_herdr/templates/roles/orchestrator.md`, `lean_herdr/templates/config.toml`
+(Kommentare zu `[await]`), `lean_herdr/settings.py` (`AwaitSettings`, `max_cycles`
+entfällt), `lean_herdr/workers/awaiting.py` (Schleife entfernen),
+`lean_herdr/workspace/checkcmd.py`, `lean_herdr/workspace/initcmd.py` (Flags aus D6),
+`tests/test_dispatch.py`, `tests/test_dispatch_await.py`, `tests/test_settings.py`,
+die Lock-Datei `templates.lock.json` und die Worker-Rollen aus `2f95547`.
 
 ## 5. Nicht im Umfang
 
@@ -128,6 +147,16 @@ Worker-Rollen aus `2f95547`.
 - **O3:** Kosten. Bei 90 s pro Aufruf kostet ein 20-Minuten-Lauf etwa 13 Orchestrator-
   Schritte statt einem. Ob das akzeptabel ist, ist eine Abwägung für den Nutzer. Die
   Obergrenze von 90 s ist ein Vorschlag und lässt sich anpassen.
+- **O4:** `max_cycles` entfernen (Vorschlag) oder als Wiederholungs-Obergrenze des
+  Orchestrators behalten. Ich empfehle Entfernen, weil `steps: 60` in `opencode.jsonc`
+  bereits durchgesetzt wird. Entscheidung des Nutzers.
+- **O5:** Der Default `DEFAULT_TIMEOUT_MS` (300000, `lean_herdr/workers/dispatch.py:109`)
+  bleibt unverändert. Die Rolle setzt 90000 explizit. Ob andere Aufrufer einen neuen
+  Default bekommen, ist offen.
+- **O6:** Wann ein Worker `ctx_shell` als nicht ladbar meldet (R4), und der genaue
+  Wortlaut des Präfixes `tool_unavailable:`, legt der Plan fest.
+- **O7:** Der Spec-Review empfahl, R6/D6 in einen eigenen Spec auszulagern. Der Nutzer
+  hat entschieden, sie im Spec zu lassen. Diese Abweichung vom Review ist bewusst.
 
 ## 7. Testplan
 
@@ -152,3 +181,5 @@ Worker-Rollen aus `2f95547`.
 9. Idle-Wake: `herdr agent prompt orch` mit einer Nachricht an einen untätigen
    Orchestrator. Abnahme: Der Orchestrator antwortet, ohne dass der Nutzer eingreift.
    (Bereits einmal bestanden, am 2026-10-25: Antwort „OK“.)
+10. R8 testen: Ein Wait mit `--timeout-ms 90000` und einer frischen Notiz endet nach
+   ~90 s mit `no_reply`, ohne Verlängerung (`tests/test_dispatch_await.py`).
