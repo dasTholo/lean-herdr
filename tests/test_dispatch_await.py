@@ -14,7 +14,6 @@ from lean_herdr.adapters.opencode import ensure_files_dir, secret_path, session_
 from lean_herdr.orders.orderlog import append, read_events, state_dir, task_ids
 from lean_herdr.orders.orders import fold, message_from
 from lean_herdr.providers import store
-from lean_herdr.settings import AwaitSettings
 from lean_herdr.workers.awaiting import AwaitRequest, await_task, verdict
 from lean_herdr.workers.dispatch import (
     DEFAULT_TIMEOUT_MS,
@@ -1498,39 +1497,12 @@ def test_without_a_note_the_wait_ends_at_the_deadline_as_before(herdr, tmp_path)
     assert result["last_note_age_min"] is None
 
 
-def test_a_note_five_minutes_before_the_deadline_prevents_the_escalation_ten_minutes_on(
-    herdr, tmp_path
-):
-    """Spec A: a note at T-5 keeps the call waiting past T; its first `no_reply` comes at T+10.
-
-    Without it that `no_reply` came at T, and the second -- the escalation -- at T+10.
-    """
-    result, clock = noted_wait(herdr, tmp_path, notes=(300,))
+def test_a_fresh_note_does_not_extend_the_wait(herdr, tmp_path):
+    """The call waits `timeout_ms` once; a note younger than the age limit buys nothing."""
+    result, clock = noted_wait(herdr, tmp_path, notes=(30,), timeout_ms=90_000)
     assert result["error"] == "no_reply"
-    assert clock.t == 1200
-    assert result["last_note_age_min"] == 15
-
-
-def test_a_note_lets_the_worker_finish_inside_the_extra_wait(herdr, tmp_path):
-    result, clock = noted_wait(herdr, tmp_path, notes=(300,), complete_at=900)
-    assert result["ok"] is True and result["state"] == "completed"
-    assert clock.t == 900
-
-
-def test_a_note_as_old_as_the_limit_buys_nothing(herdr, tmp_path):
-    """Younger than `note_max_age_min`, judged at the deadline: never retroactively."""
-    result, clock = noted_wait(herdr, tmp_path, notes=(0,))
-    assert result["error"] == "no_reply"
-    assert clock.t == 600
-    assert result["last_note_age_min"] == 10
-
-
-@pytest.mark.parametrize(("cfg", "ends_at"), [(None, 2400), (AwaitSettings(max_cycles=1), 1200)])
-def test_notes_extend_the_wait_at_most_max_cycles_times(herdr, tmp_path, cfg, ends_at):
-    notes = tuple(range(300, 4000, 300))
-    result, clock = noted_wait(herdr, tmp_path, notes=notes, await_cfg=cfg)
-    assert result["error"] == "no_reply"
-    assert clock.t == ends_at
+    assert clock.t == 120
+    assert result["last_note_age_min"] is not None
 
 
 def test_a_note_is_no_reason_to_ring_again(herdr, tmp_path):

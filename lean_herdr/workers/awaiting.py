@@ -190,9 +190,7 @@ def await_task(
     from two answered rounds of `agent list` in a row ends the wait with
     `agent_gone` -- `detail` carries its session's error when there is one.
 
-    A run-out wait looks at the worker's newest progress note: younger than
-    `note_max_age_min`, it buys one more `timeout_ms`, at most `max_cycles` times. The
-    age is judged at the deadline, so a note never extends retroactively. `no_reply`
+    A run-out wait ends at once with `no_reply`, a fresh progress note or not. `no_reply`
     and `agent_error` carry `last_note_age_min`, None when the worker wrote none.
     """
     derived = agent_name(req.role, req.worktree, settings=settings)
@@ -208,8 +206,6 @@ def await_task(
         except OrderLogError as exc:
             return (result := order_result(False, req.task_id, error=str(exc)))
         deadline = now() + req.timeout_ms / 1000.0
-        cfg = await_cfg or AwaitSettings()
-        cycles = 0
         has_rung, captured, rang_at, missing = False, False, 0.0, 0
         #: The worker's entry from the last answered round that listed it: the listing
         #: that ends the wait no longer does, and claude's session id lives in it.
@@ -322,12 +318,7 @@ def await_task(
                 # The order's session, from the pane's server, once it runs -- only reads.
                 captured = opencode.capture_session(herdr, name) is not None
             if now() >= deadline:
-                age = _note_age_min(events, wall())
-                if age is None or age >= cfg.note_max_age_min or cycles >= cfg.max_cycles:
-                    break
-                # A fresh note buys one more wait of the same length (spec A).
-                cycles += 1
-                deadline = now() + req.timeout_ms / 1000.0
+                break
             sleep(interval_s)
 
         # No state change before the deadline. The truth lives in the session

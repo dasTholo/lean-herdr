@@ -794,12 +794,10 @@ def workspace_settings(data: dict[str, Any] | None = None) -> WorkspaceSettings:
 class AwaitSettings:
     """`[await]` -- how long a worker's progress note keeps `dispatch --await` waiting (spec A).
 
-    When the wait runs out, a note younger than `note_max_age_min` minutes buys one more
-    wait of the same length, at most `max_cycles` times per call.
+    `note_max_age_min`: minutes after which a progress note counts as old.
     """
 
     note_max_age_min: int = 10
-    max_cycles: int = 3
 
 
 AWAIT_ALLOWED = frozenset(f.name for f in fields(AwaitSettings))

@@ -2327,15 +2327,15 @@ def test_main_hands_the_await_table_to_the_wait(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr("lean_herdr.workers.awaiting.await_task", spy)
     argv = ["builder", "--kind", "claude", "--await", "--task-id", "o-1"]
     assert _line(argv, root, monkeypatch, capsys) == {"ok": True}
-    assert seen == [AwaitSettings(note_max_age_min=5, max_cycles=3)]
+    assert seen == [AwaitSettings(note_max_age_min=5)]
 
 
 def test_a_broken_await_table_is_a_config_error(monkeypatch, tmp_path, capsys):
     root = tmp_path / "repo"
     (root / SETTINGS_PATH).parent.mkdir(parents=True)
-    (root / SETTINGS_PATH).write_text("[await]\nmax_cycles = 0\n", encoding="utf-8")
+    (root / SETTINGS_PATH).write_text("[await]\nnote_max_age_min = 0\n", encoding="utf-8")
     argv = ["builder", "--kind", "claude", "--await", "--task-id", "o-1"]
     assert _line(argv, root, monkeypatch, capsys) == {
         "ok": False,
-        "error": "config_error: await.max_cycles: 0 is not a whole number >= 1",
+        "error": "config_error: await.note_max_age_min: 0 is not a whole number >= 1",
     }
