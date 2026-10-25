@@ -1,0 +1,15 @@
+{
+  "language": "English",
+  "permissions": {
+    "allow": [
+      "Bash(uv run ruff check:*)",
+      "Bash(uv run ruff format:*)",
+      "mcp__lean-ctx__*"
+    ],
+    "deny": [
+      "Bash(git push:*)",
+      "Bash(wt merge:*)",
+      "Bash(wt step push:*)"
+    ]
+  }
+}
