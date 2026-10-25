@@ -435,6 +435,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="init --update: relink Herdr's lean.herdr plugin to this install's plugin folder "
         "(herdr plugin unlink, then link)",
     )
+    p.add_argument(
+        "--approve-hooks",
+        action="store_true",
+        help="init --update: show the project's wt hooks and, on a typed 'y' in a terminal, "
+        "run wt config approvals add",
+    )
     return p
 
 
@@ -448,6 +454,7 @@ def _init_flags(args: argparse.Namespace) -> str:
         ("--lang", args.lang),
         ("--trust-claude", args.trust_claude),
         ("--link-plugin", args.link_plugin),
+        ("--approve-hooks", args.approve_hooks),
     )
     # Given is not truthy: `--test ""` is a flag on the command line all the same.
     return " and ".join(flag for flag, value in given if value not in (None, False))
@@ -489,6 +496,7 @@ def main(argv: list[str] | None = None) -> int:
                 lang=args.lang,
                 trust_claude=args.trust_claude,
                 link_plugin=args.link_plugin,
+                approve_hooks=args.approve_hooks,
             )
     except UsageError as exc:
         result = {"ok": False, "error": f"usage_error: {exc}"}

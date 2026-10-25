@@ -885,6 +885,67 @@ def test_link_plugin_without_update_is_a_usage_error(monkeypatch, repo):
     assert answer["error"].startswith("usage_error: --link-plugin")
 
 
+def _approval_calls(proc):
+    return [c for c in proc.calls if c[:1] == ["wt"] and "add" in c]
+
+
+def _tty(monkeypatch, *, isatty, answer="y"):
+    monkeypatch.setattr("sys.stdin.isatty", lambda: isatty)
+
+    def refuse(_prompt):
+        raise AssertionError("input() must not be asked")
+
+    monkeypatch.setattr("builtins.input", (lambda _prompt: answer) if isatty else refuse)
+
+
+def test_approve_hooks_without_a_tty_fails_and_calls_nothing(monkeypatch, repo):
+    monkeypatch.setattr("shutil.which", which_stub(True))
+    _tty(monkeypatch, isatty=False)
+    proc = FakeProc(default="")
+    answer = workspace_init(root=repo, update=True, approve_hooks=True, runner=proc)
+    assert answer["ok"] is False
+    assert "--approve-hooks" in answer["error"]
+    assert proc.calls == []
+    assert not (repo / ".config" / "wt.toml").exists()
+
+
+def test_approve_hooks_declined_runs_no_wt_add(monkeypatch, repo):
+    monkeypatch.setattr("shutil.which", which_stub(True))
+    _tty(monkeypatch, isatty=True, answer="n")
+    proc = FakeProc(default="")
+    answer = workspace_init(root=repo, update=True, approve_hooks=True, runner=proc)
+    assert answer["ok"] is True
+    assert answer["hooks_approval"] == "declined"
+    assert _approval_calls(proc) == []
+
+
+def test_approve_hooks_confirmed_runs_wt_add_once(monkeypatch, repo):
+    monkeypatch.setattr("shutil.which", which_stub(True))
+    _tty(monkeypatch, isatty=True, answer="y")
+    proc = FakeProc(default="")
+    answer = workspace_init(root=repo, update=True, approve_hooks=True, runner=proc)
+    assert answer["ok"] is True
+    assert answer["hooks_approval"] == "approved"
+    assert len(_approval_calls(proc)) == 1
+    assert _approval_calls(proc)[0][:4] == ["wt", "config", "approvals", "add"]
+
+
+def test_approve_hooks_without_the_flag_never_asks(monkeypatch, repo):
+    monkeypatch.setattr("shutil.which", which_stub(True))
+    _tty(monkeypatch, isatty=False)
+    proc = FakeProc(default="")
+    answer = workspace_init(root=repo, update=True, runner=proc)
+    assert "hooks_approval" not in answer
+    assert _approval_calls(proc) == []
+
+
+def test_approve_hooks_without_update_is_a_usage_error(monkeypatch, repo):
+    quiet(monkeypatch)
+    answer = workspace_init(root=repo, approve_hooks=True)
+    assert answer["ok"] is False
+    assert answer["error"].startswith("usage_error: --approve-hooks")
+
+
 #: The one retired template, and the wrapper init wrote there before `pylsp` came with the install.
 PYLSP = ".lean-ctx/lean-herdr/bin/pylsp"
 OLD_PYLSP = b'#!/bin/sh\nexec ty server "$@"\n'

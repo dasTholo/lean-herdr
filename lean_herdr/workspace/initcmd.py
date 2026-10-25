@@ -17,7 +17,9 @@ machine-wide permission is a gesture that belongs to the human at the
 keyboard -- and `--trust-claude` is that gesture, spelled out: the one
 machine-wide grant `init` makes, and only on the flag (`dialogs.trust_root`,
 one key in claude's own state file). `--update --link-plugin` is the other such
-gesture: `herdr plugin unlink`, then `link`, only on the flag (`_relink_plugin`). Two more exceptions, both inside the
+gesture: `herdr plugin unlink`, then `link`, only on the flag (`_relink_plugin`); so is
+`--update --approve-hooks`: `wt config approvals add` after a typed "y" in a terminal
+(`_approve_hooks`). Two more exceptions, both inside the
 rule's intent. The warm-up
 (`_warm_opencode`) changes nothing on the machine, only opencode's own cache for
 this project, and it is aborted on purpose. `lean-md skill install`
@@ -30,6 +32,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -144,6 +147,46 @@ def _relink_plugin(install: dict[str, Any], *, runner: Any) -> str:
                 f": {detail[0]}" if detail else ""
             )
     return "linked"
+
+
+def _approve_hooks(root: Path, *, runner: Any) -> str:
+    """`--approve-hooks`: show the project's hook commands, approve them on a typed "y". Never raises.
+
+    The listing goes to stderr (stdout is the JSON answer). `wt config approvals add --yes`
+    runs only after the human confirmed here; any other answer is "declined".
+    """
+    wt = ["wt", "config", "approvals"]
+    try:
+        listing = runner(
+            [*wt, "list"],
+            capture_output=True,
+            text=True,
+            timeout=LEAN_MD_TIMEOUT_S,
+            check=False,
+            cwd=root,
+        )
+        print(f"wt would run these project hooks:\n{listing.stdout}", file=sys.stderr)
+        if (
+            input("Approve these hooks with `wt config approvals add`? [y/N] ").strip().lower()
+            != "y"
+        ):
+            return "declined"
+        proc = runner(
+            [*wt, "add", "--yes"],
+            capture_output=True,
+            text=True,
+            timeout=LEAN_MD_TIMEOUT_S,
+            check=False,
+            cwd=root,
+        )
+    except (OSError, subprocess.SubprocessError, EOFError) as exc:
+        return f"failed: wt config approvals: {exc}"
+    if proc.returncode != 0:
+        detail = (proc.stderr or "").strip().splitlines()
+        return f"failed: wt config approvals add exited {proc.returncode}" + (
+            f": {detail[0]}" if detail else ""
+        )
+    return "approved"
 
 
 def _install_lean_md(root: Path, *, refresh: bool, runner: Any) -> dict[str, Any]:
@@ -304,6 +347,7 @@ def workspace_init(
     lang: str | None = None,
     trust_claude: bool = False,
     link_plugin: bool = False,
+    approve_hooks: bool = False,
     runner: Any = subprocess.run,
 ) -> dict[str, Any]:
     """Write the templates into this project, and lock what landed. Never raises.
@@ -332,6 +376,14 @@ def workspace_init(
         return {"ok": False, "error": "usage_error: --force and --update exclude each other"}
     if link_plugin and not update:
         return {"ok": False, "error": "usage_error: --link-plugin needs --update"}
+    if approve_hooks and not update:
+        return {"ok": False, "error": "usage_error: --approve-hooks needs --update"}
+    # Before any file is written or any command runs: no human, no grant.
+    if approve_hooks and not sys.stdin.isatty():
+        return {
+            "ok": False,
+            "error": "--approve-hooks needs a terminal (no TTY) -- nothing changed",
+        }
     if lang is not None and lang not in LANGS:
         return {
             "ok": False,
@@ -439,6 +491,10 @@ def workspace_init(
         # Without a readable config nobody can say whether `auto` is on,
         # so the overlay's ignore rule is not checked either.
         data, kind, overlay_auto = {}, "", False
+    # Before `machine_report`, so its approvals check sees the state this grant leaves.
+    hooks_approval = _approve_hooks(base, runner=runner) if approve_hooks else None
+    if hooks_approval is not None and hooks_approval.startswith("failed"):
+        warnings.append(f"--approve-hooks {hooks_approval}")
     install, found = machine_report(base, data=data, overlay_auto=overlay_auto, runner=runner)
     lock_state = {str(LOCK_PATH): "blocked"} if lock_blocked else {}
     warnings = found + state_warnings({**templates, **lock_state}) + warnings
@@ -468,4 +524,6 @@ def workspace_init(
         answer["claude_trust"] = claude_trust
     if plugin_link is not None:
         answer["plugin_link"] = plugin_link
+    if hooks_approval is not None:
+        answer["hooks_approval"] = hooks_approval
     return answer

@@ -954,6 +954,7 @@ def test_main_routes_init_and_hands_every_flag_on(monkeypatch, capsys):
         "lang": None,
         "trust_claude": False,
         "link_plugin": False,
+        "approve_hooks": False,
     }
     assert workspace.main(["init"]) == 0
     assert workspace.main(["init", "--force"]) == 0
