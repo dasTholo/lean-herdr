@@ -42,22 +42,24 @@ it, it appears in every further step.
 ### 3. Let it wait
 
     lean-herdr dispatch --work <work> --await \
-      --task-id o-… [--worktree <branch>] [--timeout-ms 300000]
+      --task-id o-… [--worktree <branch>] [--timeout-ms 90000]
 
 The same `--work` as in step 1: that is how this call finds the worker it
 rings. It rings the worker -- a repeated wait only as below -- and then
 waits inside the script, not inside you.
 It costs you one model step, however long the work takes.
 
-A worker writes a progress note at least every 10 minutes of long work. When N runs
-out and its newest note is younger than 10 minutes, the same call waits another N,
-at most C = 3 times (`[await]` in the config: `note_max_age_min`, `max_cycles`), so
-one call can last (1 + C) × N. Every `lean-herdr dispatch --await … --timeout-ms N`
-call passes the shell tool a `timeout` of (1 + C) × N + 60000 milliseconds (the
-default N is 300000, so 1260000). Without it the shell tool stops the wait after
-120 s. If your shell tool caps its timeout (Claude Code's Bash tool: 600000), keep
-(1 + C) × N at most the cap minus 60000 and repeat the wait with the same task id
-until it ends.
+A worker writes a progress note at least every 10 minutes of long work. Run every
+shell command, this wait included, through `lean-ctx_ctx_shell`, and pass every wait
+call `--timeout-ms 90000`: that stays under the foreground limit of the tool. One
+call lasts exactly that long; it never extends itself.
+
+While the answer is `no_reply` and its `last_note_age_min` is below `note_max_age_min`
+(`[await]` in the config), repeat `dispatch --await` with the same task id. Without a
+fresh note, escalate. The repeats are capped by your step limit, `steps: 60`.
+
+Read archived results with `ctx_expand` (with `id`, `search` or `head`), never with
+`cat` or `grep`.
 
 A `no_reply` carries `last_note_age_min`: the age of the worker's newest note in
 minutes, `null` when it wrote none. Your escalation names it.

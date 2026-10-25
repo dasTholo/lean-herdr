@@ -147,13 +147,10 @@ def test_the_plan_reviewer_knows_the_ctx_tools_and_runs_no_gate():
 
 
 def test_orchestrator_gives_every_wait_a_shell_timeout():
-    """opencode's bash tool stops at 120 s whatever `--timeout-ms` says (spec C 4)."""
-    text = _text("orchestrator")
+    """Every wait stays under the foreground limit of the shell tool (spec C 4)."""
+    text = " ".join(_text("orchestrator").split())
     for part in (
-        "passes the shell tool a `timeout` of (1 + C) × N + 60000 milliseconds",
-        "Without it the shell tool stops the wait after 120 s.",
-        "If your shell tool caps its timeout (Claude Code's Bash tool: 600000),",
-        "keep (1 + C) × N at most the cap minus 60000 and repeat the wait with the same task id until it ends.",
+        "through `lean-ctx_ctx_shell`, and pass every wait call `--timeout-ms 90000`",
         (
             "A repeated wait rings nobody once the worker has started the order, "
             "unless the newest event is your answer to its question,"
