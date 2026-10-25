@@ -52,6 +52,11 @@ Beobachtet und im Code belegt (Ursachen teils nur vermutet, siehe Einzelpunkte):
 - **R5:** Die Worker-Shell-Regel aus `2f95547` (alles über `ctx_shell`) darf den Wait
   nicht blockieren. Ein langer Worker-Lauf, der selbst abgetrennt wird, ist separat zu
   prüfen.
+- **R6:** Die Einrichtung der Maschine (`wt config approvals add` und
+  `herdr plugin link`) wird nicht automatisch ausgeführt. `workspace init --update`
+  bekommt dafür explizite Flags. Sie sind opt-in, weil eine maschinenweite Freigabe
+  laut `lean_herdr/workspace/initcmd.py:12-17` dem Menschen an der Tastatur vorbehalten
+  ist.
 
 ## 4. Design (Ansatz B: kurze, wiederholte Waits)
 
@@ -72,6 +77,17 @@ B1 nicht zuverlässig liefert.
 - **D4:** Archiv-Ergebnisse werden über `ctx_expand` gelesen (siehe R3).
 - **D5:** Worker melden einen nicht ladbaren `ctx_shell` über `lean-herdr report fail`
   mit einem eigenen Grund (siehe R4).
+- **D6:** `workspace init --update` bekommt zwei explizite Flags, nach dem Muster von
+  `--trust-claude` (siehe R6):
+  - `--link-plugin`: führt `herdr plugin unlink lean.herdr` und dann
+    `herdr plugin link <checkout>/lean_herdr/plugin` aus. Der Link zeigt damit auf den
+    Checkout und nicht auf das alte Paket. Vorher prüft der Befehl, ob der Link bereits
+    stimmt, und lässt ihn dann unverändert.
+  - `--approve-hooks`: führt `wt config approvals add` aus. Vorher werden die Befehle
+    angezeigt, und die Freigabe erfolgt wie bei `wt` nur nach Bestätigung im Terminal.
+    Ohne das Flag bleibt `init` bei der Warnung.
+  Ohne beide Flags verhält sich `init` wie heute. Die Flags ändern nur Dinge, die der
+  Nutzer ausdrücklich angefordert hat.
 
 Betroffene Dateien: `.lean-ctx/lean-herdr/roles/orchestrator.md`,
 `lean_herdr/templates/roles/orchestrator.md`, `lean_herdr/settings.py` (Semantik von
@@ -107,3 +123,6 @@ Worker-Rollen aus `2f95547`.
    derselben Task-ID beendet.
 4. Archiv-Ergebnis über `ctx_expand` lesen (R3).
 5. Den Fehlerfall B5 bewusst nicht provozieren. Er wird nur über R4 abgedeckt.
+6. `lean-herdr workspace init --update` ohne neue Flags meldet die Warnungen wie bisher
+   und ändert nichts an `wt`-Freigaben oder am Herdr-Plugin-Link (R6). Mit den neuen
+   Flags setzt es beides, und `workspace check` meldet danach keine Warnung mehr dazu.
