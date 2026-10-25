@@ -56,7 +56,8 @@ Der Abschnitt steht in der Rollendatei auf Englisch, direkt nach der Einleitung:
 
     and stop. Never guess.
 
-Der Abschnitt überschreibt zwei Stellen der kopierten Sequence 4:
+Die Änderung an der kopierten Sequence 4 erfolgt direkt in der Zeile, nicht über den Abschnitt. Der
+Abschnitt „Scope“ nennt die Regel nur:
 
 - „Work: TDD, no refactoring outside the order“ wird zu „Work: do the exact change
   the order states. No test-first work.“
