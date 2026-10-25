@@ -36,6 +36,15 @@ Beobachtet und im Code belegt (Ursachen teils nur vermutet, siehe Einzelpunkte):
 - **Ausgeschlossen:** `uv run` taucht im Orchestrator-Pfad nicht auf (nur in den
   `wt`-Hooks `test`/`lint`, `.config/wt.toml`). Die Worker-Panes setzen ihre
   Umgebung explizit (`lean_herdr/workers/dispatch.py:337`).
+- **B6 — Orchestrator-Shell abgelehnt.** Im Test hat der Orchestrator das native
+  `shell` aufgerufen und `Permission denied: shell (permission.rejected)` erhalten.
+  Vermutete Ursache (nicht bestätigt): Die Rolle nennt nur „the shell tool“ und „Claude Code's Bash tool“
+  (`orchestrator.md:56-58`), nicht den MCP-Namen `lean-ctx_ctx_shell`. Die
+  Berechtigungen (`opencode.jsonc:54-72`) erlauben das native `shell` nur für einzelne
+  Muster, `lean-ctx_*` ist dagegen erlaubt.
+- **B7 — Idle-Wake funktioniert.** `herdr agent prompt orch` hat den untätigen
+  Orchestrator geweckt, er hat mit „OK“ geantwortet. Der Busy-Fall ist nicht geprüft
+  (siehe Testplan 8).
 
 ## 3. Anforderungen
 
@@ -57,6 +66,10 @@ Beobachtet und im Code belegt (Ursachen teils nur vermutet, siehe Einzelpunkte):
   bekommt dafür explizite Flags. Sie sind opt-in, weil eine maschinenweite Freigabe
   laut `lean_herdr/workspace/initcmd.py:12-17` dem Menschen an der Tastatur vorbehalten
   ist.
+- **R7:** Der Orchestrator führt jeden Shell-Aufruf über `lean-ctx_ctx_shell` aus. Das
+  native `shell` ist für ihn gesperrt (`opencode.jsonc:54-72`, Grundregel „deny“,
+  erlaubt sind nur einzelne Muster). Die Rolle muss den Tool-Namen nennen, damit das
+  Modell ihn nicht erraten muss.
 
 ## 4. Design (Ansatz B: kurze, wiederholte Waits)
 
@@ -88,6 +101,9 @@ B1 nicht zuverlässig liefert.
     Ohne das Flag bleibt `init` bei der Warnung.
   Ohne beide Flags verhält sich `init` wie heute. Die Flags ändern nur Dinge, die der
   Nutzer ausdrücklich angefordert hat.
+- **D7:** `.lean-ctx/lean-herdr/roles/orchestrator.md` (und Template-Kopie) nennt den
+  MCP-Tool-Namen `lean-ctx_ctx_shell` für jeden Shell-Aufruf. Das native `shell` wird
+  nicht erwähnt, und Bash-Verweise aus Claude Code werden entfernt (siehe R7).
 
 Betroffene Dateien: `.lean-ctx/lean-herdr/roles/orchestrator.md`,
 `lean_herdr/templates/roles/orchestrator.md`, `lean_herdr/settings.py` (Semantik von
@@ -126,3 +142,13 @@ Worker-Rollen aus `2f95547`.
 6. `lean-herdr workspace init --update` ohne neue Flags meldet die Warnungen wie bisher
    und ändert nichts an `wt`-Freigaben oder am Herdr-Plugin-Link (R6). Mit den neuen
    Flags setzt es beides, und `workspace check` meldet danach keine Warnung mehr dazu.
+7. Orchestrator-Shell: Der Orchestrator führt `echo ok` über `lean-ctx_ctx_shell` aus
+   (R7). Abnahme: Der Befehl läuft ohne Permission-Fehler, und das native `shell` wird
+   nicht verwendet.
+8. Busy-Test: Während ein Orch-Aufruf über `lean-ctx_ctx_shell` länger als 40 s läuft,
+   schickt `herdr agent prompt orch` eine Nachricht. Abnahme: Die Nachricht geht nicht
+   verloren und wird nach dem Ende des Laufs verarbeitet. Ergebnis und Zeitpunkt
+   protokollieren.
+9. Idle-Wake: `herdr agent prompt orch` mit einer Nachricht an einen untätigen
+   Orchestrator. Abnahme: Der Orchestrator antwortet, ohne dass der Nutzer eingreift.
+   (Bereits einmal bestanden, am 2026-10-25: Antwort „OK“.)
