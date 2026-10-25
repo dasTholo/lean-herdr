@@ -429,6 +429,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="init: record claude's folder trust for this repository root, which every worktree "
         "of it inherits (one key in ~/.claude.json)",
     )
+    p.add_argument(
+        "--link-plugin",
+        action="store_true",
+        help="init --update: relink Herdr's lean.herdr plugin to this install's plugin folder "
+        "(herdr plugin unlink, then link)",
+    )
     return p
 
 
@@ -441,6 +447,7 @@ def _init_flags(args: argparse.Namespace) -> str:
         ("--lint", args.lint),
         ("--lang", args.lang),
         ("--trust-claude", args.trust_claude),
+        ("--link-plugin", args.link_plugin),
     )
     # Given is not truthy: `--test ""` is a flag on the command line all the same.
     return " and ".join(flag for flag, value in given if value not in (None, False))
@@ -481,6 +488,7 @@ def main(argv: list[str] | None = None) -> int:
                 lint=args.lint,
                 lang=args.lang,
                 trust_claude=args.trust_claude,
+                link_plugin=args.link_plugin,
             )
     except UsageError as exc:
         result = {"ok": False, "error": f"usage_error: {exc}"}

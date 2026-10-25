@@ -838,6 +838,53 @@ def test_a_trust_that_fails_is_a_warning_not_a_failed_init(monkeypatch, repo, tm
     assert not (config / ".claude.json").exists()
 
 
+PLUGIN_DIR = "/snap/lean_herdr/plugin"
+
+
+def test_init_update_leaves_the_plugin_link_alone_without_the_flag(monkeypatch, repo):
+    monkeypatch.setattr("shutil.which", which_stub(True))
+    proc = FakeProc(default="")
+    workspace_init(root=repo, update=True, runner=proc)
+    assert not proc.called_with("plugin", "unlink")
+    assert not proc.called_with("plugin", "link")
+
+
+def test_link_plugin_unlinks_then_links_the_checkout(monkeypatch, repo):
+    monkeypatch.setattr("shutil.which", which_stub(True))
+    proc = FakeProc(
+        replies={("plugin", "list"): "lean.herdr 0.1 [local:/elsewhere/plugin]\n"}, default=""
+    )
+    answer = workspace_init(root=repo, update=True, link_plugin=True, runner=proc)
+    assert answer["ok"] is True
+    assert answer["plugin_link"] == "linked"
+    changed = [
+        c
+        for c in proc.calls
+        if c[:3] in (["herdr", "plugin", "unlink"], ["herdr", "plugin", "link"])
+    ]
+    assert changed == [
+        ["herdr", "plugin", "unlink", "lean.herdr"],
+        ["herdr", "plugin", "link", PLUGIN_DIR],
+    ]
+
+
+def test_link_plugin_with_a_correct_link_only_checks(monkeypatch, repo):
+    monkeypatch.setattr("shutil.which", which_stub(True))
+    listing = f"lean.herdr 0.1 [local:{PLUGIN_DIR}]\n"
+    proc = FakeProc(replies={("plugin", "list"): listing}, default="")
+    answer = workspace_init(root=repo, update=True, link_plugin=True, runner=proc)
+    assert answer["plugin_link"] == "already"
+    assert not proc.called_with("plugin", "unlink")
+    assert not proc.called_with("plugin", "link")
+
+
+def test_link_plugin_without_update_is_a_usage_error(monkeypatch, repo):
+    quiet(monkeypatch)
+    answer = workspace_init(root=repo, link_plugin=True)
+    assert answer["ok"] is False
+    assert answer["error"].startswith("usage_error: --link-plugin")
+
+
 #: The one retired template, and the wrapper init wrote there before `pylsp` came with the install.
 PYLSP = ".lean-ctx/lean-herdr/bin/pylsp"
 OLD_PYLSP = b'#!/bin/sh\nexec ty server "$@"\n'

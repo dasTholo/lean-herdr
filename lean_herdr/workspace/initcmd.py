@@ -16,7 +16,8 @@ allow`, no `wt config approvals add` and no `herdr plugin link`: granting a
 machine-wide permission is a gesture that belongs to the human at the
 keyboard -- and `--trust-claude` is that gesture, spelled out: the one
 machine-wide grant `init` makes, and only on the flag (`dialogs.trust_root`,
-one key in claude's own state file). Two more exceptions, both inside the
+one key in claude's own state file). `--update --link-plugin` is the other such
+gesture: `herdr plugin unlink`, then `link`, only on the flag (`_relink_plugin`). Two more exceptions, both inside the
 rule's intent. The warm-up
 (`_warm_opencode`) changes nothing on the machine, only opencode's own cache for
 this project, and it is aborted on purpose. `lean-md skill install`
@@ -44,7 +45,7 @@ from lean_herdr.settings import (
     work_roles,
     workspace_settings,
 )
-from lean_herdr.workspace.checkcmd import ROLES, machine_report
+from lean_herdr.workspace.checkcmd import PLUGIN_ID, ROLES, machine_report
 from lean_herdr.workspace.templating import (
     LAYOUT,
     LOCK_PATH,
@@ -112,6 +113,37 @@ def _warm_opencode(root: Path, *, runner: Any) -> bool:
     except OSError, subprocess.SubprocessError:
         return False
     return True
+
+
+def _relink_plugin(install: dict[str, Any], *, runner: Any) -> str:
+    """`--link-plugin`: point Herdr's `lean.herdr` at this install's plugin. Never raises.
+
+    "already" when `machine_report` found the link correct (`install["plugin"]` is the
+    path Herdr reports and is compared resolved), else `herdr plugin unlink`, then
+    `herdr plugin link <package>/plugin`. "failed: ..." names the step that did not.
+    """
+    expected = Path(install["package"]) / "plugin"
+    linked = install.get("plugin")
+    if linked is not None and Path(linked).resolve() == expected.resolve():
+        return "already"
+    for step in (["unlink", PLUGIN_ID], ["link", str(expected)]):
+        try:
+            proc = runner(
+                ["herdr", "plugin", *step],
+                capture_output=True,
+                text=True,
+                timeout=LEAN_MD_TIMEOUT_S,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return f"failed: herdr plugin {step[0]}: {exc}"
+        # A plugin that is not linked yet makes `unlink` fail, and that is fine.
+        if proc.returncode != 0 and step[0] == "link":
+            detail = (proc.stderr or "").strip().splitlines()
+            return f"failed: herdr plugin link exited {proc.returncode}" + (
+                f": {detail[0]}" if detail else ""
+            )
+    return "linked"
 
 
 def _install_lean_md(root: Path, *, refresh: bool, runner: Any) -> dict[str, Any]:
@@ -271,6 +303,7 @@ def workspace_init(
     lint: str | None = None,
     lang: str | None = None,
     trust_claude: bool = False,
+    link_plugin: bool = False,
     runner: Any = subprocess.run,
 ) -> dict[str, Any]:
     """Write the templates into this project, and lock what landed. Never raises.
@@ -297,6 +330,8 @@ def workspace_init(
     """
     if force and update:
         return {"ok": False, "error": "usage_error: --force and --update exclude each other"}
+    if link_plugin and not update:
+        return {"ok": False, "error": "usage_error: --link-plugin needs --update"}
     if lang is not None and lang not in LANGS:
         return {
             "ok": False,
@@ -404,7 +439,7 @@ def workspace_init(
         # Without a readable config nobody can say whether `auto` is on,
         # so the overlay's ignore rule is not checked either.
         data, kind, overlay_auto = {}, "", False
-    _install, found = machine_report(base, data=data, overlay_auto=overlay_auto, runner=runner)
+    install, found = machine_report(base, data=data, overlay_auto=overlay_auto, runner=runner)
     lock_state = {str(LOCK_PATH): "blocked"} if lock_blocked else {}
     warnings = found + state_warnings({**templates, **lock_state}) + warnings
     warmed = _warm_opencode(base, runner=runner) if kind == "opencode" else False
@@ -414,6 +449,9 @@ def workspace_init(
     claude_trust = trust_root(base) if trust_claude else None
     if claude_trust is not None and claude_trust.startswith("failed"):
         warnings.append(f"--trust-claude {claude_trust}")
+    plugin_link = _relink_plugin(install, runner=runner) if link_plugin else None
+    if plugin_link is not None and plugin_link.startswith("failed"):
+        warnings.append(f"--link-plugin {plugin_link}")
     answer: dict[str, Any] = {
         "ok": True,
         "root": str(base),
@@ -428,4 +466,6 @@ def workspace_init(
     }
     if claude_trust is not None:
         answer["claude_trust"] = claude_trust
+    if plugin_link is not None:
+        answer["plugin_link"] = plugin_link
     return answer

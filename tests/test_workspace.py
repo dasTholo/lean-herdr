@@ -953,6 +953,7 @@ def test_main_routes_init_and_hands_every_flag_on(monkeypatch, capsys):
         "lint": None,
         "lang": None,
         "trust_claude": False,
+        "link_plugin": False,
     }
     assert workspace.main(["init"]) == 0
     assert workspace.main(["init", "--force"]) == 0
@@ -961,15 +962,17 @@ def test_main_routes_init_and_hands_every_flag_on(monkeypatch, capsys):
     )
     assert workspace.main(["init", "--lang", "python"]) == 0
     assert workspace.main(["init", "--trust-claude"]) == 0
+    assert workspace.main(["init", "--update", "--link-plugin"]) == 0
     assert seen == [
         base,
         {**base, "force": True},
         {**base, "update": True, "test": "cargo test", "lint": "cargo clippy"},
         {**base, "lang": "python"},
         {**base, "trust_claude": True},
+        {**base, "update": True, "link_plugin": True},
     ]
     lines = capsys.readouterr().out.strip().splitlines()
-    assert len(lines) == 5 and all(json.loads(line)["ok"] for line in lines)
+    assert len(lines) == 6 and all(json.loads(line)["ok"] for line in lines)
 
 
 def test_up_refuses_force_rather_than_ignoring_it(capsys):
