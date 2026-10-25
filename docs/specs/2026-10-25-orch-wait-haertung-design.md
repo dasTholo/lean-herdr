@@ -155,8 +155,8 @@ die Lock-Datei `templates.lock.json` und die Worker-Rollen aus `2f95547`.
   Default bekommen, ist offen.
 - **O6:** Wann ein Worker `ctx_shell` als nicht ladbar meldet (R4), und der genaue
   Wortlaut des Präfixes `tool_unavailable:`, legt der Plan fest.
-- **O7:** Der Spec-Review empfahl, R6/D6 in einen eigenen Spec auszulagern. Der Nutzer
-  hat entschieden, sie im Spec zu lassen. Diese Abweichung vom Review ist bewusst.
+- **O7:** R6 und D6 bleiben in diesem Spec. Sie werden nicht in einen eigenen Spec
+  ausgelagert. Der Spec-Review hatte das empfohlen; der Nutzer hat es abgelehnt.
 
 ## 7. Testplan
 
