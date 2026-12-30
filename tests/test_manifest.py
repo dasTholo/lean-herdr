@@ -18,7 +18,17 @@ MANIFEST = ROOT / "lean_herdr" / "plugin" / "herdr-plugin.toml"
 FLAT = {"__init__.py", "__main__.py", "cli.py", "settings.py"}
 
 #: Every Python package under lean_herdr/. Named, not globbed: templates/ and plugin/ are data.
-PACKAGES = {"adapters", "orders", "workers", "plan", "workspace", "llm", "herdrplugin", "providers"}
+PACKAGES = {
+    "adapters",
+    "herdrplugin",
+    "llm",
+    "mirror",
+    "orders",
+    "plan",
+    "providers",
+    "workers",
+    "workspace",
+}
 
 #: The two lines that turn this package into the `lean-herdr` an operator and every role
 #: prompt type, and into the `pylsp` lean-ctx starts.

@@ -208,6 +208,11 @@ report still succeeds. A plan run reads them:
     lean-herdr plan show <slug>           # every task with its state, rounds and orders
     lean-herdr plan brief --task o-…      # plain text: what a worker works from
 
+The state of every order at once, a damaged one beside the others, is one JSON line. It writes
+nothing:
+
+    lean-herdr overview
+
 Nothing removes an order. A non-terminal one left lying is the evidence
 that a run broke off; `cancel` closes it.
 

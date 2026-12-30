@@ -78,6 +78,16 @@ def verdict(message: str | None) -> str | None:
     return hit.group(1) if hit else None
 
 
+def order_verdict(order: Order) -> str | None:
+    """The ruling of a completed order, from its worker's newest message -- else None.
+
+    The one rule for the wait mode and for `lean-herdr overview`.
+    """
+    if order.state != "completed":
+        return None
+    return verdict(message_from(order, order.to_agent))
+
+
 def _worker_root(worktree: str | None, *, herdr: Herdr, root: Path) -> Path:
     """The directory a worker of this dispatch runs in.
 
@@ -117,7 +127,7 @@ def _result_for_state(order: Order) -> dict[str, Any] | None:
     message = message_from(order, order.to_agent)
     if order.state == "completed":
         result = order_result(True, order.id, state=order.state, message=message or "")
-        ruling = verdict(message)
+        ruling = order_verdict(order)
         if ruling:
             result["verdict"] = ruling
         return result
