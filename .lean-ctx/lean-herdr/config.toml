@@ -73,13 +73,16 @@ setup     = "lite"         # mechanical steps (uv init, cp) on a cheaper
 # [workspace]
 # label = "{repo}"     # herdr workspace label; {repo} = directory name, optional
 
-# [await] decides how long `lean-herdr dispatch --await` keeps waiting for a
-# worker that writes progress notes (`lean-herdr report note`). When the wait
-# runs out, the answer is `no_reply`; note_max_age_min only sets when a note
-# counts as old.
+# [await] decides when `lean-herdr dispatch --await` without `--timeout-ms`
+# stops waiting; the limit reached first ends it. The answer is then `no_reply`
+# with `reason`: `silent` or `max_wait`. Every new event in the order starts the
+# silence anew, a progress note (`lean-herdr report note`) included. With
+# `--timeout-ms` the call lasts at most that long and neither limit applies; an
+# orchestrator under opencode waits that way and compares note_max_age_min itself.
 
 # [await]
-# note_max_age_min = 10        # minutes; an older note buys nothing
+# note_max_age_min = 12        # minutes without a new event; workers write a note every 10
+# max_wait_min = 55            # minutes one call waits at most; 1 to 55
 
 # [models] lets `lean-herdr workspace up` keep [llm].model current from
 # OpenRouter's catalogue. It writes .lean-ctx/lean-herdr/models.auto.toml,

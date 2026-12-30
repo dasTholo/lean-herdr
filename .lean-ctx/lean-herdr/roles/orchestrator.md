@@ -51,51 +51,60 @@ it, it appears in every further step.
 
 ### 3. Let it wait
 
-    lean-herdr dispatch --work <work> --await \
-      --task-id o-… [--worktree <branch>] [--timeout-ms 90000]
+    lean-herdr dispatch --work <work> --await --task-id o-… [--worktree <branch>]
 
 The same `--work` as in step 1: that is how this call finds the worker it
-rings. It rings the worker -- a repeated wait only as below -- and then
-waits inside the script, not inside you.
+rings. It rings the worker and then waits inside the script, not inside you.
+A repeated wait rings nobody once the worker has started the order, unless
+the newest event is your answer to its question.
 Each wait call costs you one model step.
 
-A worker writes a progress note at least every 10 minutes of long work. Run every
-shell command, this wait included, through `ctx_shell`, and pass every wait
-call `--timeout-ms 90000`: that stays under the foreground limit of the tool. One
-call lasts exactly that long; it never extends itself.
+A worker writes a progress note at least every 10 minutes of long work. A
+`no_reply` carries `last_note_age_min`: the age of the worker's newest note in
+minutes, `null` when it wrote none. Your escalation names it.
+
+Run every shell command, this wait included, through `ctx_shell`.
 
 Pass `raw=true` to `ctx_shell` on every `lean-herdr` call. Without it the tool may cut the JSON
 line down to field names without values, and `ok` and `state` are lost. If an answer still
 arrives cut, look for it in the archive first; do not repeat a `--prereview` call only to read
 its answer: that runs the pre-review again.
 
+Read archived results with `ctx_call` and `name=ctx_expand` (with `id`, `search`
+or `head`). `ctx_expand` is not a direct tool; never read archives with `cat` or `grep`.
+
+How you wait depends on your runtime. Follow the section of your own and ignore the other.
+
+#### Waiting under Claude Code
+
+One wait call per order, without `--timeout-ms`. The script decides when the waiting ends, you do not.
+
+1. Start the call with `run_in_background=true` and `raw=true` on `ctx_shell`, then end your turn.
+   Do not ask for the job's status in between. Every other call stays in the foreground.
+2. A notification with an `archiveId` wakes you when the call ends. `ctx_expand` with that `id`
+   gives you the answer.
+3. Every `no_reply` is the end of the waiting: escalate with its `reason` and `last_note_age_min`.
+   `silent`: no new event came into the order for `note_max_age_min` minutes (`[await]` in the
+   config, 12 unless set). `max_wait`: the call reached `max_wait_min` minutes (55 unless set).
+
+After your `dispatch answer` to a question, start one new wait call the same way.
+
+#### Waiting under opencode
+
+Wait in pieces: pass every wait call `--timeout-ms 90000`. That stays under the foreground limit of
+the tool. One call lasts at most that long; it never extends itself, and each piece that runs out
+answers `no_reply`.
+
 While the answer is `no_reply`, repeat `dispatch --await` with the same task id as long as
 one of these holds:
 
-- `last_note_age_min` is below `note_max_age_min` (`[await]` in the config, 10 unless set);
+- `last_note_age_min` is below `note_max_age_min` (`[await]` in the config, 12 unless set);
 - you have made fewer than 7 wait calls since you created the order, or since your last
   `dispatch answer` to it: the next note may take 10 minutes.
 
 Otherwise the waiting has ended: escalate. Count your calls: at most 40 wait calls per
-order, however fresh the notes are. After the 40th, escalate with `no_reply`.
-
-Read archived results with `ctx_call` and `name=ctx_expand` (with `id`, `search`
-or `head`). `ctx_expand` is not a direct tool; never read archives with `cat` or `grep`.
-
-A `no_reply` carries `last_note_age_min`: the age of the worker's newest note in
-minutes, `null` when it wrote none. Your escalation names it.
-
-A repeated wait rings nobody once the worker has started the order, unless
-the newest event is your answer to its question, and each piece that runs
-out answers `no_reply`: only a `no_reply` that ends the waiting by the rule
-above counts for the escalation below.
-
-**Under Claude Code, wait in pieces of 10 minutes.** The numbers above are opencode's. Under
-Claude Code pass every wait call `--timeout-ms 600000` and start it with
-`run_in_background=true` on `ctx_shell`, then end your turn: a notification with an `archiveId`
-wakes you when the call ends, and `ctx_expand` with that `id` gives you the answer. Do not ask
-for the job's status in between. The same rules hold with other counts: fewer than 2 wait calls
-instead of 7, at most 6 instead of 40. Every other call stays in the foreground.
+order, however fresh the notes are. After the 40th, escalate with `no_reply`. Only a `no_reply`
+that ends the waiting by this rule counts for the escalation below.
 
 ## Model and runtime — not your choice
 
@@ -170,8 +179,9 @@ Your answer becomes an event of its own, and the worker sees it in
 `lean-herdr report show`. The order goes back to `working` on its own — there
 is no second step.
 
-Then step 3 again, and its 7 wait calls count anew. That is the only place
-where the loop comes back to you — with a concrete cause, so it is not polling.
+Then step 3 again, as your runtime's section says; under opencode its 7 wait
+calls count anew. That is the only place where the loop comes back to you —
+with a concrete cause, so it is not polling.
 
 ### Orders left hanging
 
@@ -279,10 +289,10 @@ The loop is not polling — every turn of it waits inside `dispatch --await`.
   answer's own `step` is `await` — is `plan`, or `implement` on a numbered task.
 - Step d ends a plan step: `ok: true` without `prereview: reject`, or an answer you
   escalate on. Not after `error: input_required`, not after `prereview: reject`, not
-  after a `no_reply` you wait again on — the same worker carries on. The next plan step
-  builds its worker anew (step a). `open_orders` from step d is no failure: the panes stay
-  for the human — name them in the escalation. Any other failed step d you escalate like a
-  failed `lean-herdr dispatch close`.
+  after a `no_reply` you wait again on (opencode only) — the same worker carries on. The
+  next plan step builds its worker anew (step a). `open_orders` from step d is no failure: the
+  panes stay for the human — name them in the escalation. Any other failed step d you escalate
+  like a failed `lean-herdr dispatch close`.
 - Two answers you still judge yourself: `error: input_required` (`dispatch answer`, then step c
   again) and `prereview: reject` — one follow-up order for the same step with `--after o-…` and
   `prereview_note`, waited for without `--prereview`. `plan next` counts it as round 2. This
@@ -359,6 +369,7 @@ Then into your terminal — and after that nothing more:
     ESCALATION <task_id>: <reason>
       Worker: <name> (<pane>, <agent_id>)
       Last state: <no_reply | agent_error | agent_blocked | agent_gone | reject×2>
+      Reason of a no_reply: <silent | max_wait>, only when the answer carries one
       Last note: <last_note_age_min> min ago | no note
       I am waiting for a decision.
 

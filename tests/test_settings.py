@@ -1,10 +1,12 @@
 import re
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
 
 from lean_herdr.settings import (
+    AWAIT_ALLOWED,
     KINDS,
     ROOT_KEYS,
     AwaitSettings,
@@ -24,6 +26,7 @@ from lean_herdr.settings import (
     work_roles,
     workspace_settings,
 )
+from lean_herdr.workspace.templating import TEMPLATES
 
 
 def test_without_a_file_the_defaults_apply(tmp_path):
@@ -1024,6 +1027,14 @@ def test_await_reads_its_keys():
 @pytest.mark.parametrize("minutes", [1, 55])
 def test_max_wait_min_takes_both_ends_of_its_range(minutes):
     assert await_settings({"await": {"max_wait_min": minutes}}).max_wait_min == minutes
+
+
+def test_the_template_shows_the_await_defaults():
+    text = (TEMPLATES / "config.toml").read_text(encoding="utf-8")
+    block = text.split("# [await]\n", 1)[1].split("\n\n", 1)[0]
+    shown = tomllib.loads("[await]\n" + "\n".join(x.removeprefix("# ") for x in block.splitlines()))
+    assert await_settings(shown) == AwaitSettings()
+    assert set(shown["await"]) == AWAIT_ALLOWED
 
 
 def test_await_rejects_max_cycles():

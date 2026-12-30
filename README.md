@@ -232,8 +232,20 @@ Every answer of a wait call carries `bound`: `true` when the opencode worker's s
 to its agent for the provider choice, `false` when that was tried and failed, `null` when there
 was nothing to bind -- a claude worker, or no session file. A second wait on an order its worker
 already started rings nobody, unless the newest event is the orchestrator's `dispatch answer`: the
-bell would queue a second turn behind the running one. Split a long wait into pieces this way when
-the shell tool caps its timeout.
+bell would queue a second turn behind the running one.
+
+A wait call ends itself. Without `--timeout-ms` two limits hold, and the one reached first answers
+`no_reply` with a `reason`:
+
+| `reason` | Limit | `[await]` in `config.toml` | Default |
+|---|---|---|---|
+| `silent` | minutes without a new event in the order, counted from the start of the call | `note_max_age_min` | 12 |
+| `max_wait` | minutes the call lasts at most, 1 to 55 | `max_wait_min` | 55 |
+
+Every new event starts the silence anew, a progress note (`lean-herdr report note`) included. One such
+call in the background covers an order under Claude Code. With `--timeout-ms` the call lasts at most
+that long, neither limit applies and the answer carries no `reason`: split a long wait into pieces
+this way when the shell tool caps its timeout, as the orchestrator does under opencode.
 
 A task's commit message reaches the commit through `.lean-ctx/lean-herdr/.tmp-commit-hint`: the
 builder writes it right before `wt step commit`, and `lean-herdr llm generate` takes it as the
@@ -259,12 +271,13 @@ spec, read from `main`, and the plan rules; an `implement` order of a task again
 task's rendered phase, on the diff since the task's own `report start` head. By hand:
 `lean-herdr llm prereview --base <sha>`, and `--plan` for the plan prompt.
 
-`--timeout-ms` does not cover the pre-review. The judgement runs only where
-the wait ended in `completed` -- a run that hits the timeout never reaches it
--- and it then carries timeouts of its own: 30 seconds for `wt step diff`, 60
-for the judgement. So a `completed` answer can take up to 90 seconds longer
-than `--timeout-ms` alone suggests, and a timed-out one exactly as long as
-before.
+Neither `--timeout-ms` nor `max_wait_min` covers the pre-review. The judgement
+runs only where the wait ended in `completed` -- a run that hits its limit never
+reaches it -- and it then carries timeouts of its own: 30 seconds for
+`wt step diff`, 60 for the judgement. So a `completed` answer can take up to 90
+seconds longer than the limit alone suggests, and a timed-out one exactly as
+long as before. That is why `max_wait_min` stops at 55: `ctx_shell` ends a
+background command after 60 minutes.
 
 The judge may run on a model of its own. The two jobs are not the same one:
 the commit generator formats a diffstat and is happy with the smallest model

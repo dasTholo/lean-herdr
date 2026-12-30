@@ -37,6 +37,16 @@ def test_roles_name_each_tool_in_both_spellings():
         assert "`select:mcp__lean-ctx__ctx_shell,mcp__lean-ctx__ctx_call`" in text
 
 
+CLAUDE, OPENCODE = "#### Waiting under Claude Code", "#### Waiting under opencode"
+
+
+def _waiting(path: Path) -> tuple[str, str]:
+    """The Claude Code section and the opencode section of step 3, whitespace collapsed."""
+    step = path.read_text(encoding="utf-8").split("\n## Model and runtime", 1)[0]
+    claude, opencode = step.split(CLAUDE, 1)[1].split(OPENCODE, 1)
+    return " ".join(claude.split()), " ".join(opencode.split())
+
+
 def test_roles_limit_the_waits_themselves():
     for path in ROLES:
         text = " ".join(path.read_text(encoding="utf-8").split())
@@ -63,10 +73,10 @@ def test_roles_have_one_rule_for_ending_a_wait():
             "- you have made fewer than 7 wait calls since you created the order, or since your "
             "last `dispatch answer` to it: the next note may take 10 minutes."
         ) in text
-        assert "Then step 3 again, and its 7 wait calls count anew." in text
+        assert "under opencode its 7 wait calls count anew." in text
         assert "it is `null` and" not in text, "a stale note must not end the wait either"
         assert "After the 40th, escalate with `no_reply`." in text
-        assert "a `no_reply` that ends the waiting" in text
+        assert "Only a `no_reply` that ends the waiting by this rule counts" in text
         assert "Each wait call costs you one model step." in text
         for old in ("second `no_reply`", "first `no_reply`", "however long the work takes"):
             assert old not in text, old
@@ -80,13 +90,48 @@ def test_roles_read_every_answer_uncut():
         assert "do not repeat a `--prereview` call only to read its answer" in text
 
 
-def test_roles_wait_in_the_background_under_claude_code_alone():
+def test_roles_wait_once_per_order_under_claude_code():
+    for path in ROLES:
+        claude, _ = _waiting(path)
+        for part in (
+            "One wait call per order, without `--timeout-ms`.",
+            "`run_in_background=true` and `raw=true` on `ctx_shell`, then end your turn.",
+            "`ctx_expand` with that `id` gives you the answer.",
+            "Every `no_reply` is the end of the waiting: escalate with its `reason` and",
+            "`note_max_age_min` minutes (`[await]` in the config, 12 unless set)",
+            "`max_wait_min` minutes (55 unless set)",
+            "After your `dispatch answer` to a question, start one new wait call the same way.",
+        ):
+            assert part in claude, part
+        for foreign in ("90000", "600000", "fewer than", "at most", "Count your calls"):
+            assert foreign not in claude, foreign
+
+
+def test_roles_wait_in_pieces_under_opencode():
+    for path in ROLES:
+        _, opencode = _waiting(path)
+        for part in (
+            "pass every wait call `--timeout-ms 90000`",
+            "`note_max_age_min` (`[await]` in the config, 12 unless set)",
+            "fewer than 7 wait calls",
+            "at most 40 wait calls per order",
+        ):
+            assert part in opencode, part
+        for foreign in ("run_in_background", "max_wait", "silent", "Claude Code"):
+            assert foreign not in opencode, foreign
+
+
+def test_roles_carry_no_substitute_counts():
     for path in ROLES:
         text = " ".join(path.read_text(encoding="utf-8").split())
-        assert "Under Claude Code pass every wait call `--timeout-ms 600000`" in text
-        assert "`run_in_background=true` on `ctx_shell`, then end your turn" in text
-        assert "fewer than 2 wait calls instead of 7, at most 6 instead of 40" in text
-        assert "pass every wait call `--timeout-ms 90000`" in text, "opencode keeps its pieces"
+        assert "--timeout-ms 600000" not in text
+        assert "instead of 7" not in text
+
+
+def test_roles_escalate_with_the_reason_of_a_no_reply():
+    for path in ROLES:
+        text = path.read_text(encoding="utf-8")
+        assert "Reason of a no_reply: <silent | max_wait>" in text
 
 
 def test_roles_send_the_human_to_the_vaults_own_file():

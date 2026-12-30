@@ -146,19 +146,17 @@ def test_the_plan_reviewer_knows_the_ctx_tools_and_runs_no_gate():
     assert "Run the done-bar yourself" not in text
 
 
-def test_orchestrator_gives_every_wait_a_shell_timeout():
-    """Every wait stays under the foreground limit of the shell tool (spec C 4)."""
+def test_orchestrator_waits_through_ctx_shell():
+    """An opencode piece stays under the foreground limit of the shell tool (spec C 4)."""
     text = " ".join(_text("orchestrator").split())
     for part in (
-        "through `ctx_shell`, and pass every wait call `--timeout-ms 90000`",
+        "Run every shell command, this wait included, through `ctx_shell`.",
+        "pass every wait call `--timeout-ms 90000`",
         (
             "A repeated wait rings nobody once the worker has started the order, "
-            "unless the newest event is your answer to its question,"
+            "unless the newest event is your answer to its question."
         ),
-        (
-            "only a `no_reply` that ends the waiting by the rule above "
-            "counts for the escalation below."
-        ),
+        ("Only a `no_reply` that ends the waiting by this rule counts for the escalation below."),
     ):
         assert part in text, part
 
