@@ -627,3 +627,16 @@ def test_the_keystroke_takes_the_orchestrator_from_the_vault(world, monkeypatch)
     event = json.dumps({"workspace_id": "w2", "workspace": {"cwd": "/repo"}})
     handlers.handle_bootstrap(cfg(tmp_path, HERDR_PLUGIN_EVENT_JSON=event))
     assert seen == [("claude", "opus")]
+
+
+def test_a_vault_that_lacks_its_file_is_a_notification_at_the_keystroke(world, monkeypatch):
+    h_proc, _, tmp_path = world
+    target = write_vault(monkeypatch, tmp_path, None)
+    monkeypatch.setattr(
+        "lean_herdr.workspace.workspace.start_orchestrator",
+        lambda **kw: pytest.fail("no start past a broken vault"),
+    )
+    event = json.dumps({"workspace_id": "w2", "workspace": {"cwd": "/repo"}})
+    handlers.handle_bootstrap(cfg(tmp_path, HERDR_PLUGIN_EVENT_JSON=event))
+    note = next(c for c in h_proc.calls if c[1:3] == ["notification", "show"])
+    assert str(target) in " ".join(note), note

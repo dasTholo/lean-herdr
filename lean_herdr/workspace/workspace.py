@@ -53,11 +53,10 @@ from lean_herdr.workers.layout import (
     locked,
 )
 
-#: The agent NAME `start_orchestrator` hands opencode, and the key it has to
-#: find under `agent` in `opencode.jsonc`. One truth for both: the guard and
-#: the start must ask for the same word, or the guard passes a run that
-#: opencode then refuses. For opencode the word travels as the first session's
-#: `agent` (`opencode.start`'s `role`); claude gets its role as files
+#: The opencode agent the orchestrator runs as: its key under `agents` in `opencode.jsonc`.
+#: The start and `init`'s warm-up use this constant; the guard,
+#: `settings.orchestrator_problem`, spells the same word out -- change both together, or the
+#: guard passes a run opencode then refuses. claude gets its role as files instead
 #: (`dispatch.agent_args`).
 #:
 #: Deliberately not ORCHESTRATOR_AGENT: that one is `orch`, the name Herdr
@@ -145,20 +144,14 @@ def start_orchestrator(
     existed -- or `observe.collect` would never read its requests. True, bound; False, tried
     and failed; None, nothing to bind. `ok` never depends on it.
     """
-    # FIRST, ahead of every other precondition: this is one stat and no
-    # subprocess at all, and a run that cannot possibly work must cost
-    # nothing rather than a workspace, a pane and minutes of waiting: for
-    # `up` on opencode at the 45 s default, up to 2 x (45 + 12) s for the
-    # server and its first session, 12 + 6 + 45 s for the TUI and 45 s for
-    # the waiter -- about 222 s. It is a precondition, not a knob -- the core
-    # still has exactly one, and that one is `workspace_id`.
+    # FIRST, ahead of every other precondition: it only looks at files -- `opencode.jsonc`
+    # for opencode, role prompt and settings file for claude -- and runs no subprocess. A
+    # run that cannot work must cost nothing rather than a workspace, a pane and minutes
+    # of waiting (about 222 s for `up` on opencode). It is a precondition, not a knob.
     #
-    # `workspace_up` refuses a missing lean-herdr config with
-    # `not_initialised` before it ever gets here, so on THAT path this only
-    # bites a half-initialised project. The keystroke has no such check --
-    # it takes the built-in defaults on purpose -- so for `handle_bootstrap`
-    # this is the only thing standing between a keystroke and a wait for an
-    # agent opencode could not name.
+    # `workspace_up` refuses a missing lean-herdr config with `not_initialised` before it
+    # gets here; the keystroke takes the built-in defaults on purpose, so for
+    # `handle_bootstrap` this is the only guard against waiting for an agent that cannot start.
     problem = orchestrator_problem(root, kind)
     if problem:
         return {"ok": False, "error": f"no_agent_config: {problem} -- {INIT_HINT}"}

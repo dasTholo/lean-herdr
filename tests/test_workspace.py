@@ -1325,6 +1325,23 @@ def test_up_takes_the_orchestrator_from_the_vault(monkeypatch, tmp_path):
     assert (seen["kind"], seen["model"], seen["ready_timeout_s"]) == ("claude", "opus", 1.5)
 
 
+def test_up_with_a_vault_that_lacks_its_file_is_config_error_and_starts_nothing(
+    monkeypatch, tmp_path, capsys
+):
+    root = tmp_path / "repo"
+    _write_config(root, CONFIG)
+    write_role_fixture(root, "orchestrator")
+    target = write_vault(monkeypatch, tmp_path, None)
+    herdr, proc = herdr_with(monkeypatch, WOULD_WORK)
+    monkeypatch.setattr(workspace, "canonical_root", lambda: root)
+    monkeypatch.setattr(workspace, "Herdr", lambda: herdr)
+    assert workspace.main(["up"]) == 0
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["ok"] is False
+    assert answer["error"].startswith("config_error: ") and str(target) in answer["error"]
+    assert proc.calls == [], proc.flat()
+
+
 def test_a_claude_orchestrator_without_its_files_starts_nothing(monkeypatch, tmp_path):
     """Named before a pane exists: the prompt first, then the settings file."""
     for missing in (role_prompt_path, claude_settings_path):

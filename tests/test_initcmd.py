@@ -12,7 +12,7 @@ from lean_herdr.workspace.checkcmd import TEMP_IGNORE
 from lean_herdr.workspace.initcmd import WARM_TIMEOUT_S, workspace_init
 from lean_herdr.workspace.templating import DEFAULT_VALUES, LAYOUT, LOCK_PATH, digest
 from lean_herdr.workspace.workspace import OPENCODE_ORCHESTRATOR
-from tests.doubles import Completed, FakeProc, undecodable, which_stub
+from tests.doubles import Completed, FakeProc, undecodable, which_stub, write_vault
 
 
 @pytest.fixture
@@ -550,6 +550,18 @@ def test_a_broken_models_block_costs_the_warm_up_and_not_the_report(monkeypatch,
     assert answer["written"], "the report must survive"
     assert answer["warmed"] is False
     assert any(w.startswith("no warm-up: ") and "models.auto" in w for w in answer["warnings"])
+
+
+def test_a_vault_that_lacks_its_file_costs_the_warm_up_and_not_the_files(
+    monkeypatch, repo, tmp_path_factory
+):
+    quiet(monkeypatch)
+    target = write_vault(monkeypatch, tmp_path_factory.mktemp("machine"), None)
+    answer = workspace_init(root=repo)
+    assert answer["ok"] is True
+    assert answer["written"] == sorted(LAYOUT.values())
+    assert answer["warmed"] is False
+    assert any(w.startswith("no warm-up: ") and str(target) in w for w in answer["warnings"])
 
 
 def test_a_warm_up_that_cannot_run_at_all_is_not_reported_as_success(monkeypatch, repo):
