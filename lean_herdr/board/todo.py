@@ -35,11 +35,13 @@ _LAST = re.compile(rf"\s*(?:{_ONE_FIELD}|(?<!\S)#[^\s#\[\]`]+|(?<!\S)\^[A-Za-z0-
 #: What only quotes: a code span, or text in double quote marks of any kind. Single quotes do
 #: not: apostrophes around an id would silence the warning that its task is no card.
 _QUOTED = re.compile(r"""(`+).*?\1|(?<!\w)"[^"]*"(?!\w)|„.*?[“”]|“.*?”|«.*?»|».*?«""")
-#: A code span, which only quotes, or a tag of our family with the space before it: `#lh` and
-#: all below it. Punctuation behind a tag is none of it.
+#: A code span, which only quotes, or a tag of our family with the space before it: `#lh` and the
+#: `/` parts below it, made of letters, digits, `-` and `_` as Obsidian allows them. The first
+#: other character ends the tag and stays. A tag directly behind an opening parenthesis or quote
+#: is not recognised: only space or the start of the line may stand before it.
 _FAMILY = re.compile(
     r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)"
-    rf"|(\s*)(?<!\S){TAG}(?:/[^\s,.;:!?#\[\]()`\"]*)?(?=[,.;:!?)\"]*(?:\s|$))"
+    rf"|(\s*)(?<!\S){TAG}(?![\w-])(?:/[\w-]+)*"
 )
 _HEADING = re.compile(r"(#{1,6}) +(.*?)\s*")
 _FENCE = re.compile(r"(`{3,}|~{3,})")

@@ -435,7 +435,9 @@ under `lean-herdr/<repo>/` in lean-ctx's data directory.
 In Obsidian the plugin "Tasks Kanban" shows the board, on top of the Tasks plugin. Add `>`, `p` and
 `a` as custom statuses there, and filter the board on the two notes and on the tag.
 `tag includes #lh/<name>` shows one project, `tag includes #lh` every project of the vault, whatever
-tag each one has: for a board of all of them, filter on the notes of all of them.
+tag each one has: for a board of all of them, filter on the notes of all of them. The filter may
+also match longer tags that begin the same, so a project name should not be the beginning of another
+one's.
 
 ## Keeping the model current
 
