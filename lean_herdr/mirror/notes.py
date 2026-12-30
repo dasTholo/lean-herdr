@@ -181,26 +181,36 @@ def _merge_values(lines: Sequence[str], values: Mapping[str, Any]) -> list[str]:
     """`lines` of a frontmatter with our keys set in place; what they do not name stays."""
     left = dict(values)
     merged: list[str] = []
+    #: Blank lines behind a dropped value: its own if it goes on after them, else they stay.
+    blanks: list[str] = []
     dropping = False
     for line in lines:
+        if dropping and not line.strip():
+            blanks.append(line)
+            continue
         # A value over several lines goes on indented or as a list.
         if dropping and line[:1] in (" ", "\t", "-"):
+            blanks.clear()
             continue
+        merged += blanks
+        blanks.clear()
         key = line.partition(":")[0].strip() if ":" in line and not line[:1].isspace() else ""
         dropping = key in values
         if not dropping:
             merged.append(line)
         elif key in left:
             merged.append(_yaml(key, left.pop(key)))
-    return merged + [_yaml(key, value) for key, value in left.items()]
+    return [*merged, *blanks, *(_yaml(key, value) for key, value in left.items())]
 
 
 def merge(old: str | None, values: Mapping[str, Any], block: str) -> tuple[str, bool]:
     """The note with our values and our block in it, everything else as it was.
 
     False: `old` does not carry each marker exactly once, in order. Then only the
-    frontmatter is ours, and the caller says so.
+    frontmatter is ours, and the caller says so. A BOM at the start goes: before the
+    opening `---` it would hide the frontmatter.
     """
+    old = None if old is None else old.removeprefix("\ufeff")
     own = [START, *block.split("\n"), END]
     if old is None or not old.strip():
         head = ["---", *_merge_values([], values), "---", ""]

@@ -143,6 +143,36 @@ after
     assert body == f"before\n{START}\nfresh\n{END}\nafter\n"
 
 
+def test_a_blank_line_inside_an_owned_value_goes_with_it():
+    old = "---\nagent: |\n  first\n\n  second\n \n\n  third\ntags: x\n---\nmine"
+    text, _ = merge(old, {"agent": ME}, "fresh")
+    assert text == f'---\nagent: "{ME}"\ntags: x\n---\nmine'
+
+
+def test_a_blank_line_behind_an_owned_value_stays():
+    old = "---\nagent:\n  - a\n\ntags: x\nstatus: old\n\n---\nmine"
+    text, _ = merge(old, {"agent": ME, "status": "working"}, "fresh")
+    assert text == f'---\nagent: "{ME}"\n\ntags: x\nstatus: "working"\n\n---\nmine'
+
+
+def test_a_foreign_value_keeps_its_blank_lines():
+    foreign = "notes: |\n  first\n\n  status: not a key\n\ntags:\n\n  - x"
+    text, _ = merge(f"---\n{foreign}\nstatus: old\n---\nmine", {"status": "working"}, "fresh")
+    assert text == f'---\n{foreign}\nstatus: "working"\n---\nmine'
+
+
+def test_a_bom_does_not_hide_the_frontmatter():
+    old = f"\ufeff---\ntags: x\nstatus: old\n---\nmine\n{START}\nstale\n{END}\n"
+    text, whole = merge(old, {"status": "working"}, "fresh")
+    assert whole
+    assert text == f'---\ntags: x\nstatus: "working"\n---\nmine\n{START}\nfresh\n{END}\n'
+
+
+def test_a_note_of_nothing_but_a_bom_is_empty():
+    values = {"status": "working"}
+    assert merge("\ufeff", values, "fresh") == merge(None, values, "fresh")
+
+
 @pytest.mark.parametrize(
     "body",
     ["text", START, END, f"{END}\n{START}", f"{START}\n{START}\n{END}", f"see {START}\n{END}"],

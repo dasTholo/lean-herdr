@@ -581,7 +581,12 @@ def test_the_diff_is_open_to_whoever_writes_or_judges_a_task(role, gate_root):
 
 
 def test_the_orchestrator_steers_a_plan_and_fetches_no_brief(gate_root):
-    for pattern in ("lean-herdr plan next *", "lean-herdr plan show *", "lean-herdr plan check *"):
+    for pattern in (
+        "lean-herdr plan next *",
+        "lean-herdr plan show *",
+        "lean-herdr plan check *",
+        "lean-herdr overview *",
+    ):
         for command in samples(pattern):
             assert may("orchestrator", command, gate_root), (
                 f"the orchestrator cannot run `{command}`"

@@ -111,9 +111,15 @@ def all_views(*, orders_dir: Path, herdr: Herdr | None = None) -> list[OrderView
 
 
 def _orders_dir(root: Path) -> Path:
-    """`state_dir`, without the directory and the marker it creates on first use."""
+    """`state_dir`, without what it writes on first use: the directory, and a marker that is
+    missing or empty. A marker with a path in it goes to `state_dir`, which checks it."""
     home = lean_ctx_data_dir() / "lean-herdr" / root.name
-    return state_dir(root) if (home / "root").is_file() else home / "orders"
+    marker = home / "root"
+    try:
+        named = marker.is_file() and marker.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise OrderLogError(f"log_unreadable: {marker}: {exc}") from exc
+    return state_dir(root) if named else home / "orders"
 
 
 def overview(*, root: Path, herdr: Herdr | None = None) -> dict[str, Any]:

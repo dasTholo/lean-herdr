@@ -7,7 +7,7 @@ import pytest
 from lean_herdr.adapters.herdr import Herdr
 from lean_herdr.mirror import overview as module
 from lean_herdr.mirror.overview import overview
-from lean_herdr.orders.orderlog import append, state_dir
+from lean_herdr.orders.orderlog import OrderLogError, append, state_dir
 from tests.doubles import FakeProc, which_stub
 
 ORCH = "orch"
@@ -122,6 +122,27 @@ def test_it_writes_nothing(monkeypatch, tmp_path, root):
     answer = overview(root=root, herdr=silent_herdr(monkeypatch))
     assert answer == {"ok": True, "repo": "repo", "orders": []}
     assert not (tmp_path / "data").exists()
+
+
+@pytest.mark.parametrize("content", [None, "", "\n"])
+def test_a_missing_or_empty_marker_stays_as_it_is(monkeypatch, root, content):
+    created(root, "o-1")
+    home = state_dir(root).parent
+    marker = home / "root"
+    marker.unlink()
+    if content is not None:
+        marker.write_text(content, encoding="utf-8")
+    listed = sorted(home.rglob("*"))
+    rows = overview(root=root, herdr=silent_herdr(monkeypatch))["orders"]
+    assert [row["task_id"] for row in rows] == ["o-1"]
+    assert sorted(home.rglob("*")) == listed
+    assert content is None or marker.read_text(encoding="utf-8") == content
+
+
+def test_a_marker_of_another_repository_is_still_a_mismatch(monkeypatch, root):
+    (state_dir(root).parent / "root").write_text("/elsewhere/repo\n", encoding="utf-8")
+    with pytest.raises(OrderLogError, match="^state_root_mismatch"):
+        overview(root=root, herdr=silent_herdr(monkeypatch))
 
 
 def test_main_prints_one_line_and_takes_no_arguments(monkeypatch, capsys, root):
