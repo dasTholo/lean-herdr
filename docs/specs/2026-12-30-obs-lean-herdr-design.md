@@ -171,18 +171,18 @@ Bei `input-required` und `failed` zeigt lean-herdr zusätzlich einen Hinweis üb
 
 ### 6.5 Board (`b-3`)
 
-Eine Base unter `Lean-Herdr/Läufe/Läufe.base` zeigt die Auftragsnotizen in der Ansicht „Herdr task board“. Sie wird einmal angelegt und danach nicht mehr überschrieben. Der Knopf „Dispatch“ wird nicht genutzt, weil er vermutlich am Auftragslog vorbeigeht.
+Eine Base unter `Lean-Herdr/Läufe/Läufe.base` zeigt die Auftragsnotizen in der Ansicht „Herdr task board“ (`type: herdr-agent-board`). Gefiltert wird auf den Ordner und den Schlüssel `task_id`, damit die Laufnotizen nicht erscheinen. Die Base wird einmal angelegt und danach nicht mehr überschrieben. Der Knopf „Dispatch“ wird nicht genutzt: Er schickt den Notiztext direkt an den Agent, am Auftragslog vorbei.
 
 ## 7. Zuerst zu prüfen
 
 Diese Annahmen werden vor dem Bau ausprobiert. Schlägt eine fehl, wird die Spec angepasst.
 
-| Nr. | Frage | Betrifft |
-|---|---|---|
-| V1 | Startet `herdr agent start --kind claude` mit Rollenprompt und Settings, und gelten die Verbote? | 5 |
-| V2 | Was passiert mit ungespeichertem Text, wenn lean-herdr eine in Obsidian geöffnete Notiz auf der Platte ändert? | 6.3 |
-| V3 | Wie heißt die Board-Ansicht in einer `.base`, und übernimmt Obsidian eine direkt angelegte Datei? | 6.5 |
-| V4 | Überleben Agents das Schließen des nativen Obsidian? | 6.4 |
+| Nr. | Frage | Betrifft | Ergebnis |
+|---|---|---|---|
+| V1 | Startet `herdr agent start --kind claude` mit Rollenprompt und Settings, und gelten die Verbote? | 5 | Ja, mit Plan 1 abgenommen am 2026-12-30 |
+| V2 | Was passiert mit ungespeichertem Text, wenn lean-herdr eine in Obsidian geöffnete Notiz auf der Platte ändert? | 6.3 | Obsidian führt beides zusammen, nichts geht verloren. Geprüft am 2026-12-30 mit Text vor, in und direkt hinter dem Block von lean-herdr. Der getippte Text steht erst einige Sekunden später auf der Platte |
+| V3 | Wie heißt die Board-Ansicht in einer `.base`, und übernimmt Obsidian eine direkt angelegte Datei? | 6.5 | `herdr-agent-board`. Ja, die Karte erscheint sofort |
+| V4 | Überleben Agents das Schließen des nativen Obsidian? | 6.4 | Vertagt auf die Abnahme (Abschnitt 8, Punkt 5), angenommen wird: ja. Fehlt ein Agent doch, zeigt der Abgleich seinen Auftrag als `interrupted` |
 
 ## 8. Abnahme
 
