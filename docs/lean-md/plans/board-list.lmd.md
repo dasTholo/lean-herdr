@@ -91,7 +91,8 @@ What the code decides where the spec leaves room:
 
 - Letters are letters of any language (`\w`), as in Obsidian's tags.
 - Only a code span quotes a tag. A tag inside a link or a field (`]` right behind it) is left alone.
-- Punctuation behind a tag stays where it is: `#lh/old, text` becomes `#lh/new, text`.
+- Punctuation behind a tag stays where it is, a closing parenthesis or double quote included:
+  `#lh/old, text` becomes `#lh/new, text`, and `(see #lh/old)` becomes `(see #lh/new)`.
 - An order's text may name another project's tag. The note of the single orders drops it, or the card would
   show up on that project's board.
 
@@ -190,7 +191,7 @@ What the code decides where the spec leaves room:
 
     --- a/tests/test_board_todo.py
     +++ b/tests/test_board_todo.py
-    @@ -77,7 +77,36 @@ def test_the_tag_goes_between_text_and_fields_once():
+    @@ -77,7 +77,38 @@ def test_the_tag_goes_between_text_and_fields_once():
              todo.tag(task_id)
          assert todo.text == once
     -    other = Todo("- [ ] text #lh/sub  [id:: a-1]")
@@ -205,6 +206,8 @@ What the code decides where the spec leaves room:
     +        ("t #lh  [id:: a-1]", "t #lh/new  [id:: a-1]"),
     +        ("a #lh/old b  [id:: a-1]", "a #lh/new b  [id:: a-1]"),
     +        ("a #lh/old/deep, b  [id:: a-1]", "a #lh/new, b  [id:: a-1]"),
+    +        ("(see #lh/old) b  [id:: a-1]", "(see #lh/new) b  [id:: a-1]"),
+    +        ('say "a #lh/old" b  [id:: a-1]', 'say "a #lh/new" b  [id:: a-1]'),
     +        ("a #lh b #lh/old c  [id:: a-1] #lh", "a #lh/new b c  [id:: a-1]"),
     +        ("t  [id:: a-1] #lh/old ^b1", "t  [id:: a-1] #lh/new ^b1"),
     +        ("t #lhx #lh-x #own/lh  [id:: a-1]", "t #lhx #lh-x #own/lh #lh/new  [id:: a-1]"),
@@ -231,7 +234,7 @@ What the code decides where the spec leaves room:
 
 
 
-Run: `uv run pytest -q tests/test_board.py tests/test_board_config.py tests/test_board_hooks.py tests/test_board_ids.py tests/test_board_todo.py` — Expected: 31 failed, 106 passed.
+Run: `uv run pytest -q tests/test_board.py tests/test_board_config.py tests/test_board_hooks.py tests/test_board_ids.py tests/test_board_todo.py` — Expected: 33 failed, 106 passed.
 
 ### Step 2 — implementation
 
@@ -438,7 +441,7 @@ Run: `uv run pytest -q tests/test_board.py tests/test_board_config.py tests/test
     +#: all below it. Punctuation behind a tag is none of it.
     +_FAMILY = re.compile(
     +    r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)"
-    +    rf"|(\s*)(?<!\S){TAG}(?:/[^\s,.;:!?#\[\]()`\"]*)?(?=[,.;:!?]*(?:\s|$))"
+    +    rf"|(\s*)(?<!\S){TAG}(?:/[^\s,.;:!?#\[\]()`\"]*)?(?=[,.;:!?)\"]*(?:\s|$))"
     +)
      _HEADING = re.compile(r"(#{1,6}) +(.*?)\s*")
      _FENCE = re.compile(r"(`{3,}|~{3,})")
@@ -588,7 +591,11 @@ What the code decides where the spec leaves room:
   the spec's example (`c-2`, `c-1`, `c-3`, `e-7`); a list level by level would put `c-1` last.
 - An id that stands on two cards has one entry, that of the first card, and the warning `duplicate_id`.
 - A mark that is no column is counted under its own name, `[?]`, as `board show` prints it.
-- Of many cycles at most 100 are counted: tasks that all wait for each other form millions of them.
+- Cycles are not listed one by one: there can be more of them than any search gets through. Each group of
+  tasks that all depend on each other has one warning with one shortest cycle of the group, and so has a
+  task that depends on itself. The design session put this in place of "jeder Kreis einmal" (spec section
+  2, rule 5); the spec is corrected on main after this run. Review the code against this line.
+- Every walk along the dependencies is a loop and no recursion, so a long chain does not end it.
 - A todo or archive note that cannot be read is `todo_unreadable` or `archive_unreadable` with the kind of
   the error alone: the text of a decoding error quotes the note.
 
@@ -600,12 +607,13 @@ What the code decides where the spec leaves room:
 
     import json
     import subprocess
+    from itertools import pairwise
 
     import pytest
 
     from lean_herdr.board import board as module
     from lean_herdr.board.columns import ACCEPTANCE, COLUMNS, DONE, DROPPED, OPEN, WORKING, title
-    from lean_herdr.board.listing import CYCLES_MAX, list_tasks
+    from lean_herdr.board.listing import list_tasks
     from lean_herdr.board.texts import texts
     from lean_herdr.orders.orderlog import state_dir
     from tests.doubles import which_stub, write_vault
@@ -756,14 +764,16 @@ What the code decides where the spec leaves room:
             (("b-1 b-2", "b-2 b-1"), ["b-1 -> b-2 -> b-1"]),
             (("b-1 b-1",), ["b-1 -> b-1"]),
             (("b-3 b-1", "b-1 b-2", "b-2 b-1"), ["b-1 -> b-2 -> b-1"]),
+            (("b-1 b-2 b-3", "b-2 b-3", "b-3 b-1"), ["b-1 -> b-3 -> b-1"]),
+            (("b-1 b-2", "b-2 b-3", "b-3 b-1 b-2"), ["b-2 -> b-3 -> b-2"]),
             (
-                ("b-1 b-2 b-3", "b-2 b-3", "b-3 b-1"),
-                ["b-1 -> b-2 -> b-3 -> b-1", "b-1 -> b-3 -> b-1"],
+                ("b-1 b-2 b-3", "b-2 b-1", "b-3 b-4", "b-4 b-3"),
+                ["b-1 -> b-2 -> b-1", "b-3 -> b-4 -> b-3"],
             ),
             (("b-1 b-2 b-3", "b-2 b-4", "b-3 b-4", "b-4"), []),
         ],
     )
-    def test_each_cycle_is_told_once(lean, say, lines, cycles):
+    def test_each_group_of_tasks_in_a_cycle_is_told_once(lean, say, lines, cycles):
         write(lean, *lines)
         answer = say()
         assert answer.get("warnings", []) == [f"dependency_cycle: {cycle}" for cycle in cycles]
@@ -772,12 +782,30 @@ What the code decides where the spec leaves room:
                 assert task_id not in ids and len(ids) == len(set(ids))
 
 
-    def test_many_tasks_that_all_wait_for_each_other_come_to_an_end(lean, say):
+    def test_many_tasks_that_all_wait_for_each_other_are_one_warning(lean, say):
         names = [f"b-{n}" for n in range(30)]
-        write(lean, *(" ".join([name, *names]) for name in names))
-        warnings = say()["warnings"]
-        assert len(warnings) == module.WARNINGS_MAX + 1
-        assert warnings[-1] == f"{CYCLES_MAX - module.WARNINGS_MAX} more warnings"
+        write(lean, *(" ".join([name, *(n for n in names if n != name)]) for name in names))
+        assert say()["warnings"] == ["dependency_cycle: b-0 -> b-1 -> b-0"]
+
+
+    def test_many_ways_that_lead_back_through_one_task_come_to_an_end(lean, say):
+        """Trying every way from e-1 would take about 30! steps: each one back leads through x-1."""
+        names = [f"b-{n}" for n in range(30)]
+        rows = (" ".join([name, "x-1", *(n for n in names if n != name)]) for name in names)
+        write(lean, "e-1 x-1", " ".join(["x-1", "e-1", *names]), *rows)
+        assert say()["warnings"] == ["dependency_cycle: e-1 -> x-1 -> e-1"]
+
+
+    def test_a_long_chain_and_a_long_cycle_come_to_an_end(lean, say):
+        """Longer than Python's limit for recursion."""
+        names = [f"b-{n}" for n in range(1100)]
+        links = [f"{name} {after}" for name, after in pairwise(names)]
+        write(lean, *links, names[-1])
+        answer = say()
+        assert "warnings" not in answer
+        assert chains(answer)["b-0"] == (["b-1"], names[1:], [])
+        write(lean, *links, f"{names[-1]} b-0")
+        assert say()["warnings"] == [f"dependency_cycle: {' -> '.join([*names, 'b-0'])}"]
 
 
     def test_a_done_task_breaks_the_cycle(lean, say):
@@ -918,8 +946,8 @@ Run: `uv run pytest -q tests/test_roles.py tests/test_worker_permissions.py` —
     from __future__ import annotations
 
     import subprocess
-    from collections.abc import Iterator, Mapping, Sequence
-    from itertools import islice
+    from collections import deque
+    from collections.abc import Mapping, Sequence
     from pathlib import Path
     from typing import Any
 
@@ -930,9 +958,6 @@ Run: `uv run pytest -q tests/test_roles.py tests/test_worker_permissions.py` —
     from lean_herdr.board.todo import Todo, TodoError, ids_in, task_ids
     from lean_herdr.board.vaultfs import VaultError
     from lean_herdr.orders.orderlog import state_dir
-
-    #: Cycles one answer counts at most: many tasks that all wait for each other form millions.
-    CYCLES_MAX = 100
 
     #: A task's id, and the ids one step further along the chain.
     Steps = Mapping[str, Sequence[str]]
@@ -981,21 +1006,41 @@ Run: `uv run pytest -q tests/test_roles.py tests/test_worker_permissions.py` —
         return list(found)
 
 
-    def _cycles(waits: Steps, blocks: Steps) -> Iterator[list[str]]:
-        """Every cycle once, from its first task in the note back to that task."""
-        place = {task_id: n for n, task_id in enumerate(waits)}
+    def _round(start: str, waits: Steps) -> list[str] | None:
+        """A shortest way from `start` back to it, both ends named. None: there is none."""
+        came: dict[str, str] = {}
+        queue = deque([start])
+        while queue:
+            task_id = queue.popleft()
+            for other in waits.get(task_id, ()):
+                if other == start:
+                    way = [start]
+                    while task_id != start:
+                        way.append(task_id)
+                        task_id = came[task_id]
+                    return [start, *reversed(way)]
+                if other not in came:
+                    came[other] = task_id
+                    queue.append(other)
+        return None
 
-        def walk(path: list[str], back: set[str]) -> Iterator[list[str]]:
-            for task_id in waits[path[-1]]:
-                if task_id == path[0]:
-                    yield [*path, task_id]
-                elif task_id in back and task_id not in path:
-                    yield from walk([*path, task_id], back)
 
+    def _cycles(waits: Steps, blocks: Steps) -> list[list[str]]:
+        """One shortest cycle of each group of tasks that all depend on each other.
+
+        Not every cycle: a few dozen tasks can form more of them than any search gets through.
+        """
+        found: list[list[str]] = []
+        seen: set[str] = set()
         for start in waits:
-            # Only what leads back here, and nothing above: that cycle was found from up there.
-            back = {i for i in _chain(start, blocks) if place[i] > place[start]}
-            yield from walk([start], back)
+            if start in seen:
+                continue
+            group = {start, *_chain(start, waits)} & {start, *_chain(start, blocks)}
+            seen |= group
+            rounds = [way for i in waits if i in group and (way := _round(i, waits))]
+            if rounds:
+                found.append(min(rounds, key=len))
+        return found
 
 
     def _unknown(state: Pass) -> list[str]:
@@ -1063,10 +1108,7 @@ Run: `uv run pytest -q tests/test_roles.py tests/test_worker_permissions.py` —
             answer["archived"] = [
                 {"id": card.id, "title": card.title, "done": card.completion} for card in archived
             ]
-        cycles = [
-            f"dependency_cycle: {' -> '.join(cycle)}"
-            for cycle in islice(_cycles(waits, blocks), CYCLES_MAX)
-        ]
+        cycles = [f"dependency_cycle: {' -> '.join(way)}" for way in _cycles(waits, blocks)]
         warnings = told([*cycles, *all_warnings(state, None), *_unknown(state)])
         return {**answer, **({"warnings": warnings} if warnings else {})}
 
@@ -1340,7 +1382,7 @@ Run: `uv run pytest -q tests/test_board_list.py tests/test_board.py tests/test_b
 
 
 The rendered copies of the templates and their digests are written by a script, never by hand. Create
-`.lean-ctx/lean-herdr/.tmp-refresh.py` (git ignores it):
+`.lean-ctx/lean-herdr/.tmp-refresh.py` (git ignores it, and it deletes itself at the end):
 
     import sys
     from pathlib import Path
@@ -1362,12 +1404,14 @@ The rendered copies of the templates and their digests are written by a script, 
         lock["files"][LAYOUT[name]] = digest(body)
         print("refreshed", LAYOUT[name])
     write_lock(root, values=lock["values"], files=lock["files"])
+    Path(__file__).unlink()
 
 Run, in the root of your worktree, as one line:
 
     uv run python .lean-ctx/lean-herdr/.tmp-refresh.py roles/orchestrator.md claude/orchestrator.json opencode.jsonc
 
-Expected: three lines `refreshed …`.
+Expected: three lines `refreshed …`, and `.lean-ctx/lean-herdr/.tmp-refresh.py` is gone. If the script broke
+off, delete the file yourself before you commit: `workspace check` reports a leftover `.tmp-*` there.
 Run: `git diff --stat -- .lean-ctx opencode.jsonc` — Expected: 4 files, among them `templates.lock.json` with
 exactly 3 changed digests.
 Run: `uv run pytest -q tests/test_roles.py tests/test_worker_permissions.py` — Expected: PASS.
@@ -1392,11 +1436,18 @@ Run: `uv run pytest -q tests/test_roles.py tests/test_worker_permissions.py` —
     +(`blocks_all`). A run that cannot be read is `run_unknown: true` in place of `run`. `--column` and
     +`--section` choose the entries; the counts and chains stay those of the whole todo. `--archive` adds
     +`archived`, the id, title and date of the tasks in the archive note, and goes with neither of the two.
-    +Beside the warnings of a pass it tells of tasks that wait for each other (`dependency_cycle`) and of a
-    +dependency on an id no note of the vault has (`unknown_dependency`).
+    +Beside the warnings of a pass it tells of tasks that wait for each other (`dependency_cycle`, one shortest
+    +cycle per group) and of a dependency on an id no note of the vault has (`unknown_dependency`).
     +
      An id belongs to one task in the whole vault, because the Tasks plugin knows no projects: the todos and
      archives of all `[board.…]` tables count. `board add` takes the letters from the section's tasks and the
+    @@ -654,5 +664,5 @@ worktree. The orchestrator's file denies `herdr agent send`, `herdr agent send-k
+     pane, and pushing stays with you. It grants the commands of its job:
+     `lean-herdr dispatch`, `lean-herdr plan next`, `show` and `check`, `lean-herdr overview`,
+    -`lean-herdr board show`, `move` and `add`,
+    +`lean-herdr board list`, `show`, `move` and `add`,
+     `herdr worktree list`, `herdr workspace report-metadata`, `wt`, `git status`,
+     `git log` and lean-ctx's other tools.
 
 ### Step 5 — gates
 
