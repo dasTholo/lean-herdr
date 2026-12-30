@@ -842,10 +842,20 @@ def machine_settings_path() -> Path:
 
 
 def _vault_dir() -> Path | None:
-    """The vault the machine file names. None: no file, or no `vault` in it."""
+    """The vault the machine file names. None: no file, or no `vault` in it.
+
+    Only a path that does not exist means "no file". One that is there and cannot be
+    read is an error, or the repository's models would run without a word.
+    """
     path = machine_settings_path()
-    if not path.is_file():
+    try:
+        path.lstat()
+    except FileNotFoundError, NotADirectoryError:
         return None
+    except OSError as exc:
+        raise SettingsError(f"settings unreadable at {path}: {exc}") from exc
+    if not path.is_file():
+        raise SettingsError(f"{path}: is no readable file")
     data = read_settings(path)
     unknown = sorted(set(data) - {"vault"})
     if unknown:

@@ -1,5 +1,6 @@
 """Roles from the vault: precedence, and every way the two files can be wrong."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -138,3 +139,85 @@ def test_a_key_in_both_files_is_one_line_each(monkeypatch, tmp_path):
         "the vault wins; remove it from the repository's file"
         for key in ("kind", "model")
     ]
+
+
+def assert_refused(root: Path, path: Path) -> None:
+    for read in (project_settings, vault_conflicts):
+        with pytest.raises(SettingsError) as caught:
+            read(root)
+        assert str(path) in str(caught.value), read.__name__
+
+
+def test_a_machine_file_that_is_a_directory_is_an_error(monkeypatch, tmp_path):
+    root = repo_with(tmp_path)
+    path = tmp_path / "machine.toml"
+    path.mkdir()
+    monkeypatch.setattr("lean_herdr.settings.machine_settings_path", lambda: path)
+    assert_refused(root, path)
+
+
+def test_a_machine_file_that_is_a_dangling_symlink_is_an_error(monkeypatch, tmp_path):
+    root = repo_with(tmp_path)
+    path = tmp_path / "machine.toml"
+    path.symlink_to(tmp_path / "gone.toml")
+    monkeypatch.setattr("lean_herdr.settings.machine_settings_path", lambda: path)
+    assert_refused(root, path)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches any directory")
+def test_a_machine_file_that_cannot_be_looked_up_is_an_error(monkeypatch, tmp_path):
+    root = repo_with(tmp_path)
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    path = locked / "config.toml"
+    path.write_text("", encoding="utf-8")
+    monkeypatch.setattr("lean_herdr.settings.machine_settings_path", lambda: path)
+    locked.chmod(0)
+    try:
+        assert_refused(root, path)
+    finally:
+        locked.chmod(0o700)
+
+
+def test_a_symlinked_machine_file_works(monkeypatch, tmp_path):
+    root = repo_with(tmp_path)
+    write_vault(monkeypatch, tmp_path, '[roles.builder]\nmodel = "sonnet"\n')
+    link = tmp_path / "link.toml"
+    link.symlink_to(tmp_path / "machine" / "config.toml")
+    monkeypatch.setattr("lean_herdr.settings.machine_settings_path", lambda: link)
+    assert settings_for("builder", project_settings(root)).model == "sonnet"
+
+
+def test_a_vault_file_that_is_a_directory_is_an_error(monkeypatch, tmp_path):
+    root = repo_with(tmp_path)
+    target = write_vault(monkeypatch, tmp_path, None)
+    target.mkdir()
+    assert_refused(root, target)
+
+
+def test_a_vault_file_that_is_not_utf8_is_an_error(monkeypatch, tmp_path):
+    root = repo_with(tmp_path)
+    target = write_vault(monkeypatch, tmp_path, None)
+    target.write_bytes(b"\xff\xfe")
+    assert_refused(root, target)
+
+
+def test_a_machine_file_that_is_not_utf8_is_an_error(monkeypatch, tmp_path):
+    root = repo_with(tmp_path)
+    path = machine_file(monkeypatch, tmp_path, "")
+    path.write_bytes(b"\xff\xfe")
+    assert_refused(root, path)
+
+
+def test_the_vault_beats_the_repository_default(monkeypatch, tmp_path):
+    root = repo_with(tmp_path, '[default]\nmodel = "haiku"\n')
+    write_vault(monkeypatch, tmp_path, '[roles.builder]\nmodel = "sonnet"\n')
+    data = project_settings(root)
+    assert settings_for("builder", data).model == "sonnet"
+    assert settings_for("reviewer", data).model == "haiku"
+
+
+def test_shares_reviewed_model_comes_from_the_vault(monkeypatch, tmp_path):
+    root = repo_with(tmp_path)
+    write_vault(monkeypatch, tmp_path, "[roles.reviewer]\nshares_reviewed_model = true\n")
+    assert settings_for("reviewer", project_settings(root)).shares_reviewed_model is True
