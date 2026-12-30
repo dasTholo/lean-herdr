@@ -86,25 +86,29 @@ def _warnings(state: Pass, only: str | None) -> list[str]:
     found = [text for slug, text in runs.unread.items() if only in (None, slug)]
     if only is not None:
         found += [runs.no_tasks[only]] if only in runs.no_tasks else []
-        two_ids = {task_id for ids in state.todo.ambiguous for task_id in ids}
         found += [
             f"unknown_task: {only}: {t}"
             for t in runs.tasks.get(only, ())
-            if t not in state.todo.cards and t not in two_ids
+            if t not in state.todo.cards and _refusal(state.todo, t) is None
         ]
     # First of all what no run is to blame for: nothing else tells the human.
     twice = [_double(state, task_id) for task_id in state.doubled]
-    lines = [_ambiguous(ids) for ids in state.todo.ambiguous]
+    lines = [text for _, text in _refused_lines(state.todo)]
     return [*twice, *lines, *state.ids.problems, *found]
 
 
-def _ambiguous(ids: tuple[str, ...]) -> str:
-    """The warning about a task line with several id fields, and the refusal to act on one."""
-    return f"ambiguous_id: {', '.join(ids)} stand on one task line"
+def _refused_lines(todo: Todo) -> list[tuple[tuple[str, ...], str]]:
+    """Each task line that names an id and is no card: its ids, and why. The reason is the
+    warning about the line and the refusal to act on it."""
+    several = [
+        (ids, f"ambiguous_id: {', '.join(ids)} stand on one task line") for ids in todo.ambiguous
+    ]
+    early = [((i,), f"id_not_at_end: {i}, line {number}") for i, number in todo.misplaced]
+    return several + early
 
 
-def _ambiguous_line(todo: Todo, task_id: str) -> str | None:
-    return next((_ambiguous(ids) for ids in todo.ambiguous if task_id in ids), None)
+def _refusal(todo: Todo, task_id: str) -> str | None:
+    return next((text for ids, text in _refused_lines(todo) if task_id in ids), None)
 
 
 def _double(state: Pass, task_id: str) -> str:
@@ -196,7 +200,7 @@ def move_card(task_id: str, column: str, reason: str) -> Act:
         if task_id.startswith(DECISION):
             return {"ok": False, "error": f"decision: {task_id} is the human's to move"}
         card = state.todo.cards.get(task_id)
-        if card is None and (refusal := _ambiguous_line(state.todo, task_id)):
+        if card is None and (refusal := _refusal(state.todo, task_id)):
             return {"ok": False, "error": refusal}
         if card is None or task_id in state.runs.unknown:
             code = "unknown_task" if card is None else "run_unknown"
@@ -260,7 +264,7 @@ def show_card(task_id: str, *, root: Path, runner: Any = subprocess.run) -> dict
     except OSError as exc:
         return {"ok": False, "error": f"todo_unreadable: {exc}"}
     card = todo.cards.get(task_id)
-    if card is None and (refusal := _ambiguous_line(todo, task_id)):
+    if card is None and (refusal := _refusal(todo, task_id)):
         return {"ok": False, "error": refusal}
     if card is None or task_id in todo.duplicates:
         code = "unknown_task" if card is None else "duplicate_id"

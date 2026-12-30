@@ -29,6 +29,10 @@ _ONE_FIELD = r"\[[A-Za-z][\w-]*:: *(?:[^\[\]]|\[\[[^\[\]]*\]\])*\]"
 _FIELD = re.compile(rf"\s*{_ONE_FIELD},?")
 #: What may stand last on a task's line, as the Tasks plugin reads it: field, tag or block link.
 _LAST = re.compile(rf"\s*(?:{_ONE_FIELD}|(?<!\S)#[^\s#\[\]`]+|(?<!\S)\^[A-Za-z0-9-]+) *,? *$")
+#: What only quotes: a code span, or text in quote marks. An apostrophe inside a word opens none.
+_QUOTED = re.compile(
+    r"""(`+).*?\1|(?<!\w)"[^"]*"(?!\w)|(?<!\w)'.*?'(?!\w)|„.*?[“”]|“.*?”|«.*?»|».*?«"""
+)
 _TAGGED = re.compile(rf"(?<!\S){TAG}(?!\S)")
 _HEADING = re.compile(r"(#{1,6}) +(.*?)\s*")
 _FENCE = re.compile(r"(`{3,}|~{3,})")
@@ -88,18 +92,23 @@ class Todo:
         self._sections: list[tuple[int, str, int]] = []
         #: The ids of every task line that has several id fields: none of them is a card.
         self.ambiguous: list[tuple[str, ...]] = []
+        #: The id and line number of every task line whose id has text behind it: no card either.
+        self.misplaced: list[tuple[str, int]] = []
         for number, line in _outside_code(self._lines):
             heading = _HEADING.fullmatch(line)
             if heading is not None:
                 self._sections.append((len(heading[1]), heading[2], number))
                 continue
             task = _TASK.fullmatch(line)
-            ids = _own_ids(task[4]) if task is not None else []
-            if task is not None and len(ids) == 1:
+            if task is None:
+                continue
+            ids = _own_ids(task[4])
+            if len(ids) == 1:
                 card = self._card(ids[0], task[2], task[4], number)
                 self._twins.setdefault(ids[0], []).append(card)
-            elif len(ids) > 1:
+            elif ids:
                 self.ambiguous.append(tuple(ids))
+            self.misplaced += [(i, number + 1) for i in _misplaced_ids(task[4])]
         self.cards = Cards(
             {i: twins[0] for i, twins in self._twins.items()},
             (task_id for mark, task_id in _marked_ids(self.text) if mark != _SETTLED),
@@ -295,12 +304,19 @@ def _own_ids(body: str) -> list[str]:
     return _ID.findall(body, _fields_at(body))
 
 
+def _misplaced_ids(body: str) -> list[str]:
+    """The ids of a task line that has none at its end and yet names one, unquoted."""
+    return [] if _own_ids(body) else _ID.findall(_QUOTED.sub(" ", body))
+
+
 def _marked_ids(text: str) -> Iterator[tuple[str, str]]:
-    """Mark and id of every task of a note that carries an id, subtasks included."""
+    """Mark and id of every task of a note that carries an id, subtasks included.
+
+    A misplaced id counts too: its task is open, and its number is not free for a twin."""
     for _, line in _outside_code(_LINE_END.split(text)[::2]):
         task = _ANY_TASK.fullmatch(line)
         if task is not None:
-            for task_id in _own_ids(task[2]):
+            for task_id in _own_ids(task[2]) or _misplaced_ids(task[2]):
                 yield task[1], task_id
 
 

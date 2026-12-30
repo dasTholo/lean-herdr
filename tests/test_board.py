@@ -236,6 +236,41 @@ def test_a_line_with_two_ids_is_told_and_left_alone(root, todo, say):
     assert line in todo.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("tail", ["later", "📅 2027-01-01"])
+def test_an_id_with_text_behind_it_is_told_and_left_alone(root, todo, say, tail):
+    line = f"- [ ] Build it  [id:: b-1] {tail}\n"
+    todo.write_text(TODO.replace("- [ ] Build it  [id:: b-1]\n", line), encoding="utf-8")
+    order(state_dir(root), "o-1", "plan", spec=SPEC)
+    reason = "id_not_at_end: b-1, line 3"
+    answer = run_board(root=root, only="shop", runner=git("[b-1]"))
+    assert answer == {"ok": True, "moved": [], "warnings": [reason]}
+    assert say("sync")["warnings"] == [reason], "every pass says it, not only the run's"
+    for argv in (("show", "b-1"), ("move", "b-1", "done", "--reason", "x")):
+        refused = say(*argv)
+        assert (refused["ok"], refused["error"]) == (False, reason)
+    lack = say("move", "b-2", "ready", "--reason", "x")["error"]
+    assert WORDS["missing"]["depends"].format(ids="b-1") in lack
+    assert line in todo.read_text(encoding="utf-8")
+
+
+def test_add_counts_an_id_with_text_behind_it(todo, say):
+    todo.write_text(TODO + "- [ ] stray [id:: b-20] later\n", encoding="utf-8")
+    assert say("add", "--section", "B Surface", "--title", "t", "--done-when", "d")["id"] == "b-21"
+
+
+@pytest.mark.parametrize("note", ["Lean/Todo", "Lean/Archive", "Noo/Todo"])
+def test_a_clean_task_is_not_unique_beside_a_stray_one(root, todo, other, say, note):
+    path = todo.parents[1] / f"{note}.md"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text + "- [ ] same [id:: b-1] later\n", encoding="utf-8")
+    order(state_dir(root), "o-1", "plan", spec=SPEC)
+    double = f"duplicate_id: b-1: {', '.join(dict.fromkeys(['Lean/Todo', note]))}"
+    answer = run_board(root=root, runner=git())
+    assert answer is not None and answer["moved"] == [] and double in answer["warnings"]
+    assert say("move", "b-1", "working", "--reason", "x")["error"] == double
+    assert cards(todo)["b-1"].mark == OPEN
+
+
 @pytest.mark.parametrize(
     ("argv", "error"),
     [

@@ -190,10 +190,43 @@ def test_an_id_quoted_in_the_title_is_not_the_tasks_id(quoted):
     assert f"- [ ] Fix {quoted} now #lh  [id:: a-1]\n" in todo.text
 
 
-def test_a_task_that_only_quotes_an_id_is_no_card():
-    note = "- [ ] see `[id:: a-1]`\n- [ ] see [id:: a-2] first\n"
-    assert Todo(note).cards == {} and task_ids(note) == []
-    assert ids_in(note) == ["a-1", "a-2"], "a new id still keeps clear of them"
+@pytest.mark.parametrize(
+    "quoted",
+    [
+        "`[id:: a-1]`",
+        "``a ` [id:: a-1]``",
+        '"[id:: a-1]"',
+        "'see [id:: a-1]'",
+        "„[id:: a-1]“",
+        "“[id:: a-1]”",
+        "«[id:: a-1]»",
+    ],
+)
+def test_a_task_that_only_quotes_an_id_is_no_card(quoted):
+    note = f"- [ ] see {quoted} first\n"
+    todo = Todo(note)
+    assert todo.cards == {} and task_ids(note) == [] and todo.misplaced == []
+    assert ids_in(note) == ["a-1"], "a new id still keeps clear of it"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "see [id:: a-2] first",
+        "t  [id:: a-2] later",
+        "t  [id:: a-2] 📅 2027-01-01",
+        "t's  [id:: a-2] isn't done",
+        't 5"  [id:: a-2] wide',
+    ],
+)
+def test_an_id_with_text_behind_it_is_no_card_but_is_told(line):
+    note = f"# A\n\n- [ ] {line}\n\t- [ ] below [id:: a-3] too\n"
+    todo = Todo(note)
+    assert todo.cards == {} and todo.text == note
+    assert todo.misplaced == [("a-2", 3)], "only a top-level task would be a card"
+    assert task_ids(note) == ["a-2", "a-3"] and todo.cards.unsettled == {"a-2", "a-3"}
+    assert Todo(f"{note}- [ ] clean  [id:: a-2]\n").duplicates == {"a-2"}
+    assert Todo(f"- [x] {line}\n").cards.unsettled == frozenset()
 
 
 def test_quoted_fields_do_not_speak_for_the_task():
