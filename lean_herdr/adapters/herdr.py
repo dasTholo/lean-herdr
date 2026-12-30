@@ -244,6 +244,18 @@ class Herdr:
         """
         return self._run("pane", "swap", "--source-pane", source, "--target-pane", target)[1] == 0
 
+    def pane_focus(self, beside: str, direction: str) -> bool:
+        """`herdr pane focus --direction --pane`: the focus onto the neighbour of `beside`.
+
+        herdr's CLI takes no pane id to focus. That `--pane` is where the direction counts
+        from comes out of the API schema (`source_pane_id`), it is not measured.
+        """
+        return self._run("pane", "focus", "--direction", direction, "--pane", beside)[1] == 0
+
+    def agent_focus(self, target: str) -> bool:
+        """`herdr agent focus <TARGET>`: an agent's name, or the pane it runs in."""
+        return self._run("agent", "focus", target)[1] == 0
+
     def pane_rename(self, pane: str, label: str) -> bool:
         """`herdr pane rename <PANE_ID> <LABEL>`: the label `pane list` reports (M8)."""
         return self._run("pane", "rename", pane, label)[1] == 0

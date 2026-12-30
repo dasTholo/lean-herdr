@@ -223,6 +223,200 @@ def test_a_tab_herdr_gives_no_layout_for_is_no_anchor_pane(monkeypatch):
     assert not proc.called_with("pane", "split")
 
 
+# -- one column missing ---------------------------------------------------------------
+
+
+def columns_of(name: str) -> set[layout.Column]:
+    """Agents of this test: `builder-*` stand in the middle, `reviewer-*` on the right."""
+    known: dict[str, layout.Column] = {"builder": MIDDLE, "reviewer": RIGHT}
+    role = name.partition("-")[0]
+    return {known[role]} if role in known else set()
+
+
+def columns(fake: FakeLayout, pane: str) -> list[list[str]]:
+    """The panes of the tab of `pane`, column by column, each from the top."""
+    by_x: dict[int, list[tuple[int, str]]] = {}
+    for p, (x, y, _w, _h) in fake.rects_of(pane).items():
+        by_x.setdefault(x, []).append((y, p))
+    return [[p for _y, p in sorted(by_x[x])] for x in sorted(by_x)]
+
+
+def with_agents(fake: FakeLayout, holder: str, *names: str) -> list[str]:
+    """The column of the placeholder `holder` with one agent per name, from the top."""
+    fake.rename(holder, "")
+    panes = [holder]
+    for _ in names[1:]:
+        panes.append(str(fake.split(panes[-1], "down", 0.5, "/repo.feat-x", {})))
+    fake.agents = [{"name": name, "pane_id": pane} for name, pane in zip(names, panes, strict=True)]
+    return panes
+
+
+@pytest.mark.parametrize("column", [MIDDLE, RIGHT])
+@pytest.mark.parametrize("gone", [MIDDLE, RIGHT])
+def test_a_missing_column_beside_a_placeholder_comes_back(monkeypatch, gone, column):
+    herdr, _, fake = world(monkeypatch)
+    run, orch, middle, right = run_of(fake)
+    fake.close(middle if gone == MIDDLE else right)
+    placed = place(herdr, run, column, cwd="/repo.feat-x", env={"A": "b"}, root="/repo")
+    assert placed.pane is not None and placed == PlaceResult(placed.pane)
+    left, *others = columns(fake, orch)
+    assert left == [orch] and [len(c) for c in others] == [1, 1]
+    mine, other = others if column == MIDDLE else reversed(others)
+    assert mine == [placed.pane] and fake.panes[placed.pane]["env"] == {"A": "b"}
+    (holder,) = other
+    assert fake.panes[holder]["label"] == LABELS[RIGHT if column == MIDDLE else MIDDLE]
+    assert fake.panes[holder]["cwd"] == "/repo", "never the worktree about to go"
+
+
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_a_missing_right_column_comes_back_beside_running_agents(monkeypatch, count):
+    herdr, proc, fake = world(monkeypatch)
+    run, orch, middle, right = run_of(fake)
+    agents = with_agents(fake, middle, *(f"builder-{n}" for n in range(count)))
+    fake.close(right)
+    before = {pane: dict(fake.panes[pane]) for pane in agents}
+    placed = place(herdr, run, RIGHT, cwd="/wt", env={}, root="/repo", columns_of=columns_of)
+    assert placed.pane is not None and placed == PlaceResult(placed.pane)
+    assert columns(fake, orch) == [[orch], agents, [placed.pane]], "the same order as before"
+    assert {pane: fake.panes[pane] for pane in agents} == before
+    for pane in agents:
+        assert not proc.called_with("pane", "close", pane)
+        assert not proc.called_with("pane", "rename", pane)
+
+
+def test_a_missing_middle_column_comes_back_beside_running_agents(monkeypatch):
+    herdr, proc, fake = world(monkeypatch)
+    run, orch, middle, right = run_of(fake)
+    agents = with_agents(fake, right, "reviewer-a", "stray")
+    fake.close(middle)
+    placed = place(herdr, run, MIDDLE, cwd="/wt", env={}, columns_of=columns_of)
+    assert placed.pane is not None and placed == PlaceResult(placed.pane)
+    assert columns(fake, orch) == [[orch], [placed.pane], agents]
+    assert not proc.called_with("pane", "swap")
+
+
+@pytest.mark.parametrize("names", [("stray",), ("builder-a", "reviewer-a")])
+def test_a_column_nobody_can_name_stays_degraded(monkeypatch, names):
+    herdr, proc, fake = world(monkeypatch)
+    run, orch, middle, right = run_of(fake)
+    agents = with_agents(fake, middle, *names)
+    fake.close(right)
+    placed = place(herdr, run, RIGHT, cwd="/wt", env={}, columns_of=columns_of)
+    assert placed.pane is not None and placed.degraded is True
+    assert not proc.called_with("pane", "swap")
+    assert orch in fake.panes and all(pane in fake.panes for pane in agents)
+
+
+def test_a_left_column_of_two_panes_is_not_repaired(monkeypatch):
+    herdr, proc, fake = world(monkeypatch)
+    run, orch, _middle, right = run_of(fake)
+    fake.split(orch, "down", 0.5, "/repo", {})
+    fake.close(right)
+    assert place(herdr, run, RIGHT, cwd="/wt", env={}).degraded is True
+    assert not proc.called_with("pane", "swap")
+
+
+def fail_nth(monkeypatch, fake: FakeLayout, verb: str, number: int) -> None:
+    """The call of `verb` with this number, counted from 1, is refused; every other one works."""
+    real, seen = getattr(fake, verb), []
+
+    def refusing(*args):
+        seen.append(args)
+        if len(seen) == number:
+            return None if verb == "split" else False
+        return real(*args)
+
+    monkeypatch.setattr(fake, verb, refusing)
+
+
+@pytest.mark.parametrize(
+    ("verb", "number"), [("split", 1), ("split", 2), ("rename", 1), ("swap", 1), ("swap", 2)]
+)
+def test_a_failed_repair_leaves_no_new_pane_and_still_places(monkeypatch, verb, number):
+    herdr, _, fake = world(monkeypatch)
+    run, orch, middle, right = run_of(fake)
+    agents = with_agents(fake, middle, "builder-a", "builder-b")
+    fake.close(right)
+    fail_nth(monkeypatch, fake, verb, number)
+    placed = place(herdr, run, RIGHT, cwd="/wt", env={}, columns_of=columns_of)
+    assert placed.pane is not None and placed.degraded is True and placed.error is None
+    assert set(fake.panes) == {orch, *agents, placed.pane}
+    assert [p for column in columns(fake, orch) for p in column if p in agents] == agents
+
+
+def test_a_new_pane_that_will_not_close_is_degraded_but_lands_right(monkeypatch):
+    herdr, _, fake = world(monkeypatch)
+    run, orch, middle, right = run_of(fake)
+    agents = with_agents(fake, middle, "builder-a", "builder-b")
+    fake.close(right)
+    fail_nth(monkeypatch, fake, "close", 1)
+    placed = place(herdr, run, RIGHT, cwd="/wt", env={}, columns_of=columns_of)
+    assert placed.pane is not None and placed.degraded is True
+    left, middle_column, right_column = columns(fake, orch)
+    assert (left, middle_column) == ([orch], agents) and placed.pane in right_column
+
+
+@pytest.mark.parametrize("name", ["orch", "slot", "builder-a", "shell"])
+def test_the_focus_stays_where_the_human_types(monkeypatch, name):
+    """`pane swap` moves it. Two of these panes run an agent, a slot and a shell do not."""
+    herdr, proc, fake = world(monkeypatch)
+    run, orch, middle, right = run_of(fake)
+    agent, shell = with_agents(fake, middle, "builder-a", "shell")
+    fake.agents = [{"name": "builder-a", "pane_id": agent}]
+    if name == "orch":
+        fake.agents.append({"name": "orch", "pane_id": orch})
+    fake.close(right)
+    fake.focused = {"builder-a": agent, "shell": shell}.get(name, orch)
+    before = fake.focused
+    placed = place(herdr, run, RIGHT, cwd="/wt", env={}, columns_of=columns_of)
+    assert placed == PlaceResult(placed.pane) and fake.focused == before
+    verb = "agent" if name in ("orch", "builder-a") else "pane"
+    assert [c[1] for c in proc.calls if c[2] == "focus"] == [verb]
+
+
+def test_a_lone_shell_beside_orch_gets_its_focus_back(monkeypatch):
+    herdr, _, fake = world(monkeypatch)
+    run, _orch, middle, right = run_of(fake)
+    fake.close(right)
+    fake.focused = middle
+    placed = place(herdr, run, RIGHT, cwd="/wt", env={})
+    assert placed == PlaceResult(placed.pane) and fake.focused == middle
+
+
+def test_a_failed_repair_gives_the_focus_back_too(monkeypatch):
+    herdr, _, fake = world(monkeypatch)
+    run, orch, middle, right = run_of(fake)
+    with_agents(fake, middle, "builder-a", "builder-b")
+    fake.close(right)
+    fake.focused = orch
+    fail_nth(monkeypatch, fake, "swap", 2)
+    placed = place(herdr, run, RIGHT, cwd="/wt", env={}, columns_of=columns_of)
+    assert placed.degraded is True and placed.note is None and fake.focused == orch
+
+
+def test_a_focus_that_does_not_come_back_is_a_note_and_not_degraded(monkeypatch):
+    herdr, _, fake = world(monkeypatch)
+    run, orch, middle, right = run_of(fake)
+    with_agents(fake, middle, "builder-a")
+    fake.close(right)
+    fake.focused = orch
+    monkeypatch.setattr(fake, "focus", lambda pane: True)
+    placed = place(herdr, run, RIGHT, cwd="/wt", env={}, columns_of=columns_of)
+    note = f"the focus could not be given back to {orch}"
+    assert placed == PlaceResult(placed.pane, note=note) and placed.pane is not None
+
+
+def test_a_focus_in_another_tab_is_left_there(monkeypatch):
+    herdr, proc, fake = world(monkeypatch)
+    run, _orch, middle, right = run_of(fake)
+    with_agents(fake, middle, "builder-a")
+    fake.close(right)
+    fake.focused = elsewhere = fake.add_workspace("/other")[1]
+    placed = place(herdr, run, RIGHT, cwd="/wt", env={}, columns_of=columns_of)
+    assert placed == PlaceResult(placed.pane) and fake.focused == elsewhere
+    assert not any(c[2] == "focus" for c in proc.calls)
+
+
 # -- a foreign layout -----------------------------------------------------------------
 
 

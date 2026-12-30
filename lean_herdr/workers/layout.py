@@ -17,7 +17,7 @@ import contextlib
 import fcntl
 import time
 from collections.abc import Callable, Generator, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -33,6 +33,8 @@ MIDDLE: Column = "middle"
 RIGHT: Column = "right"
 #: A placeholder holds its column open while no agent runs in it (A4).
 LABELS: dict[Column, str] = {MIDDLE: "lean-herdr: agents", RIGHT: "lean-herdr: reviewers"}
+#: An agent's name -> every column a role of that name belongs to; empty for a foreign name.
+ColumnsOf = Callable[[str], set[Column]]
 
 #: A column's tallest pane is split in half (A4).
 HALF = 0.5
@@ -70,7 +72,7 @@ class RunWorkspace:
 @dataclass(frozen=True)
 class PlaceResult:
     """The new pane, or the error; `degraded` in a foreign layout, `note` for a placeholder
-    that would not close."""
+    that would not close and for a focus that did not come back."""
 
     pane: str | None
     error: str | None = None
@@ -214,6 +216,141 @@ def _rebuild_columns(herdr: Herdr, left: str, *, cwd: str | Path) -> dict[Column
     return holders
 
 
+def _missing_column(
+    herdr: Herdr, groups: list[list[_Pane]], left: str | None, columns_of: ColumnsOf | None
+) -> Column | None:
+    """The one column that is gone beside `left`, or None when that is not certain.
+
+    Two columns, the left one `left` alone. The other one tells which it is through the label
+    of a placeholder and the names of its agents: at least one pane has to, and all that do
+    have to agree.
+    """
+    if len(groups) != 2 or [p.id for p in groups[0]] != [left]:
+        return None
+    names = {str(a.get("pane_id")): str(a.get("name") or "") for a in herdr.agent_list()}
+    found: set[Column] = set()
+    for pane in groups[1]:
+        found |= {column for column, label in LABELS.items() if label == pane.label}
+        if columns_of is not None and names.get(pane.id):
+            found |= columns_of(names[pane.id])
+    if len(found) != 1:
+        return None
+    return MIDDLE if found == {RIGHT} else RIGHT
+
+
+def _reopen(
+    herdr: Herdr, left: str, column: Column, standing: list[_Pane], *, cwd: str | Path
+) -> bool:
+    """Open the missing `column` again beside `left`; `standing` is the column still there.
+
+    A split of `left` only ever makes a middle column. So for the right one that new column
+    gets as many panes as `standing` has, and the two trade places pane by pane (`pane move`
+    changes nothing within a tab). The topmost new pane stays as the placeholder. No pane of
+    `standing` is closed, renamed or started anew.
+
+    False when a step failed: the swaps are undone and the new panes closed, as far as herdr
+    lets them.
+    """
+    old = [p.id for p in sorted(standing, key=lambda p: p.y)] if column == RIGHT else []
+    fresh: list[str] = []
+    swapped: list[tuple[str, str]] = []
+
+    def build() -> bool:
+        for number in range(max(len(old), 1)):
+            # Equal shares, top to bottom: the lowest new pane keeps one of those left.
+            pane = (
+                herdr.pane_split(
+                    cwd, pane=fresh[-1], direction="down", ratio=1 / (len(old) - number + 1)
+                )
+                if fresh
+                else herdr.pane_split(cwd, pane=left, direction="right", ratio=SKELETON_RATIOS[1])
+            )
+            if not pane:
+                return False
+            fresh.append(pane)
+        if not herdr.pane_rename(fresh[0], LABELS[column]):
+            return False
+        # The placeholder last: herdr moves the focus onto the first pane of a swap.
+        for pair in reversed(list(zip(fresh, old, strict=False))):
+            if not herdr.pane_swap(*pair):
+                return False
+            swapped.append(pair)
+        return True
+
+    if build():
+        # A new pane that will not close stays an empty shell in the right column.
+        closed = [herdr.pane_close(pane) for pane in fresh[1:]]
+        return all(closed)
+    for pair in reversed(swapped):
+        herdr.pane_swap(*pair)
+    for pane in reversed(fresh):
+        herdr.pane_close(pane)
+    return False
+
+
+def _focused(herdr: Herdr, panes: Iterable[_Pane]) -> str | None:
+    """The one of `panes` the human types into, None when that is elsewhere.
+
+    `pane list` marks one pane in the whole session (measured 2026-12-30), `pane layout` one
+    in every tab, also in a tab nobody looks at.
+    """
+    here = {p.id for p in panes}
+    marked = (str(p.get("pane_id")) for p in herdr.pane_list() if p.get("focused") is True)
+    return next((pane for pane in marked if pane in here), None)
+
+
+def _beside(groups: list[list[_Pane]], pane: str) -> tuple[str, str] | None:
+    """A pane next to `pane`, and the direction that leads from there to `pane`."""
+    for index, group in enumerate(groups):
+        ids = [p.id for p in sorted(group, key=lambda p: p.y)]
+        if pane not in ids:
+            continue
+        at = ids.index(pane)
+        if at > 0:
+            return ids[at - 1], "down"
+        if len(ids) > 1:
+            return ids[1], "up"
+        if index > 0:
+            return groups[index - 1][0].id, "right"
+        return (groups[1][0].id, "left") if len(groups) > 1 else None
+    return None
+
+
+def _refocus(herdr: Herdr, pane: str) -> bool:
+    """The focus back onto `pane` after a rebuild of its tab. False when it did not get there.
+
+    An agent's pane gets it as that agent, any other as the neighbour of a pane beside it.
+    What `pane list` says afterwards counts, not the exit code. A human who went to another
+    tab meanwhile is left there.
+    """
+    panes = _read(herdr, pane)
+    if _focused(herdr, panes) in (pane, None):
+        return True
+    beside = _beside(_columns(panes), pane)
+    if any(str(a.get("pane_id")) == pane for a in herdr.agent_list()):
+        herdr.agent_focus(pane)
+    elif beside is not None:
+        herdr.pane_focus(*beside)
+    return _focused(herdr, panes) == pane
+
+
+def _into_column(
+    herdr: Herdr,
+    members: list[_Pane],
+    column: Column,
+    *,
+    cwd: str | Path,
+    env: dict[str, str],
+    focus: bool,
+) -> PlaceResult:
+    """A new pane in a column that stands: in its placeholder's place, else below its tallest."""
+    if len(members) == 1 and members[0].label == LABELS[column]:
+        return _take_over(herdr, members[0].id, cwd=cwd, env=env, focus=focus)
+    top = max(members, key=lambda p: (p.height, -p.y))
+    pane = herdr.pane_split(cwd, pane=top.id, direction="down", ratio=HALF, env=env, focus=focus)
+    return PlaceResult(pane) if pane else PlaceResult(None, error="pane_split_failed")
+
+
 def place(
     herdr: Herdr,
     run: RunWorkspace,
@@ -223,6 +360,7 @@ def place(
     env: dict[str, str],
     focus: bool = False,
     root: str | Path | None = None,
+    columns_of: ColumnsOf | None = None,
 ) -> PlaceResult:
     """A new pane with `cwd` and `env` in `column` of the run's tab (A4, A5). Under `locked`.
 
@@ -231,35 +369,43 @@ def place(
     half, the upper one on a tie: a quarter, a quarter and a half from the top, whatever
     the height. `run.left` alone in its tab gets both columns back first; their
     placeholders open in `root`, the repository, never in a worktree about to go (`cwd`
-    without one). Anything else is a foreign layout: its largest pane is split -- never the
-    pane of `orch` -- to the right when it is more than twice as wide as high, else down,
-    and the result is `degraded`.
+    without one). With one column missing it is opened again first, where `_missing_column`
+    can tell which; the result is `degraded` when that failed. The pane of this tab that had
+    the focus keeps it, or `note` says so. Anything else is a foreign layout: its largest pane
+    is split -- never the pane of `orch` -- to the right when it is more than twice as wide as
+    high, else down, and the result is `degraded`.
     """
+    home = cwd if root is None else root
     panes = _read(herdr, run.anchor) if run.anchor else []
     groups = _columns(panes)
+    failed, lost = False, None
+    gone = _missing_column(herdr, groups, run.left, columns_of)
+    if gone is not None:
+        focused = _focused(herdr, panes)
+        failed = not _reopen(herdr, groups[0][0].id, gone, groups[1], cwd=home)
+        if focused is not None and not _refocus(herdr, focused):
+            lost = f"the focus could not be given back to {focused}"
+        panes = _read(herdr, groups[0][0].id) or panes
+        groups = _columns(panes)
     if len(groups) == 3 and any(p.id == run.left for p in groups[0]):
         members = groups[1] if column == MIDDLE else groups[2]
-        if len(members) == 1 and members[0].label == LABELS[column]:
-            return _take_over(herdr, members[0].id, cwd=cwd, env=env, focus=focus)
-        top = max(members, key=lambda p: (p.height, -p.y))
-        pane = herdr.pane_split(
-            cwd, pane=top.id, direction="down", ratio=HALF, env=env, focus=focus
-        )
-        return PlaceResult(pane) if pane else PlaceResult(None, error="pane_split_failed")
+        placed = _into_column(herdr, members, column, cwd=cwd, env=env, focus=focus)
+        note = "; ".join(filter(None, (lost, placed.note))) or None
+        return replace(placed, degraded=failed and placed.pane is not None, note=note)
     if not panes:
         return PlaceResult(None, error="no_anchor_pane")
     others = [p for p in panes if p.id != run.left]
     if not others:
-        holders = _rebuild_columns(herdr, panes[0].id, cwd=cwd if root is None else root)
+        holders = _rebuild_columns(herdr, panes[0].id, cwd=home)
         if holders is None:
             return PlaceResult(None, error="pane_split_failed")
         return _take_over(herdr, holders[column], cwd=cwd, env=env, focus=focus)
     big = max(others, key=lambda p: p.width * p.height)
     direction = "right" if big.width > 2 * big.height else "down"
     pane = herdr.pane_split(cwd, pane=big.id, direction=direction, env=env, focus=focus)
-    return (
-        PlaceResult(pane, degraded=True) if pane else PlaceResult(None, error="pane_split_failed")
-    )
+    if not pane:
+        return PlaceResult(None, error="pane_split_failed")
+    return PlaceResult(pane, degraded=True, note=lost)
 
 
 def release(herdr: Herdr, panes: Iterable[str], *, cwd: str | Path) -> ReleaseResult:
@@ -505,14 +651,27 @@ def place_worker(
     env: dict[str, str],
     settings: WorkspaceSettings,
     focus: bool = False,
+    columns_of: ColumnsOf | None = None,
 ) -> PlaceResult:
     """`dispatch`'s one call: the run's workspace, then a pane in `column` -- one lock for
-    both, so two dispatches into a repository without a workspace create one, not two."""
+    both, so two dispatches into a repository without a workspace create one, not two.
+
+    `columns_of` reads the names of running agents; without it only a placeholder's label
+    tells which of two columns is missing."""
     try:
         with locked(root):
             run = run_workspace(herdr, root, settings=settings)
             if run.error is not None:
                 return PlaceResult(None, error=run.error)
-            return place(herdr, run, column, cwd=cwd, env=env, focus=focus, root=root)
+            return place(
+                herdr,
+                run,
+                column,
+                cwd=cwd,
+                env=env,
+                focus=focus,
+                root=root,
+                columns_of=columns_of,
+            )
     except LayoutError as exc:
         return PlaceResult(None, error=str(exc))

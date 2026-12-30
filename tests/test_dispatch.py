@@ -44,8 +44,10 @@ from lean_herdr.workers.dispatch import (
     agent_args,
     agent_name,
     close_worktree,
+    columns_of_agent,
     dispatch,
     main,
+    name_templates,
     profile_for,
 )
 from lean_herdr.workers.layout import (
@@ -1439,6 +1441,45 @@ def test_the_projects_routing_puts_its_review_role_right(world):
     run_dispatch(world, reg=registry(), request=req(role="auditor"), works=works)
     split = next(c for c in h_proc.calls if c[1:3] == ["pane", "split"])
     assert split[split.index("--pane") + 1] == "w1:p3"
+
+
+@pytest.mark.parametrize(
+    ("name", "columns"),
+    [
+        ("builder", {MIDDLE}),
+        ("builder-plan-shop", {MIDDLE}),
+        ("plan-reviewer-plan-shop", {RIGHT}),
+        ("feat-x.auditor", {RIGHT}),
+        ("auditor-feat-x", set()),
+        ("orch", set()),
+        ("fast-review-x", {MIDDLE, RIGHT}),
+    ],
+)
+def test_an_agents_name_tells_its_column(name, columns):
+    raw = {
+        "routing": {"review-final": "auditor", "patch": "fast", "review-fast": "fast-review"},
+        "roles": {"auditor": {"name_template": "{branch}.{role}"}, "broken": {"name_template": 1}},
+    }
+    templates = name_templates(raw)
+    assert "broken" not in templates
+    assert columns_of_agent(name, works=work_roles(raw), templates=templates) == columns
+
+
+def test_a_dispatch_reopens_the_column_beside_a_running_agent(monkeypatch, tmp_path):
+    """The right column closed by hand while a builder runs: a reviewer lands right again."""
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
+    fake = run_layout(str(ROOT))
+    assert fake.agents is not None
+    fake.agents.append({"name": "builder-plan-shop", "pane_id": "w1:p2"})
+    fake.rename("w1:p2", "")
+    fake.close("w1:p3")
+    h_proc = FakeProc(replies={**STARTED}, layout=fake)
+    result = run_dispatch(
+        (h_proc, tmp_path / "registry.json"), reg=registry(), request=req(role="reviewer")
+    )
+    assert result["pane"] is not None and "layout" not in result
+    xs = {pane: rect[0] for pane, rect in fake.rects_of("w1:p4").items()}
+    assert sorted(xs, key=lambda pane: xs[pane]) == ["w1:p4", "w1:p2", result["pane"]]
 
 
 def test_a_held_layout_lock_builds_no_pane(world, monkeypatch):

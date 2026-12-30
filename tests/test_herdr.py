@@ -232,6 +232,19 @@ def test_close_swap_and_rename_answer_with_the_exit_code(fake):
     assert herdr.pane_rename("w1:p3", "x") is False
 
 
+def test_the_two_ways_to_move_the_focus(fake):
+    herdr = h(fake)
+    assert herdr.pane_focus("w1:p3", "left") is True
+    assert herdr.agent_focus("w1:p1") is True
+    assert fake.calls == [
+        ["herdr", "pane", "focus", "--direction", "left", "--pane", "w1:p3"],
+        ["herdr", "agent", "focus", "w1:p1"],
+    ]
+    fake.default = Completed(returncode=1, stderr="pane_not_found")
+    assert herdr.pane_focus("w1:p3", "left") is False
+    assert herdr.agent_focus("w1:p1") is False
+
+
 def test_run_still_answers_every_failure_path_with_an_empty_dict(monkeypatch):
     """Guards the split into _run(): run()'s public behaviour is unchanged.
 

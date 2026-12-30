@@ -14,6 +14,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -158,6 +159,37 @@ def agent_name(
     return template.format(role=role, branch=slug)
 
 
+def name_templates(raw: dict[str, Any]) -> dict[str, str]:
+    """The name template of every role that is routed or has a table.
+
+    A role with a broken table is left out: its agents are then not recognised, which costs
+    no other role its dispatch.
+    """
+    found: dict[str, str] = {}
+    for role in sorted(set(work_roles(raw).values()) | set(raw.get("roles") or {})):
+        try:
+            found[role] = settings_for(role, raw).name_template
+        except SettingsError:
+            continue
+    return found
+
+
+def columns_of_agent(
+    name: str, *, works: Mapping[str, str], templates: Mapping[str, str]
+) -> set[layout.Column]:
+    """The columns of every role `agent_name` could have built `name` for.
+
+    More than one role may fit (`builder` and `builder-small`): they count as an answer only
+    when they share a column, which the caller decides.
+    """
+    found: set[layout.Column] = set()
+    for role, template in templates.items():
+        pattern = re.escape(template.format(role=role, branch="\0")).replace("\0", "[a-z0-9-]+")
+        if name == role or re.fullmatch(pattern, name):
+            found.add(layout.column_for(role, works))
+    return found
+
+
 def agent_args(kind: str, model: str, role_file: Path, role: str, *, root: Path) -> list[str]:
     """Native arguments. Role prompts travel as a FILE, never as text (H2).
 
@@ -255,11 +287,13 @@ def dispatch(
     providers_cfg: ProvidersSettings | None = None,
     works: Mapping[str, str] | None = None,
     workspace_cfg: WorkspaceSettings | None = None,
+    templates: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Build one worker. Never raises; the result carries `ok`.
 
     `works` maps every work to its role (`work_roles`) and decides the column;
-    `workspace_cfg` labels a workspace the run has to create.
+    `workspace_cfg` labels a workspace the run has to create. `templates` maps a role to its
+    name template (`name_templates`): a running agent's name tells the column it stands in.
 
     Creates NO task and does not wait. This process can do neither:
     `ctx_task create` requires a registered, long-lived MCP agent
@@ -329,10 +363,11 @@ def dispatch(
             launch, feedback = hooks.launch(root, name, req.role, req.model, providers_cfg)
         # The run's workspace and the agent's column (spec A 2): `direction` and `ratio`
         # no longer reach herdr (A10), `focus` still does.
+        routed = work_roles() if works is None else works
         placed = layout.place_worker(
             herdr,
             root,
-            layout.column_for(req.role, work_roles() if works is None else works),
+            layout.column_for(req.role, routed),
             cwd=target_cwd,
             env={
                 "LEAN_CTX_TOOL_PROFILE": profile_for(req.role, req.profile, settings=cfg),
@@ -348,6 +383,11 @@ def dispatch(
             },
             settings=workspace_cfg or WorkspaceSettings(),
             focus=cfg.focus,
+            columns_of=partial(
+                columns_of_agent,
+                works=routed,
+                templates=name_templates({}) if templates is None else templates,
+            ),
         )
         if placed.pane is None:
             return _result(False, None, None, error=placed.error or "pane_split_failed")
@@ -865,6 +905,7 @@ def _build(
         providers_cfg=providers_settings(raw),
         works=work_roles(raw),
         workspace_cfg=workspace_settings(raw),
+        templates=name_templates(raw),
     )
     result = {**result, "role": args.command}
     if notes:

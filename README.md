@@ -117,8 +117,14 @@ as its directory -- `dispatch` opens no workspace per branch any more.
 repository, else a new one with the skeleton and an empty slot `lean-herdr: orch` that a later
 `workspace up` fills.
 
-Panes closed by hand come back in two cases. When only the pane of `orch` is left in its tab,
-`dispatch` opens the middle and the right column again and places the worker as usual. When the pane
+Panes closed by hand come back in three cases. When only the pane of `orch` is left in its tab,
+`dispatch` opens the middle and the right column again and places the worker as usual. When one of
+these two columns is gone, `dispatch` opens it again, provided that `orch` stands alone on the left
+and the other column tells which one it is: by a placeholder's label, or by the names of its agents.
+Running agents keep their panes; when the right column was gone, they trade places with new, empty
+ones. The pane you type into keeps the focus; when it cannot be given back, `layout_note` in the
+answer says so. When a step of the rebuild fails, the worker is placed all the same and the answer says
+`"layout": "degraded"`. When the pane
 of `orch` is gone, `workspace up` -- and the keystroke -- opens the left column again and starts
 `orch` there, provided that the tab has exactly two columns, the left one is a single pane, and any
 pane of the tab carries a placeholder's label or runs a named agent. The left pane keeps its label,

@@ -157,8 +157,8 @@ class FakeLayout:
     """herdr's panes as one split tree per tab: a layout test checks geometry, not argv.
 
     Hung into a FakeProc (`FakeProc(layout=...)`) it answers `pane layout | list | split |
-    close | swap | rename`, `workspace list | create` and -- with `agents` set -- `agent
-    list`; `FakeProc.replies` still win over it. The geometry is herdr 0.9.1's as measured
+    close | swap | rename | focus`, `workspace list | create` and -- with `agents` set --
+    `agent list | focus`; `FakeProc.replies` still win over it. The geometry is herdr 0.9.1's as measured
     (spec A 7): `--ratio` is the share the split pane keeps, rounded half up; a closed
     pane's space goes to its sibling; a swap trades places, and each pane keeps its id,
     cwd and env. Ids count up across workspaces and panes: `w1`, `w1:p2`, `w1:p3`, ...
@@ -173,6 +173,8 @@ class FakeLayout:
     #: pane id -> workspace_id, tab_id, label, cwd, env
     panes: dict[str, dict[str, Any]] = field(default_factory=dict)
     counter: int = 0
+    #: The one pane of the session `pane list` marks. A swap in its tab moves it to the source.
+    focused: str | None = None
 
     def _new_pane(self, workspace: str, tab: str, cwd: str, env: dict[str, str]) -> str:
         self.counter += 1
@@ -237,6 +239,10 @@ class FakeLayout:
             del self.tabs[info["tab_id"]]
         else:
             self.tabs[info["tab_id"]] = (workspace, rest)
+            if self.focused == pane:
+                self.focused = next(
+                    p for p, i in self.panes.items() if i["tab_id"] == info["tab_id"]
+                )
         return True
 
     def swap(self, source: str, target: str) -> bool:
@@ -245,7 +251,24 @@ class FakeLayout:
             return False
         workspace, tree = self.tabs[first["tab_id"]]
         self.tabs[first["tab_id"]] = (workspace, _renamed(tree, {source: target, target: source}))
+        if self.focused is not None and self.panes[self.focused]["tab_id"] == first["tab_id"]:
+            self.focused = source
         return True
+
+    def focus(self, pane: str | None) -> bool:
+        if pane not in self.panes:
+            return False
+        self.focused = pane
+        return True
+
+    def neighbour(self, pane: str, direction: str) -> str | None:
+        """The pane across the edge of `pane` in this direction, at its upper left corner."""
+        rects = self.rects_of(pane)
+        x, y, w, h = rects[pane]
+        across = {"left": (x - 1, y), "right": (x + w, y), "up": (x, y - 1), "down": (x, y + h)}
+        cx, cy = across[direction]
+        hit = (p for p, (a, b, c, d) in rects.items() if a <= cx < a + c and b <= cy < b + d)
+        return next(hit, None)
 
     def rename(self, pane: str, label: str) -> bool:
         if pane not in self.panes:
@@ -281,6 +304,7 @@ class FakeLayout:
                     "tab_id": info["tab_id"],
                     "label": info["label"] or None,
                     "cwd": info["cwd"],
+                    "focused": pane == self.focused,
                 }
                 for pane, info in self.panes.items()
                 if owner in (None, info["workspace_id"])
@@ -304,6 +328,12 @@ class FakeLayout:
             done = self.swap(_flag(args, "--source-pane") or "", _flag(args, "--target-pane") or "")
         elif verb == ("pane", "rename"):
             done = self.rename(args[2], " ".join(args[3:]))
+        elif verb == ("pane", "focus"):
+            source, direction = _flag(args, "--pane") or "", _flag(args, "--direction") or ""
+            done = source in self.panes and self.focus(self.neighbour(source, direction))
+        elif verb == ("agent", "focus") and self.agents is not None:
+            hosts = {a.get("pane_id") for a in self.agents}
+            done = args[2] in hosts and self.focus(args[2])
         else:
             return None
         return {"result": {"type": "ok"}} if done else UNKNOWN_PANE
