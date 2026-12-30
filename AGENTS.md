@@ -16,11 +16,11 @@
 
 ## Language
 
-- Interaction and chat, and everything under `docs/` (plans, specs, their prose):
-  **German**. The spelling is free: the existing files carry both the ä ö ü ß
-  characters and their ae / oe / ue / ss transcriptions, nothing enforces
-  either form, and no file gets rewritten for the sake of one.
-- Everything outside `docs/`: **English**. Code, comments, docstrings, test names,
+- Interaction and chat, and the specs under `docs/specs/`: **German**, with proper
+  umlauts. Older files under `docs/` stay as they are, whatever they are written in.
+- The German texts of the notes in the vault stand in
+  `lean_herdr/templates/notes/de.toml` and nowhere else.
+- Everything else: **English**. Plans, code, comments, docstrings, test names,
   `.lean-ctx/lean-herdr/roles/*.md` (agent prompts), `README.md` and `INSTALL.md`
   (operator docs), commit messages.
 

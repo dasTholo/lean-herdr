@@ -1,0 +1,61 @@
+# Every German text of the notes in the vault, and nothing else. The one file
+# tests/test_language.py exempts. `{...}` is filled in by lean_herdr/mirror/notes.py.
+
+[names]
+folder = "Lean-Herdr/Läufe"
+base = "Läufe.base"
+solo = "Einzelaufträge"
+run = "Lauf {run}"
+done = "Lauf {run} Erledigt"
+
+[order]
+facts = "## Angaben"
+text = "## Auftrag"
+last = "## Letzte Meldung"
+history = "## Verlauf"
+none = "Noch keine Meldung."
+status = "Status"
+state = "Zustand im Log"
+to = "Agent"
+from = "Auftraggeber"
+after = "Nach Auftrag"
+spec = "Spec"
+verdict = "Urteil"
+
+[run]
+spec = "## Spec"
+no_spec = "Keine Spec im Log."
+counts = "## Stand"
+questions = "## Offene Rückfragen"
+no_questions = "Keine offenen Rückfragen."
+open = "## Nicht abgeschlossene Aufträge"
+no_open = "Alle Aufträge sind abgeschlossen."
+done = "## Abgeschlossene Aufträge"
+
+[notice]
+input-required = "lean-herdr: Auftrag {task_id} hat eine Rückfrage."
+failed = "lean-herdr: Auftrag {task_id} ist fehlgeschlagen."
+
+[base]
+text = """
+filters:
+  and:
+    - file.inFolder("Lean-Herdr/Läufe")
+    - file.hasProperty("task_id")
+views:
+  - type: herdr-agent-board
+    name: Offen
+    filters:
+      and:
+        - state != "completed"
+        - state != "failed"
+        - state != "canceled"
+    sort:
+      - property: updated_at
+        direction: DESC
+  - type: herdr-agent-board
+    name: Alle
+    sort:
+      - property: updated_at
+        direction: DESC
+"""

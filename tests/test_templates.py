@@ -37,6 +37,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # Copies the operator edits by hand; the render checks skip them until those edits
 # reach the template.
 OPERATOR_EDITED = {".lean-ctx/lean-herdr/config.toml"}
+# Read by the program itself and never laid into a project.
+NOT_LAID = {"notes/de.toml"}
 CHECKED = sorted((t, c) for t, c in LAYOUT.items() if c not in OPERATOR_EDITED)
 
 
@@ -64,7 +66,8 @@ def test_every_lock_entry_is_the_checked_in_copy(template, copy):
 def test_no_template_without_a_pair_and_no_pair_without_a_template():
     """Both directions: a stray file ships to strangers unannounced."""
     on_disk = {p.relative_to(TEMPLATES).as_posix() for p in TEMPLATES.rglob("*") if p.is_file()}
-    assert on_disk == set(LAYOUT), f"unpaired: {sorted(on_disk ^ set(LAYOUT))}"
+    paired = set(LAYOUT) | NOT_LAID
+    assert on_disk == paired, f"unpaired: {sorted(on_disk ^ paired)}"
 
 
 @pytest.mark.parametrize("name", sorted(n for n in LAYOUT if n.startswith("claude/")))

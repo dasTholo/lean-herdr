@@ -48,6 +48,8 @@ EXCEPTIONS = {
     # falsify the measurement parse_registry() rests on --
     # test_the_frozen_sample_has_the_expected_shape pins its shape.
     "tests/fixtures/registry.sample.json": "frozen recording of a real registry",
+    # The one place for the German texts of the notes in the vault.
+    "lean_herdr/templates/notes/de.toml": "the texts of the vault's notes",
     # This file carries the word list itself.
     "tests/test_language.py": "carries GERMAN_WORDS",
 }
