@@ -32,6 +32,7 @@ In jedem anderen Fall bleibt es beim heutigen Verhalten.
 - Kein Pane mit laufendem Agent wird geschlossen, umbenannt oder neu gestartet.
 - Die Antwort trägt kein `layout: degraded`. Alles läuft unter `locked`.
 - Scheitert ein Schritt, werden die neuen, leeren Panes wieder geschlossen, soweit möglich. Der Worker wird trotzdem platziert, dann `degraded`.
+- `pane swap` verschiebt den Fokus. Stand er vorher auf einem Pane dieses Tabs, bekommt dieses ihn nach dem Umbau zurück, sonst tippt der Mensch plötzlich ins falsche Fenster. Gelingt das nicht, steht es als `note` in der Antwort, ohne `degraded`.
 
 **Gemessen am 2026-12-30 am echten Herdr:** `pane move` ändert innerhalb eines Tabs nichts (`changed: false`). `pane swap` zwischen den Spalten funktioniert, laufende Programme überleben es, und das Ergebnis hat drei Spalten mit etwa 23, 16 und 60 % der Breite.
 
@@ -50,7 +51,7 @@ Er hält fest, dass der Mensch den Plan auf dem Branch `plan/<slug>` freigegeben
 - der Branch `plan/<slug>` oder der Plan darauf fehlt,
 - `plan check` Fehler meldet; sie stehen in der Antwort,
 - die Spec nicht auf `main` liegt,
-- es zu diesem Slug schon Aufträge gibt oder der Plan schon in `main` ist.
+- es zu diesem Slug schon andere Aufträge als Freigaben gibt oder der Plan schon in `main` ist. Solange noch keine Aufgabe beauftragt ist, darf der Mensch einen geänderten Plan also erneut freigeben, es gilt die neueste Freigabe.
 
 **Wirkung:**
 
