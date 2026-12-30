@@ -183,13 +183,13 @@ def handle_inject(cfg: Config) -> None:
     path = cfg.digest_path(pane) if pane else None
     if path is None or not path.is_file():
         # Automation fails silently, a deliberate gesture fails visibly.
-        herdr.run("notification", "show", "--message", "lean-herdr: no digest for this pane")
+        herdr.notify("no digest for this pane")
         return
     name = next(
         (str(a.get("name")) for a in herdr.agent_list() if str(a.get("pane_id")) == pane), ""
     )
     if not name:
-        herdr.run("notification", "show", "--message", "lean-herdr: no agent in this pane")
+        herdr.notify("no agent in this pane")
         return
     herdr.agent_prompt(name, path.read_text(encoding="utf-8"), wait=False)
 
@@ -218,11 +218,11 @@ def handle_bootstrap(cfg: Config) -> None:
         or ""
     )
     if not workspace:
-        herdr.run("notification", "show", "--message", "lean-herdr: no workspace")
+        herdr.notify("no workspace")
         return
     cwd = cwd_from_event(event, herdr, cfg)
     if cwd is None:
-        herdr.run("notification", "show", "--message", "lean-herdr: workspace without a cwd")
+        herdr.notify("workspace without a cwd")
         return
     # Imported on the call, not up top. This module is imported by EVERY
     # plugin event, and `pane.agent_status_changed` fires constantly; the
@@ -262,14 +262,9 @@ def handle_bootstrap(cfg: Config) -> None:
     # shows a notification, never only a stderr line in the plugin log through
     # `__main__`'s catch-all.
     except (BusError, SettingsError, OSError) as exc:
-        herdr.run("notification", "show", "--message", f"lean-herdr: {exc}")
+        herdr.notify(str(exc))
         return
     if result.get("already_running"):
-        herdr.run(
-            "notification",
-            "show",
-            "--message",
-            "lean-herdr: the orchestrator is already running",
-        )
+        herdr.notify("the orchestrator is already running")
     elif not result.get("ok"):
-        herdr.run("notification", "show", "--message", f"lean-herdr: {result.get('error')}")
+        herdr.notify(str(result.get("error")))

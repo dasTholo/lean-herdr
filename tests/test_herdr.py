@@ -738,3 +738,10 @@ def test_without_a_dialog_the_hung_start_keeps_its_second_attempt(monkeypatch):
         blocked=lambda _pane: None,
     )
     assert result == {"ok": True, "reply": STARTED, "retried": True}
+
+
+def test_a_notification_has_the_title_lean_herdr_and_the_text_as_body(fake):
+    h(fake).notify("no digest for this pane")
+    assert fake.calls == [
+        ["herdr", "notification", "show", "lean-herdr", "--body", "no digest for this pane"]
+    ]

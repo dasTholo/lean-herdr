@@ -381,6 +381,14 @@ class Herdr:
         )
         return bool(data)
 
+    def notify(self, body: str) -> None:
+        """`herdr notification show <TITLE> --body <TEXT>`: a hint for the human.
+
+        The title is positional, and there is no `--message`. A notification that does
+        not get through changes nothing for the caller.
+        """
+        self.run("notification", "show", "lean-herdr", "--body", body)
+
     # -- Workspaces and worktrees --------------------------------------
 
     def workspace_list(self) -> list[dict[str, Any]]:

@@ -356,7 +356,7 @@ def test_a_keystroke_whose_server_stays_silent_says_so(world, monkeypatch):
         )
     )
     note = next(c for c in h_proc.calls if c[1:3] == ["notification", "show"])
-    assert "lean-herdr: opencode_no_server" in note
+    assert note[3:] == ["lean-herdr", "--body", "opencode_no_server"]
     typed = [c[4] for c in h_proc.calls if c[1:3] == ["pane", "run"]]
     assert len([line for line in typed if line.startswith("opencode serve")]) == 1, (
         "no second server from Herdr's handler process"
@@ -607,3 +607,9 @@ def test_a_broken_providers_block_is_a_notification_at_the_keystroke(world, monk
     )
     note = next(c for c in h_proc.calls if c[1:3] == ["notification", "show"])
     assert "providers.auto" in " ".join(note), note
+
+
+def test_no_handler_uses_the_flag_herdr_does_not_know():
+    source = Path(handlers.__file__).read_text(encoding="utf-8")
+    assert "--message" not in source
+    assert '"notification"' not in source, "every notification goes through Herdr.notify"
