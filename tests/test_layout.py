@@ -143,6 +143,86 @@ def test_a_failed_split_of_a_columns_tallest_pane_is_pane_split_failed(monkeypat
     )
 
 
+# -- `orch` alone in its tab ----------------------------------------------------------
+
+
+def orch_alone(fake: FakeLayout) -> tuple[RunWorkspace, str]:
+    """The run after the human closed every pane but the one of `orch`: (run, orch)."""
+    run, orch, middle, right = run_of(fake)
+    assert fake.close(middle) and fake.close(right)
+    return run, orch
+
+
+@pytest.mark.parametrize(
+    ("column", "other", "rect"),
+    [(MIDDLE, RIGHT, (97, 0, 65, 81)), (RIGHT, MIDDLE, (162, 0, 161, 81))],
+)
+def test_orch_alone_gets_both_columns_back(monkeypatch, column, other, rect):
+    herdr, proc, fake = world(monkeypatch)
+    run, orch = orch_alone(fake)
+    env = {"LEAN_HERDR_AGENT": "builder-feat-x"}
+    placed = place(herdr, run, column, cwd="/repo.feat-x", env=env, root="/repo")
+    assert placed.pane is not None and placed == PlaceResult(placed.pane)
+    rects = fake.rects_of(orch)
+    assert len(rects) == 3
+    assert rects[orch] == (0, 0, 97, 81), "as wide as in a fresh skeleton"
+    assert rects[placed.pane] == rect
+    assert fake.panes[placed.pane]["cwd"] == "/repo.feat-x"
+    assert fake.panes[placed.pane]["env"] == env
+    (holder,) = set(rects) - {orch, placed.pane}
+    assert fake.panes[holder]["label"] == LABELS[other]
+    assert fake.panes[holder]["cwd"] == "/repo", "never the worktree about to go"
+    assert fake.panes[orch]["label"] == ORCH_LABEL
+    assert not proc.called_with("pane", "rename", orch)
+    assert not proc.called_with("pane", "swap")
+
+
+def fail_split(monkeypatch, fake: FakeLayout, number: int) -> None:
+    """The split with this number, counted from 1, is refused; every other one works."""
+    split, seen = fake.split, []
+
+    def refusing(*args):
+        seen.append(args)
+        return None if len(seen) == number else split(*args)
+
+    monkeypatch.setattr(fake, "split", refusing)
+
+
+@pytest.mark.parametrize("number", [1, 2, 3])
+def test_a_failed_rebuild_leaves_a_layout_the_next_call_can_use(monkeypatch, number):
+    herdr, _, fake = world(monkeypatch)
+    run, orch = orch_alone(fake)
+    fail_split(monkeypatch, fake, number)
+    assert place(herdr, run, MIDDLE, cwd="/repo", env={}) == PlaceResult(
+        None, error="pane_split_failed"
+    )
+    assert orch in fake.panes
+    placed = place(herdr, run, MIDDLE, cwd="/repo", env={})
+    assert placed.pane is not None and placed == PlaceResult(placed.pane)
+    assert len(fake.rects_of(orch)) == 3
+
+
+def test_a_leftover_that_will_not_close_is_split_degraded_next_time(monkeypatch):
+    herdr, proc, fake = world(monkeypatch)
+    run, orch = orch_alone(fake)
+    fail_split(monkeypatch, fake, 2)
+    proc.replies[("pane", "close")] = Completed(returncode=1, stderr="refused")
+    assert place(herdr, run, MIDDLE, cwd="/repo", env={}).error == "pane_split_failed"
+    placed = place(herdr, run, MIDDLE, cwd="/repo", env={})
+    assert placed.pane is not None and placed.degraded is True
+    assert orch in fake.panes
+
+
+def test_a_tab_herdr_gives_no_layout_for_is_no_anchor_pane(monkeypatch):
+    herdr, proc, fake = world(monkeypatch)
+    run, _ = orch_alone(fake)
+    proc.replies[("pane", "layout")] = {}
+    assert place(herdr, run, MIDDLE, cwd="/repo", env={}) == PlaceResult(
+        None, error="no_anchor_pane"
+    )
+    assert not proc.called_with("pane", "split")
+
+
 # -- a foreign layout -----------------------------------------------------------------
 
 
@@ -500,6 +580,17 @@ def test_place_worker_places_in_the_run_workspace_under_the_lock(monkeypatch, tm
     placed = place_worker(herdr, tmp_path, RIGHT, cwd="/wt", env={}, settings=WorkspaceSettings())
     assert placed.pane is not None and right not in fake.panes
     assert (state_dir(tmp_path).parent / LOCK_FILE).is_file()
+
+
+def test_place_worker_opens_new_placeholders_in_the_repository(monkeypatch, tmp_path):
+    herdr, _, fake = world(monkeypatch)
+    _workspace, _slot, middle, right = fake.three_columns(str(tmp_path))
+    fake.close(middle)
+    fake.close(right)
+    placed = place_worker(herdr, tmp_path, RIGHT, cwd="/wt", env={}, settings=WorkspaceSettings())
+    assert placed.pane is not None and placed == PlaceResult(placed.pane)
+    (holder,) = (p for p, info in fake.panes.items() if info["label"] == LABELS[MIDDLE])
+    assert fake.panes[holder]["cwd"] == str(tmp_path)
 
 
 def test_place_worker_under_a_held_lock_splits_nothing(monkeypatch, tmp_path):

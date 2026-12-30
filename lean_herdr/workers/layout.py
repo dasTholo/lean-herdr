@@ -182,6 +182,38 @@ def _columns(panes: Iterable[_Pane]) -> list[list[_Pane]]:
     return [by_x[x] for x in sorted(by_x)]
 
 
+def _take_over(
+    herdr: Herdr, holder: str, *, cwd: str | Path, env: dict[str, str], focus: bool
+) -> PlaceResult:
+    """A new pane in the place of the placeholder `holder`: split down, then close it."""
+    pane = herdr.pane_split(cwd, pane=holder, direction="down", env=env, focus=focus)
+    if not pane:
+        return PlaceResult(None, error="pane_split_failed")
+    if herdr.pane_close(holder):
+        return PlaceResult(pane)
+    return PlaceResult(pane, note=f"placeholder {holder} could not be closed")
+
+
+def _rebuild_columns(herdr: Herdr, left: str, *, cwd: str | Path) -> dict[Column, str] | None:
+    """Both placeholders anew, right of the lone pane `left`; None when a split failed.
+
+    `left` keeps its place, so nothing swaps. When the second split fails the first pane is
+    closed again: the next call finds `left` alone once more, or, if it would not close, a
+    foreign layout with a pane to split.
+    """
+    right = herdr.pane_split(cwd, pane=left, direction="right", ratio=SKELETON_RATIOS[0])
+    if not right:
+        return None
+    middle = herdr.pane_split(cwd, pane=left, direction="right", ratio=SKELETON_RATIOS[1])
+    if not middle:
+        herdr.pane_close(right)
+        return None
+    holders: dict[Column, str] = {MIDDLE: middle, RIGHT: right}
+    for column, holder in holders.items():
+        herdr.pane_rename(holder, LABELS[column])
+    return holders
+
+
 def place(
     herdr: Herdr,
     run: RunWorkspace,
@@ -190,13 +222,16 @@ def place(
     cwd: str | Path,
     env: dict[str, str],
     focus: bool = False,
+    root: str | Path | None = None,
 ) -> PlaceResult:
     """A new pane with `cwd` and `env` in `column` of the run's tab (A4, A5). Under `locked`.
 
     Three groups with `run.left` in the left one: a column that holds only its placeholder
     has it split down and closed; any other column has its tallest pane split down in
     half, the upper one on a tie: a quarter, a quarter and a half from the top, whatever
-    the height. Anything else is a foreign layout: its largest pane is split -- never the
+    the height. `run.left` alone in its tab gets both columns back first; their
+    placeholders open in `root`, the repository, never in a worktree about to go (`cwd`
+    without one). Anything else is a foreign layout: its largest pane is split -- never the
     pane of `orch` -- to the right when it is more than twice as wide as high, else down,
     and the result is `degraded`.
     """
@@ -205,21 +240,20 @@ def place(
     if len(groups) == 3 and any(p.id == run.left for p in groups[0]):
         members = groups[1] if column == MIDDLE else groups[2]
         if len(members) == 1 and members[0].label == LABELS[column]:
-            holder = members[0].id
-            pane = herdr.pane_split(cwd, pane=holder, direction="down", env=env, focus=focus)
-            if not pane:
-                return PlaceResult(None, error="pane_split_failed")
-            if herdr.pane_close(holder):
-                return PlaceResult(pane)
-            return PlaceResult(pane, note=f"placeholder {holder} could not be closed")
+            return _take_over(herdr, members[0].id, cwd=cwd, env=env, focus=focus)
         top = max(members, key=lambda p: (p.height, -p.y))
         pane = herdr.pane_split(
             cwd, pane=top.id, direction="down", ratio=HALF, env=env, focus=focus
         )
         return PlaceResult(pane) if pane else PlaceResult(None, error="pane_split_failed")
+    if not panes:
+        return PlaceResult(None, error="no_anchor_pane")
     others = [p for p in panes if p.id != run.left]
     if not others:
-        return PlaceResult(None, error="no_anchor_pane")
+        holders = _rebuild_columns(herdr, panes[0].id, cwd=cwd if root is None else root)
+        if holders is None:
+            return PlaceResult(None, error="pane_split_failed")
+        return _take_over(herdr, holders[column], cwd=cwd, env=env, focus=focus)
     big = max(others, key=lambda p: p.width * p.height)
     direction = "right" if big.width > 2 * big.height else "down"
     pane = herdr.pane_split(cwd, pane=big.id, direction=direction, env=env, focus=focus)
@@ -448,6 +482,6 @@ def place_worker(
             run = run_workspace(herdr, root, settings=settings)
             if run.error is not None:
                 return PlaceResult(None, error=run.error)
-            return place(herdr, run, column, cwd=cwd, env=env, focus=focus)
+            return place(herdr, run, column, cwd=cwd, env=env, focus=focus, root=root)
     except LayoutError as exc:
         return PlaceResult(None, error=str(exc))

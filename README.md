@@ -115,10 +115,15 @@ as its directory -- `dispatch` opens no workspace per branch any more.
 
 `dispatch` finds the run's workspace in this order: the one `orch` runs in, else the one of the
 repository, else a new one with the skeleton and an empty slot `lean-herdr: orch` that a later
-`workspace up` fills. A layout rebuilt by hand is not repaired: `dispatch` then splits the largest
-pane and answers `"layout": "degraded"`, and `workspace up` in a workspace of several panes and no
-free slot does the same. `direction` and `ratio` in the config have no effect any more; `focus`
-still does.
+`workspace up` fills.
+
+Panes closed by hand come back: when only the pane of `orch` is left in its tab, `dispatch` opens the
+middle and the right column again and places the worker as usual.
+
+Any other layout is not repaired: `dispatch` splits the largest pane that is not `orch`'s and answers
+`"layout": "degraded"`, and `workspace up` in a workspace of several panes and no free slot splits
+the first one and answers the same. `direction` and `ratio` in the config have no effect any more;
+`focus` still does.
 
 Worker panes stay until the teardown and take the next order after `/clear`.
 `lean-herdr dispatch close --worktree <branch>` closes the panes of that branch's agents, and an

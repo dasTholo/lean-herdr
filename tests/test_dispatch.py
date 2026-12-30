@@ -1470,6 +1470,18 @@ def test_a_foreign_layout_is_named_degraded_in_the_answer(monkeypatch, tmp_path)
     assert result["ok"] is True and result["layout"] == "degraded", result
 
 
+def test_a_dispatch_beside_a_lone_orch_is_not_degraded(monkeypatch, tmp_path):
+    """Every pane but `orch`'s was closed by hand; this ended with `no_anchor_pane`."""
+    monkeypatch.setattr("lean_herdr.adapters.herdr.shutil.which", which_stub(True))
+    fake = run_layout(str(ROOT))
+    fake.close("w1:p2")
+    fake.close("w1:p3")
+    h_proc = FakeProc(replies={**STARTED}, layout=fake)
+    result = run_dispatch((h_proc, tmp_path / "registry.json"), reg=registry())
+    assert result["ok"] is True and "layout" not in result, result
+    assert len(fake.rects_of("w1:p4")) == 3
+
+
 def test_main_hands_dispatch_the_routing_and_the_workspace_table(monkeypatch, tmp_path, capsys):
     root = tmp_path / "repo"
     write_role_fixture(root, "auditor")
