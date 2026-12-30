@@ -688,7 +688,9 @@ this machine. Two files:
 
 A role takes `kind`, `model` and `shares_reviewed_model` from there; any other key is
 `config_error`. So is a vault that is named but whose file is missing or broken, and
-then nothing starts. Without `vault` only the repository's file counts.
+then nothing starts. While the vault cannot be read, `dispatch` answers `config_error`
+for every call, `answer`, `cancel` and `--await` included; a worker `dispatch` has already
+started can still `report`. Without `vault` only the repository's file counts.
 `lean-herdr workspace check` names every key that stands in both files.
 
 Seven sections: `[routing]` names the role behind each kind of work, `[default]` and

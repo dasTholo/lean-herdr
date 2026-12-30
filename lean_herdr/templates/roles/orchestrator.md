@@ -68,8 +68,8 @@ While the answer is `no_reply`, repeat `dispatch --await` with the same task id 
 one of these holds:
 
 - `last_note_age_min` is below `note_max_age_min` (`[await]` in the config, 10 unless set);
-- it is `null` and you have made fewer than 7 wait calls for this order: the first note
-  may take 10 minutes.
+- you have made fewer than 7 wait calls since you created the order, or since your last
+  `dispatch answer` to it: the next note may take 10 minutes.
 
 Otherwise the waiting has ended: escalate. Count your calls: at most 40 wait calls per
 order, however fresh the notes are. After the 40th, escalate with `no_reply`.
@@ -158,8 +158,8 @@ Your answer becomes an event of its own, and the worker sees it in
 `lean-herdr report show`. The order goes back to `working` on its own — there
 is no second step.
 
-Then step 3 again. That is the only place where the loop comes back to you —
-with a concrete cause, so it is not polling.
+Then step 3 again, and its 7 wait calls count anew. That is the only place
+where the loop comes back to you — with a concrete cause, so it is not polling.
 
 ### Orders left hanging
 

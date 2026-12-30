@@ -59,7 +59,12 @@ def test_roles_have_one_rule_for_ending_a_wait():
     for path in ROLES:
         text = " ".join(path.read_text(encoding="utf-8").split())
         assert "`last_note_age_min` is below `note_max_age_min`" in text
-        assert "it is `null` and you have made fewer than 7 wait calls for this order" in text
+        assert (
+            "- you have made fewer than 7 wait calls since you created the order, or since your "
+            "last `dispatch answer` to it: the next note may take 10 minutes."
+        ) in text
+        assert "Then step 3 again, and its 7 wait calls count anew." in text
+        assert "it is `null` and" not in text, "a stale note must not end the wait either"
         assert "After the 40th, escalate with `no_reply`." in text
         assert "a `no_reply` that ends the waiting" in text
         assert "Each wait call costs you one model step." in text
