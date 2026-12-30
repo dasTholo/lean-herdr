@@ -12,24 +12,27 @@ Spec: `docs/specs/2026-12-30-landen-effort-design.md`
 
 ## Goal
 
-`lean-herdr plan land <slug>` takes a finished run to `main` and to GitHub in one call, as far as the
-human allowed it in the vault, and names every condition that does not hold before anything
-irreversible happens. `lean-herdr scan` finds keys and private words in commits, `lean-herdr guard`
-keeps agents from pushing and merging past that command, and every role starts with the effort the
-human set.
+`lean-herdr plan land <slug>` takes a finished run to its target branch and to GitHub in one call, as
+far as the human allowed it in the vault, and names every condition that does not hold before anything
+irreversible happens. The target is the work branch, or the branch a tag on the cards names.
+`lean-herdr release` brings a finished state to `main` as one commit, on the human's word alone.
+`lean-herdr scan` finds keys and private words in commits, `lean-herdr guard` keeps agents from pushing
+and merging past these commands, and every role starts with the effort the human set.
 
 ## Architecture
 
 - Task 1 (`d-9`): `effort` in `RoleSettings`; `workers/dispatch.py` alone knows which efforts a
   runtime takes and how they are passed. `report start` stamps model and effort of the pane.
 - Task 2 (`e-7`): new package `lean_herdr/safety/` with `scan.py`, which also holds the one git helper
-  (`git`, `commit_of`, `is_ancestor`) that task 4 uses.
-- Task 3 (`e-7`): `safety/shellwords.py` takes a command line apart into the programs it starts,
+  (`git`, `commit_of`, `is_ancestor`) that tasks 5 and 6 use.
+- Task 3 (`e-7`): `plan/landcfg.py` reads the branches of `[land.<repo>]`, `plan/target.py` finds the
+  target of a run. The first order records it, and every place that said `main` asks for it.
+- Task 4 (`e-7`): `safety/shellwords.py` takes a command line apart into the programs it starts,
   `safety/guard.py` judges them as a `PreToolUse` hook.
-- Task 4 (`e-7`): `plan/land.py` (conditions and steps), `plan/landcfg.py` (`[land.<repo>]` of the
-  vault), `plan/landcopy.py` (the command runs from a copy of the package, because its own merge
-  reinstalls lean-herdr). Builds on `next_answer` (`plan/plancmd.py`), `close_worktree`
-  (`workers/dispatch.py`), the order log and tasks 2 and 3.
+- Task 5 (`e-7`): `plan/land.py` (conditions and steps) and `plan/landcopy.py` (the command runs from a
+  copy of the package, because its own merge reinstalls lean-herdr). Builds on `next_answer`
+  (`plan/plancmd.py`), `close_worktree` (`workers/dispatch.py`), the order log and tasks 2 to 4.
+- Task 6 (`e-7`): `plan/release.py`, on the functions of `plan/land.py`.
 
 The code below was built and tested as a whole on the spec's commit. New files stand here complete,
 changes to existing files as diffs against the state the task before left.
@@ -46,13 +49,16 @@ Safety, for every implementer and every reviewer:
 - Nobody but lean-herdr itself writes into the vault; workers do not open it. Do not move board cards
   by hand.
 - Nobody runs `lean-herdr workspace up` by hand.
-- Nobody runs `plan land` on this repository. The planning session merges this run itself: it changes
-  protected files.
+- Nobody merges into `main` or `dev`, and nobody commits in the main checkout.
+- Nobody runs `plan land` or `release` on this repository. The planning session merges this run to
+  `dev` itself: it changes protected files.
+- The installed lean-herdr still assumes `main`. That is known; do not work around it.
 
 From the spec:
 
 - Not part of this plan: working through a board, merging single orders without a plan, protection on
   GitHub's side, effort under opencode, further locks for opencode agents.
+- Without `work` and `main` in `[land.<repo>]` both are `main`, and everything behaves as before.
 - `[land.<repo>]` is read from the vault alone. In the repository's `config.toml` it is an error.
 - A finding of the scan names commit, file, line and rule, never the text it found. No test and no
   message prints it.
@@ -756,14 +762,15 @@ Beside the recipe's gate the spec asks for two more, both clean:
 ## Task 2: scan for keys and private words (spec section 3)
 
 **Interfaces — Produces:** `lean-herdr scan [<from>..<to>]` and `lean-herdr scan --push`; in
-`lean_herdr/safety/scan.py` `scan_range(root, base, tip) -> Scan` with `commits`, `findings`,
+`lean_herdr/safety/scan.py` `scan_range(root, tip, *known_tips) -> Scan` with `commits`, `findings`,
 `exemptions`; `git(root, *args, stdin, env, timeout) -> bytes`, `commit_of`, `is_ancestor`,
-`ScanError`, `ORIGIN_MAIN`, `MARKER`.
+`ScanError`, `ORIGIN_MAIN`, `HEADS`, `MARKER`.
 
 - Every error ends with an exit code other than 0: what cannot be scanned completely counts as a finding.
 - `lean-herdr: scan-ok` exempts keys alone, neither private words nor commit messages.
-- An address counts as known when an author or committer up to the base of the range has it. With
-  `--push` the base is what git says the remote has.
+- An address counts as known when an author or committer up to the base of the range has it.
+- `--push` scans what no branch of origin has, as this machine knows origin. It refuses `plan/*`,
+  deletions, overwriting, and `main` when `LEAN_HERDR_AGENT` or `LEAN_HERDR_ROLE` is set.
 - The tests put their example keys together from pieces, so that the scan does not find them in this
   repository. Keep it that way.
 
@@ -834,7 +841,7 @@ New file `tests/test_scan.py`:
 
     @pytest.fixture
     def repo(tmp_path, monkeypatch):
-        for name in [name for name in os.environ if name.startswith("GIT_")]:
+        for name in [name for name in os.environ if name.startswith(("GIT_", "LEAN_HERDR_"))]:
             monkeypatch.delenv(name)
         monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
         monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -1025,7 +1032,28 @@ New file `tests/test_scan.py`:
         assert rules(push(f"{dirty} {dirty} refs/heads/main {clean}\n")) == ["anthropic_key"]
 
 
+    def test_a_new_branch_is_scanned_from_what_origin_has_anywhere(repo, push):
+        dirty = repo.commit("a.txt", f"{KEY}\n")
+        line = f"refs/heads/feat/x {dirty} refs/heads/feat/x {ZERO}\n"
+        answer = push(line)
+        assert answer["commits"] == 1 and rules(answer) == ["anthropic_key"]
+        repo.git("update-ref", "refs/remotes/origin/dev", dirty)
+        assert push(line) == {"ok": True, "commits": 0, "findings": [], "exemptions": []}
+
+
+    def test_an_agent_pushes_every_branch_but_main(repo, push, monkeypatch):
+        new = repo.commit("a.txt", "x\n")
+        main, dev = (f"{new} {new} refs/heads/{name} {repo.base}\n" for name in ("main", "dev"))
+        assert push(main)["ok"] is True
+        for name in ("LEAN_HERDR_AGENT", "LEAN_HERDR_ROLE"):
+            with monkeypatch.context() as patch:
+                patch.setenv(name, "x")
+                assert "no agent pushes main" in push(main)["error"]
+                assert push(dev)["ok"] is True
+
+
     def test_push_to_an_empty_remote_scans_every_commit(repo, push):
+        repo.git("update-ref", "-d", "refs/remotes/origin/main")
         answer = push(f"refs/heads/main {repo.base} refs/heads/main {ZERO}\n")
         assert answer["commits"] == 1 and rules(answer) == ["author_email"]
 
@@ -1033,8 +1061,8 @@ New file `tests/test_scan.py`:
     @pytest.mark.parametrize(
         ("line", "says"),
         [
-            ("refs/heads/x {new} refs/heads/x {zero}", "only main"),
-            ("refs/tags/v1 {new} refs/tags/v1 {zero}", "only main"),
+            ("refs/heads/plan/x {new} refs/heads/plan/x {zero}", "own branch"),
+            ("refs/tags/v1 {new} refs/tags/v1 {zero}", "only branches"),
             ("(delete) {zero} refs/heads/main {new}", "deletes"),
             ("refs/heads/main {base} refs/heads/main {new}", "overwrites"),
             ("refs/heads/main {new} refs/heads/main {unknown}", "overwrites"),
@@ -1148,12 +1176,13 @@ New file `lean_herdr/safety/scan.py`:
     from typing import Any, NoReturn
 
     from lean_herdr.settings import SettingsError, machine_settings_path, read_settings
+    from lean_herdr.workers.dispatch import AGENT_ENV, ROLE_ENV
 
     GIT_TIMEOUT_S = 60.0
     #: In the line of a file it exempts that line from the key rules, not from the private words.
     MARKER = "lean-herdr: scan-ok"
     ORIGIN_MAIN = "refs/remotes/origin/main"
-    MAIN_REF = "refs/heads/main"
+    HEADS = "refs/heads/"
     MESSAGE = "(commit message)"
 
     _START = r"(?<![A-Za-z0-9_-])"
@@ -1343,14 +1372,14 @@ New file `lean_herdr/safety/scan.py`:
         return sorted(set.intersection(*rest))
 
 
-    def scan_range(root: Path, base: str | None, tip: str) -> Scan:
-        """Every commit `tip` has and `base` does not. `base` None: all of them."""
+    def scan_range(root: Path, tip: str, *known_tips: str) -> Scan:
+        """Every commit `tip` has and none of `known_tips` has. An address none of them has is new."""
         rules = private_rules()
         known: set[str] = set()
-        if base is not None:
-            out = git(root, "log", "--format=%ae%n%ce", base)
+        if known_tips:
+            out = git(root, "log", "--format=%ae%n%ce", *known_tips)
             known = set(out.decode("utf-8", "replace").lower().split("\n"))
-        out = git(root, "rev-list", "--reverse", tip, *([f"^{base}"] if base else []))
+        out = git(root, "rev-list", "--reverse", tip, *(f"^{base}" for base in known_tips))
         scan = Scan(commits=out.decode("ascii").split())
         for commit in scan.commits:
             out = git(
@@ -1377,27 +1406,36 @@ New file `lean_herdr/safety/scan.py`:
         base, tip = commit_of(root, base_name), commit_of(root, tip_name or "HEAD")
         if base is None or tip is None:
             raise ScanError(f"no commit {base_name if base is None else tip_name}")
-        return scan_range(root, base, tip)
+        return scan_range(root, tip, base)
 
 
     def push_scan(root: Path, remote: str | None, lines: str) -> Scan:
         """What git tells a `pre-push` hook: `<local ref> <local sha> <remote ref> <remote sha>`."""
         if remote not in (None, "origin"):
             raise ScanError(f"push refused: only to origin, not to {remote}")
+        agent = bool(os.environ.get(AGENT_ENV) or os.environ.get(ROLE_ENV))
+        there = git(root, "for-each-ref", "--format=%(objectname)", "refs/remotes/origin/")
         total = Scan()
         for line in lines.splitlines():
             fields = line.split()
             if len(fields) != 4 or not (_SHA.fullmatch(fields[1]) and _SHA.fullmatch(fields[3])):
                 raise ScanError("push refused: not the lines git hands a pre-push hook")
             _local_ref, new, target, old = fields
-            if target != MAIN_REF:
-                raise ScanError(f"push refused: only main, not {target}")
+            branch = target.removeprefix(HEADS)
+            if branch == target:
+                raise ScanError(f"push refused: only branches, not {target}")
+            if branch.startswith("plan/"):
+                raise ScanError(f"push refused: {branch} is a run's own branch and stays here")
+            if agent and branch == "main":
+                raise ScanError(f"push refused: no agent pushes {branch}")
             if not new.strip("0"):
-                raise ScanError("push refused: it deletes main")
-            base = old if old.strip("0") else None
-            if base is not None and (commit_of(root, base) is None or not is_ancestor(root, base, new)):
-                raise ScanError("push refused: it overwrites commits of origin/main")
-            part = scan_range(root, base, new)
+                raise ScanError(f"push refused: it deletes {branch}")
+            known = set(there.decode("ascii").split())
+            if old.strip("0"):
+                if commit_of(root, old) is None or not is_ancestor(root, old, new):
+                    raise ScanError(f"push refused: it overwrites commits of origin/{branch}")
+                known.add(old)
+            part = scan_range(root, new, *sorted(known))
             total.commits += part.commits
             total.findings += part.findings
             total.exemptions += part.exemptions
@@ -1547,9 +1585,9 @@ New file `lean_herdr/safety/scan.py`:
 +    #!/bin/sh
 +    exec lean-herdr scan --push "$@"
 +
-+In a clone without pre-commit the same two lines are `.git/hooks/pre-push` itself. `--push` also
-+refuses every push that is not a plain step forward of `main` on `origin`: another branch or tag, a
-+deletion, an overwrite.
++In a clone without pre-commit the same two lines are `.git/hooks/pre-push` itself. `--push`
++scans every commit `origin` has on no branch yet. It refuses a branch `plan/*`, a tag, a deletion and
++an overwrite; started by an agent of lean-herdr it refuses `main`, too.
 +
 +Try both on a throwaway branch with an invented key, against an `origin` that is a bare repository
 +in a temporary directory.
@@ -1608,8 +1646,2124 @@ Beside the recipe's gate the spec asks for two more, both clean:
 @phase-end
 
 @phase "task-3"
+@call route(implement, core, ".config/wt.toml .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/adapters/worktree.py lean_herdr/board/board.py lean_herdr/board/columns.py lean_herdr/board/config.py lean_herdr/board/overview.py lean_herdr/board/runs.py lean_herdr/board/todo.py lean_herdr/orders/ordercmd.py lean_herdr/orders/orders.py lean_herdr/orders/report.py lean_herdr/plan/adopt.py lean_herdr/plan/landcfg.py lean_herdr/plan/plan.py lean_herdr/plan/plancmd.py lean_herdr/plan/target.py lean_herdr/settings.py lean_herdr/templates/roles/orchestrator.md lean_herdr/templates/wt.toml lean_herdr/workers/awaiting.py lean_herdr/workers/dispatch.py lean_herdr/workspace/checkcmd.py tests/test_adopt.py tests/test_board.py tests/test_board_list.py tests/test_board_runs.py tests/test_checkcmd_lean_md.py tests/test_config_files.py tests/test_dispatch.py tests/test_dispatch_uncovered_paths.py tests/test_overview.py tests/test_plancmd.py tests/test_role_prohibitions.py tests/test_target.py")
+## Task 3: work branch and branch tag (spec section 6)
+
+**Interfaces — Produces:** `plan/landcfg.py` `LandSettings(work, main)` and `land_settings(repo)`;
+`plan/target.py` `of_run(orders, cfg) -> Target`, `resolve(root, spec)`, `recorded(...)`,
+`for_worktree(...) -> (target, base)`, `plan_orders` (moved here from `plan/plancmd.py`);
+`Order.target`; `target` in the answers of `dispatch`, `plan next`, `plan show`, `plan adopt`,
+`overview` and `board list`.
+
+Decisions that are easy to undo by accident:
+
+- The log decides. The todo is read once, before a run has its first order (`resolve`); no agent reads
+  it. A tag changed later is the board's warning `target_changed` and nothing more.
+- The worker is started before its first order exists. So the first `dispatch` of `plan/<slug>` takes
+  `--spec` to find the target, and refuses without it.
+- A run without a recorded target is older than this change. It counts as merged once `work` or `main`
+  carries its plan, and its target is `work`.
+- A card without a branch tag names `work`. Beside a card with a tag that is a `branch_conflict`.
+- `no_target_branch` is an error, never a reason to create the branch.
+- `plan brief` writes a spec the target lacks into the worktree, and the worker commits it.
+- A single order's branch still starts from what the main checkout stands on; only its target is `work`.
+- Every template is byte for byte what the repository carries. The hook for the reinstallation
+  therefore says `dev` in `lean_herdr/templates/wt.toml` as well.
+
+### Step 1 — tests
+
+New file `tests/test_target.py`:
+
+    """The target of a run: from the cards' branch tags into the log, and from there everywhere."""
+
+    import json
+
+    import pytest
+
+    from lean_herdr.board.config import board_paths
+    from lean_herdr.board.overview import all_views, view_of
+    from lean_herdr.board.runs import read_runs
+    from lean_herdr.board.todo import Todo
+    from lean_herdr.orders.ordercmd import OrderRequest, create_order
+    from lean_herdr.orders.orderlog import append, read_events, state_dir
+    from lean_herdr.orders.orders import fold
+    from lean_herdr.orders.report import order_text
+    from lean_herdr.plan.adopt import adopt
+    from lean_herdr.plan.landcfg import LandSettings, land_settings
+    from lean_herdr.plan.plan import PlanError
+    from lean_herdr.plan.plancmd import compose_brief, next_result, prereview_input
+    from lean_herdr.plan.target import for_worktree, of_run, plan_orders, resolve
+    from lean_herdr.settings import SettingsError, project_settings, settings_for
+    from tests.doubles import write_vault
+    from tests.gitrepo import SPEC, GitRepo
+    from tests.test_plancmd import PLAN_FILE
+
+    VAULT = """\
+    [land.repo]
+    work = "dev"
+
+    [board.repo]
+    todo = "Todo.md"
+    archive = "Archive.md"
+    solo = "Solo.md"
+    """
+
+
+    class World:
+        """`repo` with `main` and `dev`; the spec and the plan branch come from `dev`, as here."""
+
+        def __init__(self, tmp_path, monkeypatch):
+            monkeypatch.setenv("LEAN_CTX_DATA_DIR", str(tmp_path / "data"))
+            self.vault = write_vault(monkeypatch, tmp_path, VAULT).parents[2]
+            (self.vault / "Archive.md").write_text("", encoding="utf-8")
+            self.cards()
+            self.repo = GitRepo(tmp_path / "repo", tasks="[b-1, b-2]")
+            self.root = self.repo.root
+            self.repo.git("branch", "dev")
+            self.log = state_dir(self.root)
+
+        def cards(self, one="", two=""):
+            text = f"# Shop\n- [ ] One {one}  [id:: b-1]\n- [ ] Two {two}  [id:: b-2]\n"
+            (self.vault / "Todo.md").write_text(text, encoding="utf-8")
+
+        def order(self, step="plan", spec=SPEC, **more):
+            plan = more.pop("plan", "shop")
+            request = OrderRequest(to_agent="w", message="x", plan=plan, step=step, spec=spec, **more)
+            return create_order(request, root=self.root)
+
+        def runs(self):
+            return read_runs(all_views(orders_dir=self.log), {}, root=self.root, runner=self.repo)
+
+
+    @pytest.fixture
+    def world(tmp_path, monkeypatch):
+        monkeypatch.setattr("shutil.which", lambda _name: None)
+        return World(tmp_path, monkeypatch)
+
+
+    # -- the settings
+
+
+    def test_without_a_table_both_branches_are_main(monkeypatch, tmp_path):
+        assert land_settings("repo") == LandSettings("main", "main")
+        write_vault(monkeypatch, tmp_path, "[land.other]\nwork = 'dev'\n")
+        assert land_settings("repo") == LandSettings("main", "main")
+        assert land_settings("other") == LandSettings("dev", "main")
+
+
+    @pytest.mark.parametrize(
+        "text",
+        ["land = 1", "land.repo = 1", "land.repo.wrok = 'x'", "land.repo.work = 1",
+         "land.repo.main = ''", "land.repo.work = '-x'", "land.repo.work = 'a b'"],
+    )  # fmt: skip
+    def test_a_wrong_table_is_named_with_its_file(monkeypatch, tmp_path, text):
+        path = write_vault(monkeypatch, tmp_path, text + "\n")
+        with pytest.raises(SettingsError) as caught:
+            land_settings("repo")
+        assert str(path) in str(caught.value)
+
+
+    def test_the_table_in_the_repository_is_an_error(tmp_path):
+        path = tmp_path / ".lean-ctx" / "lean-herdr" / "config.toml"
+        path.parent.mkdir(parents=True)
+        path.write_text("[land.repo]\nwork = 'x'\n")
+        with pytest.raises(SettingsError, match="vault"):
+            settings_for("builder", project_settings(tmp_path))
+
+
+    @pytest.mark.parametrize("tag", ["branch", "#", "#7", "#a b", "#a/", "#lh", "#lh/x", 5])
+    def test_a_wrong_branch_tag_is_named(monkeypatch, tmp_path, tag):
+        write_vault(monkeypatch, tmp_path, f"{VAULT}branch_tag = {json.dumps(tag)}\n")
+        with pytest.raises(SettingsError, match="branch_tag"):
+            board_paths("repo")
+
+
+    def test_a_cards_branch_tags(monkeypatch, tmp_path):
+        todo = Todo(
+            "- [ ] a #branch/feat/x  [id:: a-1]\n"
+            "- [ ] b `#branch/no` x#branch/no #branches/no  [id:: a-2] #branch/y\n"
+            "- [ ] c #branch/p #branch/q  [id:: a-3]\n"
+        )
+        assert todo.branch_tags("#branch") == {"a-1": ("feat/x",), "a-2": ("y",), "a-3": ("p", "q")}
+        write_vault(monkeypatch, tmp_path, f'{VAULT}branch_tag = "#into"\n')
+        paths = board_paths("repo")
+        assert paths is not None and paths.branch_tag == "#into"
+
+
+    # -- resolving
+
+
+    def test_without_a_tag_the_target_is_the_work_branch(world):
+        assert resolve(world.root, SPEC, runner=world.repo) == "dev"
+
+
+    def test_the_tag_of_the_cards_names_the_target(world):
+        world.repo.git("branch", "feat/big")
+        world.cards("#branch/feat/big", "#branch/feat/big")
+        assert resolve(world.root, SPEC, runner=world.repo) == "feat/big"
+
+
+    @pytest.mark.parametrize("cards", [("#branch/a #branch/b", ""), ("#branch/a", "")])
+    def test_two_targets_in_one_run_are_a_conflict(world, cards):
+        world.repo.git("branch", "a")
+        world.repo.git("branch", "b")
+        world.cards(*cards)
+        with pytest.raises(PlanError, match="branch_conflict"):
+            resolve(world.root, SPEC, runner=world.repo)
+        answer = world.order()
+        assert answer["ok"] is False and answer["error"].startswith("branch_conflict: ")
+        assert plan_orders("shop", orders_dir=world.log) == []
+
+
+    def test_a_target_that_does_not_exist_is_refused_and_not_created(world):
+        world.cards("#branch/gone", "#branch/gone")
+        assert world.order()["error"].startswith("no_target_branch: ")
+        assert world.repo.git("branch", "--list", "gone") == ""
+
+
+    def test_a_spec_that_stands_on_the_feature_branch_alone_is_found(world):
+        world.repo.git("switch", "-q", "-c", "feat/big")
+        world.repo.write("docs/specs/big.md", "---\ntasks: [b-1]\n---\n")
+        world.repo.commit()
+        world.repo.git("switch", "-q", "main")
+        world.cards("#branch/feat/big")
+        assert resolve(world.root, "docs/specs/big.md", runner=world.repo) == "feat/big"
+
+
+    def test_a_todo_that_cannot_be_read_stops_the_run_and_quotes_nothing(world):
+        (world.vault / "Todo.md").write_bytes(b"\xff secret")
+        assert world.order()["error"] == "todo_unreadable: UnicodeDecodeError"
+
+
+    # -- the log
+
+
+    def test_the_first_order_records_the_target_and_a_later_tag_moves_nothing(world):
+        assert world.order()["target"] == "dev"
+        world.repo.git("branch", "other")
+        world.cards("#branch/other", "#branch/other")
+        assert world.order("plan-review", spec=None)["target"] == "dev"
+        assert [o.target for o in plan_orders("shop", orders_dir=world.log)] == ["dev", "dev"]
+        runs = world.runs()
+        assert runs.recorded == {"shop": "dev"} and runs.by_task["b-1"].into == "dev"
+
+
+    def test_the_board_reports_a_tag_that_changed(world):
+        from lean_herdr.board.board import all_warnings, look
+
+        world.order()
+        world.repo.git("branch", "other")
+        world.cards("#branch/other", "#branch/other")
+        paths = board_paths("repo")
+        assert paths is not None
+        state = look(paths, all_views(orders_dir=world.log), root=world.root, runner=world.repo)
+        state.todo = Todo(paths.todo.read_text(encoding="utf-8"))
+        said = "target_changed: shop stays on dev, its cards name other"
+        assert said in all_warnings(state, None) and said in all_warnings(state, "shop")
+        assert said not in all_warnings(state, "x")
+
+
+    def test_a_single_order_goes_to_the_work_branch(world):
+        answer = world.order(None, spec=None, plan=None)
+        assert answer["target"] == "dev"
+        row = view_of(answer["task_id"], orders_dir=world.log, agents=None).row
+        assert row["target"] == "dev"
+
+
+    def old_order(world, state="created"):
+        """An order from before the target was recorded."""
+        given = {"to_agent": "w", "description": "x", "plan": "shop", "step": "plan", "spec": SPEC}
+        append("o-1", "created", "orch", given, orders=world.log)
+
+
+    @pytest.mark.parametrize("branch", ["dev", "main"])
+    def test_an_older_run_is_done_once_work_or_main_carries_it(world, branch):
+        old_order(world)
+        assert world.order("plan-review", spec=None)["target"] is None, "it stays an older run"
+        assert "done" not in next_result(
+            world.root, "shop", {}, orders_dir=world.log, runner=world.repo
+        )
+        world.repo.git("branch", "-f", "elsewhere", "plan/shop")
+        world.repo.git("switch", "-q", branch)
+        world.repo.git("merge", "-q", "--ff-only", "plan/shop")
+        answer = next_result(world.root, "shop", {}, orders_dir=world.log, runner=world.repo)
+        assert answer == {"ok": True, "target": "dev", "done": True}
+
+
+    def test_a_run_is_done_in_its_target_alone_and_its_card_waits_for_main_on_origin(world):
+        world.order()
+        world.repo.git("branch", "-f", "main-too", "plan/shop")
+        world.repo.git("update-ref", "refs/remotes/origin/main", "main")
+        world.repo.git("merge", "-q", "--ff-only", "plan/shop")  # into main, not into dev
+        answer = next_result(world.root, "shop", {}, orders_dir=world.log, runner=world.repo)
+        assert "done" not in answer and answer["target"] == "dev"
+        world.repo.git("branch", "-f", "dev", "plan/shop")
+        answer = next_result(world.root, "shop", {}, orders_dir=world.log, runner=world.repo)
+        assert answer["done"] is True
+        assert world.runs().by_task["b-1"].target == "a"
+        world.repo.git("update-ref", "refs/remotes/origin/main", "plan/shop")
+        assert world.runs().by_task["b-1"].target == "x"
+
+
+    def test_adopt_records_the_target_and_looks_there_for_the_plan(world):
+        answer = adopt(world.root, "shop", SPEC, {}, [], orders_dir=world.log, runner=world.repo)
+        assert answer["ok"] is True and answer["target"] == "dev"
+        orders = plan_orders("shop", orders_dir=world.log)
+        assert of_run(orders, LandSettings("x", "main")).branch == "dev"
+        world.repo.git("branch", "-f", "dev", "plan/shop")
+        answer = adopt(world.root, "shop", SPEC, {}, orders, orders_dir=world.log, runner=world.repo)
+        assert answer["error"].startswith("plan_merged: dev ")
+
+
+    # -- the worker
+
+
+    def test_a_runs_branch_starts_from_its_target_and_a_single_one_as_ever(world):
+        assert for_worktree(world.root, "plan/shop", SPEC, runner=world.repo) == ("dev", "dev")
+        with pytest.raises(PlanError, match="--spec"):
+            for_worktree(world.root, "plan/shop", None, runner=world.repo)
+        world.order()
+        assert for_worktree(world.root, "plan/shop", None, runner=world.repo) == ("dev", "dev")
+        assert for_worktree(world.root, "feat/x", None) == ("dev", "@")
+        assert for_worktree(world.root, None, None) == ("dev", "@")
+
+
+    def test_the_order_names_branch_target_and_worktree(world, tmp_path):
+        tree = tmp_path / "tree"
+        world.repo.git("worktree", "add", "-q", str(tree), "plan/shop")
+        task = world.order()["task_id"]
+        text = order_text(
+            fold(read_events(task, orders=world.log)), orders_dir=world.log, cwd=world.root
+        )
+        assert f"branch: plan/shop, target: dev, worktree: {tree}" in text
+        assert "`wt step diff dev`" in text
+
+
+    def test_the_first_brief_puts_a_spec_the_branch_lacks_into_the_worktree(world, tmp_path):
+        world.repo.git("switch", "-q", "dev")
+        world.repo.write("docs/specs/new.md", "---\ntasks: [b-1]\n---\nnew\n")
+        world.repo.commit()
+        world.repo.git("switch", "-q", "main")
+        tree = tmp_path / "tree"
+        world.repo.git("worktree", "add", "-q", str(tree), "plan/shop")
+        task = world.order(spec="docs/specs/new.md")["task_id"]
+        order = fold(read_events(task, orders=world.log))
+
+        def runner(cmd, **kwargs):
+            if cmd[:2] == ["lean-md", "render"]:
+                cmd = ["git", "version"]
+            return world.repo(cmd, **kwargs)
+
+        def brief():
+            return compose_brief(
+                order, root=world.root, cwd=tree, orders_dir=world.log, data={}, runner=runner
+            )
+
+        assert "`docs/specs/new.md` is new on this branch" in brief()
+        copy = tree / "docs/specs/new.md"
+        assert copy.read_text(encoding="utf-8").endswith("new\n")
+        copy.write_text("changed")
+        assert "is new on this branch" in brief() and copy.read_text() == "changed"
+        world.repo.git("-C", str(tree), "add", "-A")
+        world.repo.git("-C", str(tree), "commit", "-q", "-m", "x")
+        assert "is new on this branch" not in brief()
+
+
+    def test_the_judge_of_a_plan_reads_the_diff_since_the_target(world):
+        order = fold(read_events(world.order()["task_id"], orders=world.log))
+        chosen = prereview_input(
+            order, root=world.root, branch=None, worktree_list={}, runner=world.repo
+        )
+        assert chosen.base == "dev" and "# Shop" in chosen.order
+        assert PLAN_FILE.endswith("shop.lmd.md")
+
+`tests/test_adopt.py`:
+
+```diff
+@@ -16,5 +16,12 @@ from tests.gitrepo import SPEC, GitRepo
+ from tests.test_plancmd import PLAN_FILE, order
+ 
+-TASK_1 = {"ok": True, "step": "implement", "task": 1, "work": "implement", "round": 1}
++TASK_1 = {
++    "ok": True,
++    "target": "main",
++    "step": "implement",
++    "task": 1,
++    "work": "implement",
++    "round": 1,
++}
+ 
+ 
+@@ -42,5 +49,6 @@ def test_an_approved_plan_starts_at_task_1(repo, log):
+     answer = approve(repo, log)
+     (task_id,) = task_ids(orders=log)
+-    assert answer == {"ok": True, "task_id": task_id, "slug": "shop", "spec": SPEC, "head": head}
++    given = {"task_id": task_id, "slug": "shop", "spec": SPEC, "head": head}
++    assert answer == {"ok": True, **given, "target": "main"}
+     assert following(repo, log) == TASK_1
+     approval = fold(read_events(task_id, orders=log))
+@@ -74,5 +82,6 @@ def test_an_approved_plan_is_not_checked_again(repo, log):
+ def test_a_plan_order_of_an_agent_is_no_approval(repo, log):
+     order(log, "o-1", "plan", spec=SPEC, done=repo.git("rev-parse", "plan/shop"))
+-    assert following(repo, log) == {"ok": True, "step": "plan-review", "work": "plan-review"}
++    answer = {"step": "plan-review", "work": "plan-review"}
++    assert following(repo, log) == {"ok": True, "target": "main", **answer}
+ 
+ 
+@@ -132,5 +141,5 @@ def test_a_git_that_hangs_is_git_failed_at_every_call(repo, log, tmp_path):
+ def test_a_git_that_fails_itself_is_git_failed(repo, log, tmp_path):
+     """What is looked up before the check of the plan, and the plan itself."""
+-    for failing in git_calls(repo, tmp_path)[:6]:
++    for failing in git_calls(repo, tmp_path)[:8]:
+ 
+         def runner(cmd, failing=failing, **kwargs):
+@@ -162,5 +171,5 @@ def test_a_plan_that_changes_before_task_1_escalates(repo, log):
+     repo.on_branch(PLAN_FILE, "clean, but another text")
+     escalation = {"escalate": True, "reason": "plan_changed", "task_id": task_id}
+-    assert following(repo, log) == {"ok": True, **escalation}
++    assert following(repo, log) == {"ok": True, "target": "main", **escalation}
+     repo.on_branch(PLAN_FILE, "clean")
+     assert following(repo, log) == TASK_1
+@@ -205,5 +214,10 @@ def test_an_approved_plan_that_is_gone_is_no_plan(repo, log):
+     approve(repo, log)
+     repo.on_branch(PLAN_FILE, None)
+-    assert following(repo, log) == {"ok": True, "escalate": True, "reason": "no_plan"}
++    assert following(repo, log) == {
++        "ok": True,
++        "target": "main",
++        "escalate": True,
++        "reason": "no_plan",
++    }
+ 
+ 
+```
+
+`tests/test_board.py`:
+
+```diff
+@@ -309,5 +309,11 @@ def test_show_names_the_run_and_writes_nothing(monkeypatch, root, todo, say):
+     shown = say("show", "b-1")
+     phase = WORDS["phase"]["merged"]
+-    assert shown["run"] == {"slug": "shop", "phase": phase, "question": None, "trouble": None}
++    assert shown["run"] == {
++        "slug": "shop",
++        "phase": phase,
++        "question": None,
++        "trouble": None,
++        "target": "main",
++    }
+     assert todo.read_text(encoding="utf-8") == TODO
+     assert say("move", "b-1", title(ACCEPTANCE), "--reason", "merged")["ok"] is True
+```
+
+`tests/test_board_list.py`:
+
+```diff
+@@ -266,5 +266,11 @@ def test_the_run_stands_beside_its_task(root):
+     runs = {task["id"]: task["run"] for task in list_tasks(root=root, runner=merged)["tasks"]}
+     phase = texts()["phase"]["merged"]
+-    assert runs.pop("a-1") == {"slug": "shop", "phase": phase, "question": None, "trouble": None}
++    assert runs.pop("a-1") == {
++        "slug": "shop",
++        "phase": phase,
++        "question": None,
++        "trouble": None,
++        "target": "main",
++    }
+     assert set(runs.values()) == {None}
+     assert title(ACCEPTANCE) not in {t["column"] for t in list_tasks(root=root)["tasks"]}
+```
+
+`tests/test_board_runs.py`:
+
+```diff
+@@ -8,5 +8,5 @@ from lean_herdr.board import memory
+ from lean_herdr.board.columns import ACCEPTANCE, DONE, OPEN, PREPUSH, WORKING, Change, title
+ from lean_herdr.board.overview import view_of
+-from lean_herdr.board.runs import REMOTE_MAIN, RUNS_TIMEOUT_S, read_runs, spec_tasks
++from lean_herdr.board.runs import RUNS_TIMEOUT_S, read_runs, spec_tasks
+ from lean_herdr.board.texts import texts
+ from lean_herdr.board.vaultfs import VaultError
+@@ -86,5 +86,5 @@ def test_a_run_goes_from_working_to_done(tmp_path):
+     run = read(tmp_path, repo(merged)).by_task["b-1"]
+     assert (run.target, run.phase, run.remote) == (ACCEPTANCE, phase["merged"], True)
+-    pushed = {**merged, f"{REMOTE_MAIN}:{PLAN_FILE}": "clean"}
++    pushed = {**merged, f"refs/remotes/origin/main:{PLAN_FILE}": "clean"}
+     run = read(tmp_path, repo(pushed)).by_task["b-1"]
+     assert (run.target, run.phase) == (DONE, phase["pushed"])
+@@ -138,5 +138,5 @@ def test_the_newest_run_of_a_task_counts(tmp_path):
+ @pytest.mark.parametrize(
+     ("text", "why"),
+-    [("# no frontmatter\n", f"{SPEC} names no tasks"), (None, f"main carries no {SPEC}")],
++    [("# no frontmatter\n", f"{SPEC} names no tasks"), (None, f"no {SPEC} on main")],
+ )
+ def test_a_run_without_tasks_is_told_before_and_after_the_merge(tmp_path, text, why):
+```
+
+`tests/test_checkcmd_lean_md.py`:
+
+```diff
+@@ -118,5 +118,5 @@ def test_files_nobody_committed_are_named(ready):
+         (
+             "not committed: .lean-ctx/lean-herdr/config.toml -- a worker's worktree of plan/<slug> "
+-            "branches off main and lacks them; commit them on main"
++            "branches off its target and lacks them; commit them there"
+         )
+     ]
+```
+
+`tests/test_config_files.py`:
+
+```diff
+@@ -73,4 +73,10 @@ def test_wt_toml_has_the_pre_merge_gate_with_test_and_lint():
+ 
+ 
++def test_the_reinstall_follows_the_work_branch_of_this_repository():
++    cfg = tomllib.loads((ROOT / ".config" / "wt.toml").read_text(encoding="utf-8"))
++    hook = cfg["post-merge"]["snapshot"]
++    assert '= dev ]; then uv tool install --reinstall "lean-herdr @ git+file://$PWD@dev"' in hook
++
++
+ def test_install_names_every_runtime_dependency():
+     text = (ROOT / "INSTALL.md").read_text(encoding="utf-8")
+```
+
+`tests/test_dispatch.py`:
+
+```diff
+@@ -1692,4 +1692,6 @@ def test_an_agent_name_of_exactly_32_characters_still_dispatches(monkeypatch, tm
+             "--worktree",
+             "plan/a-slug-far-too-long",
++            "--spec",
++            "docs/specs/x.md",
+         ],
+         root,
+@@ -1698,4 +1700,5 @@ def test_an_agent_name_of_exactly_32_characters_still_dispatches(monkeypatch, tm
+     )
+     assert result["ok"] is True
++    assert result["target"] == seen[0].base == "main"
+     assert len(seen) == 1
+ 
+```
+
+`tests/test_dispatch_uncovered_paths.py`:
+
+```diff
+@@ -138,4 +138,5 @@ def test_main_success_path_never_touches_a_real_subprocess(monkeypatch, tmp_path
+         "model": "sonnet",
+         "effort": None,
++        "target": "main",
+     }
+ 
+```
+
+`tests/test_overview.py`:
+
+```diff
+@@ -59,4 +59,5 @@ def test_a_row_carries_the_order_and_its_newest_message(monkeypatch, root):
+                 "step": "implement",
+                 "plan_task": "3",
++                "target": None,
+                 "to_agent": ME,
+                 "model": None,
+```
+
+`tests/test_plancmd.py`:
+
+```diff
+@@ -200,4 +200,5 @@ def test_a_planless_order_with_a_step_stays_out_of_every_plan(tmp_path):
+     assert next_result(ROOT, SLUG, {}, orders_dir=tmp_path, runner=Repo()) == {
+         "ok": True,
++        "target": "main",
+         "step": "plan",
+         "work": "plan",
+@@ -236,4 +237,5 @@ def test_next_starts_with_the_plan(tmp_path):
+     assert next_result(ROOT, SLUG, {}, orders_dir=tmp_path, runner=Repo()) == {
+         "ok": True,
++        "target": "main",
+         "step": "plan",
+         "work": "plan",
+@@ -247,4 +249,5 @@ def test_next_is_done_once_main_carries_the_plan(tmp_path):
+     assert next_result(ROOT, SLUG, {}, orders_dir=tmp_path, runner=repo) == {
+         "ok": True,
++        "target": "main",
+         "done": True,
+     }
+@@ -259,4 +262,5 @@ def test_next_checks_a_plan_order_at_the_head_it_reported_done_on(tmp_path):
+     assert next_result(ROOT, SLUG, {}, orders_dir=tmp_path, runner=repo) == {
+         "ok": True,
++        "target": "main",
+         "step": "plan",
+         "work": "plan",
+@@ -277,4 +281,5 @@ def test_next_hands_a_clean_plan_to_the_plan_review(tmp_path):
+     assert next_result(ROOT, SLUG, {}, orders_dir=tmp_path, runner=repo) == {
+         "ok": True,
++        "target": "main",
+         "step": "plan-review",
+         "work": "plan-review",
+@@ -306,4 +311,5 @@ def test_next_does_not_recheck_a_plan_its_plan_review_passed(tmp_path, monkeypat
+     assert next_result(ROOT, SLUG, {}, orders_dir=tmp_path, runner=repo) == {
+         "ok": True,
++        "target": "main",
+         "step": "review",
+         "task": 1,
+@@ -325,4 +331,5 @@ def test_a_plan_round_after_a_rejected_review_is_still_checked(tmp_path, monkeyp
+     assert next_result(ROOT, SLUG, {}, orders_dir=tmp_path, runner=repo) == {
+         "ok": True,
++        "target": "main",
+         "step": "plan",
+         "work": "plan",
+@@ -501,5 +508,5 @@ def test_a_branch_review_lists_the_tasks_and_diffs_the_whole_branch(tmp_path):
+     text = brief(tmp_path, "o-1", repo)
+     assert "## Tasks\n\n- Task 1: models\n- Task 2: api" in text
+-    assert "`wt step diff` -- everything since the branch left main" in text
++    assert "`wt step diff main` -- everything since the branch left main" in text
+ 
+ 
+```
+
+`tests/test_role_prohibitions.py`:
+
+```diff
+@@ -326,13 +326,13 @@ MANDATORY_SENTENCES = [
+     (
+         "orchestrator.md",
+-        "wt -C <path> merge main --yes --no-commit",
++        "wt -C <path> merge <target> --yes --no-commit",
+         (
+             "--no-commit is what makes the merge refuse an unfinished "
+-            "worktree; without it `main` moves before anyone can look"
++            "worktree; without it the target moves before anyone can look"
+         ),
+     ),
+     (
+         "orchestrator.md",
+-        "wt -C <path> merge main --yes --no-commit --no-remove",
++        "wt -C <path> merge <target> --yes --no-commit --no-remove",
+         "E4: the checkout stays through the merge -- no pane loses its cwd",
+     ),
+@@ -396,7 +396,7 @@ def test_merge_sequence_carries_c_flag():
+     """W1: the teardown sequence names `wt -C <path> merge`, never `wt merge main`."""
+     text = _normalized("orchestrator.md")
+-    assert "wt -C <path> merge main --yes" in text, (
++    assert "wt -C <path> merge <target> --yes" in text, (
+         "The merge instruction in the orchestrator prompt lost its -C form. "
+-        "Without -C, worktrunk fast-forwards main onto the feature branch and reports exit 0 (W1)."
++        "Without -C, worktrunk fast-forwards the checked-out branch onto the feature branch and reports exit 0 (W1)."
+     )
+ 
+@@ -454,5 +454,5 @@ def test_the_teardown_merges_with_the_panes_standing_and_removes_after_closing_t
+     """A 3.4: merge with `--no-remove`, `dispatch close`, only then `wt remove` -- in both."""
+     section = _normalized("orchestrator.md").split(start, 1)[1].split(end, 1)[0]
+-    merge = section.index("wt -C <path> merge main --yes --no-commit --no-remove")
++    merge = section.index("wt -C <path> merge <target> --yes --no-commit --no-remove")
+     assert merge < section.index(close) < section.index(remove), section
+     assert "herdr workspace close" not in section
+```
+
+Run: `uv run pytest tests/test_target.py` — Expected: FAIL (`ModuleNotFoundError: lean_herdr.plan.landcfg`
+or `lean_herdr.plan.target`).
+
+### Step 2 — implementation
+
+New file `lean_herdr/plan/landcfg.py`:
+
+    """`[land.<repo>]` in the vault's config.toml: the branches of a repository.
+
+    In the vault and nowhere else: a run could write the repository's own file.
+    """
+
+    from __future__ import annotations
+
+    from dataclasses import dataclass
+    from typing import Any
+
+    from lean_herdr.settings import SettingsError, vault_tables
+
+    KEYS = ("main", "work")
+
+
+    @dataclass(frozen=True)
+    class LandSettings:
+        #: Where finished runs are merged to, and the branch a release goes to.
+        work: str = "main"
+        main: str = "main"
+
+
+    def _table(repo: str) -> tuple[str, dict[str, Any]]:
+        """Where the table of `repo` stands, for an error, and what is in it. No vault: nothing."""
+        found = vault_tables()
+        if found is None:
+            return "", {}
+        path, data = found
+        tables = data.get("land", {})
+        if not isinstance(tables, dict):
+            raise SettingsError(f"{path}: land is not a table, but {type(tables).__name__}")
+        table, where = tables.get(repo, {}), f"{path}: land.{repo}"
+        if not isinstance(table, dict):
+            raise SettingsError(f"{where} is not a table, but {type(table).__name__}")
+        unknown = sorted(set(table) - set(KEYS))
+        if unknown:
+            raise SettingsError(f"{where}: unknown keys {unknown}; allowed: {list(KEYS)}")
+        return where, table
+
+
+    def land_settings(repo: str) -> LandSettings:
+        """What the vault says about `repo`."""
+        where, table = _table(repo)
+        names = {key: table.get(key, "main") for key in ("work", "main")}
+        for key, name in names.items():
+            if not isinstance(name, str) or not name or name.startswith("-") or name.split() != [name]:
+                raise SettingsError(f"{where}: {key} = {name!r} is no branch")
+        return LandSettings(**names)
+
+New file `lean_herdr/plan/target.py`:
+
+    """The target of a run: the branch it starts from and is merged into.
+
+    It comes from the branch tags of the cards the spec names, `[land.<repo>] work` without one. The
+    run's first order records it, and from then on the log alone counts: agents never read the todo.
+    """
+
+    from __future__ import annotations
+
+    import subprocess
+    from collections.abc import Iterable, Mapping, Sequence
+    from dataclasses import dataclass
+    from pathlib import Path
+    from typing import Any
+
+    from lean_herdr.board.config import board_paths
+    from lean_herdr.board.todo import Todo
+    from lean_herdr.board.vaultfs import VaultError
+    from lean_herdr.orders.orderlog import read_events, state_dir, task_ids
+    from lean_herdr.orders.orders import Order, fold
+    from lean_herdr.plan.landcfg import LandSettings, land_settings
+    from lean_herdr.plan.plan import PlanError, plan_branch, run_git, show, spec_tasks
+
+    #: The branch tags of every card, by its id.
+    Tags = Mapping[str, tuple[str, ...]]
+
+
+    @dataclass(frozen=True)
+    class Target:
+        """The branch a run is merged into, and where to look for the run and for its spec."""
+
+        branch: str
+        #: The run is merged once one of these carries its plan.
+        merged_in: tuple[str, ...]
+        #: Where its spec is searched, in this order.
+        spec_in: tuple[str, ...]
+
+
+    def of_run(orders: Iterable[Order], cfg: LandSettings) -> Target:
+        """What the log says, `orders` oldest first.
+
+        A run from before the target was recorded counts as merged in `work` and in `main` alike.
+        """
+        branch = next((order.target for order in orders if order.target), None)
+        if branch is None:
+            both = tuple(dict.fromkeys((cfg.work, cfg.main)))
+            return Target(cfg.work, both, both)
+        return Target(branch, (branch,), tuple(dict.fromkeys((branch, cfg.work))))
+
+
+    def read_spec(root: Path, spec: str, refs: Iterable[str], *, runner: Any) -> str | None:
+        """The spec out of the first of these branches that carries it."""
+        return next(
+            (text for ref in refs if (text := show(root, ref, spec, runner=runner)) is not None), None
+        )
+
+
+    def tagged(tasks: Iterable[str], tags: Tags, work: str) -> list[str]:
+        """Every branch the cards of these tasks name, a card without a branch tag naming `work`."""
+        known = (tags[task] or (work,) for task in tasks if task in tags)
+        return sorted({branch for names in known for branch in names})
+
+
+    def _tags(repo: str) -> Tags:
+        paths = board_paths(repo)
+        if paths is None:
+            return {}
+        return Todo(paths.todo.read_text(encoding="utf-8")).branch_tags(paths.branch_tag)
+
+
+    def resolve(root: Path, spec: str, *, runner: Any = subprocess.run) -> str:
+        """The target of a run that has no order yet. PlanError when it must not start.
+
+        The target of a feature's own branch is not known before its spec is read, and the spec may
+        stand on that branch alone: after `work` every branch a tag names is asked for it.
+        """
+        work = land_settings(root.name).work
+        try:
+            tags = _tags(root.name)
+        except (VaultError, OSError, UnicodeError) as exc:
+            # The name of the error alone: a decoding error would quote the note.
+            raise PlanError(f"todo_unreadable: {type(exc).__name__}") from exc
+        refs = dict.fromkeys([work, *sorted({name for names in tags.values() for name in names})])
+        text = read_spec(root, spec, refs, runner=runner)
+        found = tagged(spec_tasks(text or ""), tags, work) or [work]
+        if len(found) > 1:
+            raise PlanError(f"branch_conflict: the cards of {spec} name {', '.join(found)}")
+        (branch,) = found
+        if branch != LandSettings.main:
+            there = run_git(
+                root, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}", runner=runner
+            )
+            if there is None or there.returncode != 0:
+                raise PlanError(f"no_target_branch: there is no branch {branch}; lean-herdr makes none")
+        return branch
+
+
+    def plan_orders(slug: str, *, orders_dir: str | Path) -> list[Order]:
+        """This plan's orders, oldest first -- `task_ids` lists the log newest first."""
+        folded = (
+            fold(read_events(task_id, orders=orders_dir))
+            for task_id in reversed(task_ids(orders=orders_dir))
+        )
+        return [order for order in folded if order.plan == slug]
+
+
+    def recorded(
+        root: Path, orders: Sequence[Order], spec: str | None, *, runner: Any = subprocess.run
+    ) -> str | None:
+        """The target to write into a run's next order. None: the run is older than this record."""
+        if orders:
+            return next((order.target for order in orders if order.target), None)
+        return resolve(root, spec, runner=runner) if spec else land_settings(root.name).work
+
+
+    def for_worktree(
+        root: Path, worktree: str | None, spec: str | None, *, runner: Any = subprocess.run
+    ) -> tuple[str, str]:
+        """`(target, base)` for a worker's branch; `base` is what git starts a new branch from.
+
+        A run starts from its target. The branch of a single order starts from what the main checkout
+        stands on, as ever: it carries the role prompts.
+        """
+        cfg = land_settings(root.name)
+        slug = (worktree or "").removeprefix(plan_branch(""))
+        if not worktree or slug == worktree:
+            return cfg.work, "@"
+        orders = plan_orders(slug, orders_dir=state_dir(root))
+        if not orders and not spec:
+            raise PlanError(f"usage_error: the first worker of {worktree} needs --spec")
+        branch = recorded(root, orders, spec, runner=runner) or cfg.work
+        return branch, branch
+
+
+    def place(order: Order, cwd: Path, *, runner: Any = subprocess.run) -> str:
+        """One line for the worker: where it works, on what, and where that goes. Empty: unknown."""
+        if order.target is None:
+            return ""
+        here = run_git(cwd, "branch", "--show-current", runner=runner)
+        branch = plan_branch(order.plan) if order.plan else (here.stdout.strip() if here else "")
+        listed = run_git(cwd, "worktree", "list", "--porcelain", runner=runner)
+        path = ""
+        for line in listed.stdout.splitlines() if listed else ():
+            if line.startswith("worktree "):
+                path = line.removeprefix("worktree ")
+            elif branch and line == f"branch refs/heads/{branch}":
+                return (
+                    f"branch: {branch}, target: {order.target}, worktree: {path}\n"
+                    f"`wt step diff {order.target}` shows what the branch changes"
+                )
+        return f"target: {order.target}"
+
+The plan and its orders:
+
+`lean_herdr/plan/plan.py`:
+
+```diff
+@@ -11,4 +11,5 @@ import json
+ import re
+ import subprocess
++from collections.abc import Sequence
+ from dataclasses import dataclass, field, replace
+ from pathlib import Path
+@@ -47,4 +48,8 @@ BRANCH_FILES = (
+ TOOLING_DIRS = (".lean-ctx/lean-md/", ".lean-ctx/lean-herdr/briefs/")
+ 
++#: Where a merged plan stands when nobody names the target of its run.
++MAIN = ("main",)
++_ITEM = re.compile(r"\s*-\s+(.+)")
++
+ 
+ class PlanError(Exception):
+@@ -119,12 +124,41 @@ def show(root: Path, ref: str, path: str, *, runner: Any = subprocess.run) -> st
+ 
+ 
++def spec_tasks(text: str) -> tuple[str, ...]:
++    """`tasks` out of a spec's frontmatter: `[a-1, b-2]`, or one `- a-1` per line."""
++    lines = text.removeprefix("\ufeff").splitlines()
++    if not lines or lines[0].rstrip() != "---":
++        return ()
++    head = []
++    for line in lines[1:]:
++        if line.rstrip() == "---":
++            break
++        head.append(line)
++    at = next((n for n, line in enumerate(head) if line.startswith("tasks:")), None)
++    if at is None:
++        return ()
++    value = head[at].removeprefix("tasks:").partition(" #")[0].strip()
++    found = value.strip("[]").split(",") if value else []
++    if not value:
++        for line in head[at + 1 :]:
++            item = _ITEM.fullmatch(line)
++            if item is None:
++                break
++            found.append(item[1])
++    return tuple(dict.fromkeys(filter(None, (name.strip().strip("\"'") for name in found))))
++
++
+ def read_source(
+-    root: Path, slug: str, *, ref: str | None = None, runner: Any = subprocess.run
++    root: Path,
++    slug: str,
++    *,
++    ref: str | None = None,
++    merged: Sequence[str] = MAIN,
++    runner: Any = subprocess.run,
+ ) -> tuple[str, str]:
+-    """`(ref, text)` of the plan: `ref` when given, else `plan/<slug>`, else `main`.
++    """`(ref, text)` of the plan: `ref` when given, else `plan/<slug>`, else one of `merged`.
+ 
+-    `main` carries the plan once the branch is merged and gone.
++    The run's target carries the plan once the branch is merged and gone.
+     """
+-    refs = (ref,) if ref else (plan_branch(slug), "main")
++    refs = (ref,) if ref else (plan_branch(slug), *merged)
+     for candidate in refs:
+         text = show(root, candidate, plan_path(slug), runner=runner)
+@@ -336,7 +370,9 @@ def rule_findings(plan: Plan, data: dict[str, Any]) -> tuple[list[Finding], list
+ 
+ 
+-def branch_findings(root: Path, plan: Plan, *, runner: Any = subprocess.run) -> list[Finding]:
+-    """What the plan branch lacks or changes that its workers need unchanged from main."""
+-    if plan.ref == "main":
++def branch_findings(
++    root: Path, plan: Plan, *, merged: Sequence[str] = MAIN, runner: Any = subprocess.run
++) -> list[Finding]:
++    """What the plan branch lacks or changes that its workers need unchanged from its target."""
++    if plan.ref in merged:
+         return []
+     errors: list[Finding] = []
+@@ -347,9 +383,9 @@ def branch_findings(root: Path, plan: Plan, *, runner: Any = subprocess.run) ->
+                 Finding(
+                     "missing_on_branch",
+-                    f"{plan.ref} carries no {path} -- commit the output of `lean-herdr workspace init` on main",
++                    f"{plan.ref} carries no {path} -- commit the output of `lean-herdr workspace init` on {merged[0]}",
+                 )
+             )
+     proc = run_git(
+-        root, "diff", "--name-only", f"main...{plan.ref}", "--", *TOOLING_DIRS, runner=runner
++        root, "diff", "--name-only", f"{merged[0]}...{plan.ref}", "--", *TOOLING_DIRS, runner=runner
+     )
+     changed = proc.stdout.split() if proc is not None and proc.returncode == 0 else []
+@@ -358,5 +394,5 @@ def branch_findings(root: Path, plan: Plan, *, runner: Any = subprocess.run) ->
+             Finding(
+                 "branch_touches_tooling",
+-                f"{plan.ref} changes {path}; plan branches leave the tooling to main",
++                f"{plan.ref} changes {path}; plan branches leave the tooling to {merged[0]}",
+             )
+         )
+@@ -370,11 +406,12 @@ def load_plan(
+     *,
+     ref: str | None = None,
++    merged: Sequence[str] = MAIN,
+     runner: Any = subprocess.run,
+ ) -> Plan:
+     """Read, outline and check one plan. Raises PlanError when it cannot be read at all."""
+-    found, text = read_source(root, slug, ref=ref, runner=runner)
++    found, text = read_source(root, slug, ref=ref, merged=merged, runner=runner)
+     plan = structure(slug, found, outline(root, text, runner=runner))
+     errors, warnings = rule_findings(plan, data)
+-    errors += branch_findings(root, plan, runner=runner)
++    errors += branch_findings(root, plan, merged=merged, runner=runner)
+     ordered = sorted([*plan.errors, *errors], key=lambda finding: (finding.line, finding.kind))
+     return replace(plan, errors=tuple(ordered), warnings=tuple(warnings))
+```
+
+`lean_herdr/plan/plancmd.py`:
+
+```diff
+@@ -15,4 +15,5 @@ import json
+ import subprocess
+ import sys
++from collections.abc import Sequence
+ from dataclasses import dataclass
+ from pathlib import Path
+@@ -22,9 +23,11 @@ from lean_herdr.adapters.bus import BusError, canonical_root
+ from lean_herdr.adapters.worktree import find_worktree
+ from lean_herdr.orders.ordercmd import refreshed, written
+-from lean_herdr.orders.orderlog import OrderLogError, read_events, state_dir, task_ids
++from lean_herdr.orders.orderlog import OrderLogError, read_events, state_dir
+ from lean_herdr.orders.orders import PLAN_SLUG_RE, Order, fold
+ from lean_herdr.orders.report import order_text
+ from lean_herdr.plan.adopt import adopt, plan_changed
++from lean_herdr.plan.landcfg import land_settings
+ from lean_herdr.plan.plan import (
++    MAIN,
+     Plan,
+     PlanError,
+@@ -39,4 +42,5 @@ from lean_herdr.plan.plan import (
+ )
+ from lean_herdr.plan.planrun import next_step, task_summary
++from lean_herdr.plan.target import Target, of_run, plan_orders, read_spec
+ from lean_herdr.settings import (
+     STAGES,
+@@ -97,9 +101,11 @@ def _lines(cwd: Path, *args: str, runner: Any) -> list[str]:
+ 
+ 
+-def _review_base(orders: list[Order], number: int, *, cwd: Path, runner: Any) -> tuple[str, str]:
++def _review_base(
++    orders: list[Order], number: int, target: str, *, cwd: Path, runner: Any
++) -> tuple[str, str]:
+     """`(sha, note)`: where task `number`'s changes start, and what stood in for a missing stamp.
+ 
+     The `report start` head of the task's FIRST implement order; without it the `report done`
+-    head of the task before; without that the merge base with main (spec section 6.4).
++    head of the task before; without that the merge base with `target` (spec section 6.4).
+     """
+     implements = [o for o in orders if o.step == "implement" and o.plan_task == str(number)]
+@@ -116,8 +122,10 @@ def _review_base(orders: list[Order], number: int, *, cwd: Path, runner: Any) ->
+             -1
+         ], f"(no start head on task {number}: the done head of task {number - 1} stands in)"
+-    base = _lines(cwd, "merge-base", "main", "HEAD", runner=runner)
++    base = _lines(cwd, "merge-base", target, "HEAD", runner=runner)
+     if not base:
+-        raise BriefError(f"no_base: task {number} has no start head, and no merge base with main")
+-    return base[0], f"(no start head on task {number}: the merge base with main stands in)"
++        raise BriefError(
++            f"no_base: task {number} has no start head, and no merge base with {target}"
++        )
++    return base[0], f"(no start head on task {number}: the merge base with {target} stands in)"
+ 
+ 
+@@ -133,6 +141,25 @@ def _diff_section(sha: str, note: str, *, cwd: Path, runner: Any) -> str:
+ 
+ 
+-def _task_list(root: Path, slug: str, *, runner: Any) -> str:
+-    ref, text = read_source(root, slug, runner=runner)
++def _take_over(orders: list[Order], target: Target, *, root: Path, cwd: Path, runner: Any) -> str:
++    """Put the spec into the worktree when the run's branch lacks it; empty: nothing to do.
++
++    The brief does it, not the worker: not every runtime lets one read another branch.
++    """
++    spec = next((order.spec for order in reversed(orders) if order.spec), None)
++    there = run_git(cwd, "cat-file", "-e", f"HEAD:{spec}", runner=runner) if spec else None
++    if spec is None or there is None or there.returncode == 0:
++        return ""
++    text = read_spec(root, spec, target.spec_in, runner=runner)
++    path = cwd / spec
++    if text is None or not path.resolve().is_relative_to(cwd.resolve()):
++        return ""
++    if not path.exists():
++        path.parent.mkdir(parents=True, exist_ok=True)
++        path.write_text(text, encoding="utf-8")
++    return f"## Spec\n\n`{spec}` is new on this branch: `git add` it, too, for your first commit."
++
++
++def _task_list(root: Path, slug: str, merged: Sequence[str], *, runner: Any) -> str:
++    ref, text = read_source(root, slug, merged=merged, runner=runner)
+     plan = structure(slug, ref, outline(root, text, runner=runner))
+     return "\n".join(["## Tasks", "", *(f"- {task.title}" for task in plan.tasks)])
+@@ -172,4 +199,6 @@ def compose_brief(
+     slug, step, task = order.plan, order.step, order.plan_task
+     path = plan_path(slug)
++    orders = plan_orders(slug, orders_dir=orders_dir)
++    target = of_run(orders, land_settings(root.name))
+     parts = [render(cwd, BRIEFS_DIR / f"{step}.lmd.md", runner=runner)]
+     if step == "implement" and task != "branch":
+@@ -182,17 +211,16 @@ def compose_brief(
+         parts.append(render(cwd, path, phase=f"task-{task}", runner=runner))
+         number = int(task or 0)
+-        sha, note = _review_base(
+-            plan_orders(slug, orders_dir=orders_dir), number, cwd=cwd, runner=runner
+-        )
++        sha, note = _review_base(orders, number, target.branch, cwd=cwd, runner=runner)
+         parts.append(_diff_section(sha, note, cwd=cwd, runner=runner))
+     elif step == "review":
+         parts.append(render(cwd, path, phase="constraints", runner=runner))
+-        parts.append(_task_list(root, slug, runner=runner))
+-        parts.append("## Diff\n\n`wt step diff` -- everything since the branch left main")
++        parts.append(_task_list(root, slug, target.merged_in, runner=runner))
++        since = f"everything since the branch left {target.branch}"
++        parts.append(f"## Diff\n\n`wt step diff {target.branch}` -- {since}")
+     elif step == "plan":
+         parts.append(f"## Plan\n\n`{path}` on branch `{plan_branch(slug)}`\n\nSpec: `{order.spec}`")
+         parts.append(_works(data))
+     else:
+-        checked = check_result(root, slug, data, runner=runner)
++        checked = check_result(root, slug, data, merged=target.merged_in, runner=runner)
+         if "error" in checked:
+             raise BriefError(str(checked["error"]))
+@@ -203,5 +231,8 @@ def compose_brief(
+         parts.append(f"## Plan\n\n`{path}` on branch `{plan_branch(slug)}`")
+         parts.append("\n".join(lines))
+-    parts.append("## Order\n\n" + order_text(order, orders_dir=orders_dir))
++    if step in ("plan", "implement"):
++        spec = _take_over(orders, target, root=root, cwd=cwd, runner=runner)
++        parts += [spec] if spec else []
++    parts.append("## Order\n\n" + order_text(order, orders_dir=orders_dir, cwd=cwd))
+     return "\n\n".join(parts)
+ 
+@@ -253,13 +284,4 @@ def brief_main(argv: list[str], *, runner: Any = subprocess.run) -> int:
+ 
+ 
+-def plan_orders(slug: str, *, orders_dir: str | Path) -> list[Order]:
+-    """This plan's orders, oldest first -- `task_ids` lists the log newest first."""
+-    folded = (
+-        fold(read_events(task_id, orders=orders_dir))
+-        for task_id in reversed(task_ids(orders=orders_dir))
+-    )
+-    return [order for order in folded if order.plan == slug]
+-
+-
+ def _findings(plan: Plan) -> dict[str, Any]:
+     return {
+@@ -270,9 +292,14 @@ def _findings(plan: Plan) -> dict[str, Any]:
+ 
+ def check_result(
+-    root: Path, slug: str, data: dict[str, Any], *, runner: Any = subprocess.run
++    root: Path,
++    slug: str,
++    data: dict[str, Any],
++    *,
++    merged: Sequence[str] = MAIN,
++    runner: Any = subprocess.run,
+ ) -> dict[str, Any]:
+     """`plan check`: the committed plan against lean-md and spec section 3. Warnings never cost `ok`."""
+     try:
+-        plan = load_plan(root, slug, data, runner=runner)
++        plan = load_plan(root, slug, data, merged=merged, runner=runner)
+     except PlanError as exc:
+         return {"ok": False, "error": str(exc)}
+@@ -281,5 +308,11 @@ def check_result(
+ 
+ def _checks(
+-    root: Path, slug: str, data: dict[str, Any], orders: list[Order], *, runner: Any
++    root: Path,
++    slug: str,
++    data: dict[str, Any],
++    orders: list[Order],
++    *,
++    merged: Sequence[str],
++    runner: Any,
+ ) -> dict[str, list[dict[str, Any]]]:
+     """The errors of `plan check` at the head each completed plan order reported done on.
+@@ -303,5 +336,5 @@ def _checks(
+             continue
+         try:
+-            plan = load_plan(root, slug, data, ref=order.done_head, runner=runner)
++            plan = load_plan(root, slug, data, ref=order.done_head, merged=merged, runner=runner)
+         except PlanError as exc:
+             if not str(exc).startswith("no_plan:"):
+@@ -325,8 +358,10 @@ def next_answer(
+     The board asks here too: a card and the orchestrator see the same state of a run.
+     """
+-    if show(root, "main", plan_path(slug), runner=runner) is not None:
+-        return {"ok": True, **next_step(None, orders, checks={}, merged=True)}, None
++    target = of_run(orders, land_settings(root.name))
++    head, merged = {"ok": True, "target": target.branch}, target.merged_in
++    if any(show(root, ref, plan_path(slug), runner=runner) is not None for ref in merged):
++        return {**head, **next_step(None, orders, checks={}, merged=True)}, None
+     try:
+-        checks = _checks(root, slug, data, orders, runner=runner)
++        checks = _checks(root, slug, data, orders, merged=merged, runner=runner)
+         changed = plan_changed(root, slug, orders, runner=runner)
+     except PlanError as exc:
+@@ -334,5 +369,5 @@ def next_answer(
+     plan: Plan | None
+     try:
+-        plan = load_plan(root, slug, data, runner=runner)
++        plan = load_plan(root, slug, data, merged=merged, runner=runner)
+     except PlanError as exc:
+         if not str(exc).startswith("no_plan:"):
+@@ -340,5 +375,5 @@ def next_answer(
+         plan = None
+     step = next_step(plan, orders, checks=checks, merged=False, changed=changed)
+-    return {"ok": True, **step}, plan
++    return {**head, **step}, plan
+ 
+ 
+@@ -365,12 +400,14 @@ def show_result(
+ ) -> dict[str, Any]:
+     """`plan show`: the plan's tasks with state, rounds and orders -- for the orchestrator and a human."""
++    orders = plan_orders(slug, orders_dir=orders_dir)
++    target = of_run(orders, land_settings(root.name))
+     try:
+-        plan = load_plan(root, slug, data, runner=runner)
++        plan = load_plan(root, slug, data, merged=target.merged_in, runner=runner)
+     except PlanError as exc:
+         return {"ok": False, "error": str(exc)}
+-    orders = plan_orders(slug, orders_dir=orders_dir)
+     return {
+         "ok": True,
+         "slug": slug,
++        "target": target.branch,
+         "ref": plan.ref,
+         "planning": [
+@@ -394,5 +431,5 @@ def build_parser() -> argparse.ArgumentParser:
+     )
+     p.add_argument("--task", default=None, help="brief: the order id")
+-    p.add_argument("--spec", default=None, help="adopt: the spec of the plan, as main carries it")
++    p.add_argument("--spec", default=None, help="adopt: the spec of the plan")
+     return p
+ 
+@@ -427,5 +464,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
+     data = _settings(root)
+     if args.command == "check":
+-        return check_result(root, args.slug, data)
++        orders = plan_orders(args.slug, orders_dir=state_dir(root))
++        merged = of_run(orders, land_settings(root.name)).merged_in
++        return check_result(root, args.slug, data, merged=merged)
+     if args.command == "next":
+         result = next_result(root, args.slug, data, orders_dir=state_dir(root))
+@@ -478,5 +517,5 @@ class PrereviewInput:
+     #: The text the judge reads as the order.
+     order: str = ""
+-    #: The commit the diff starts at; None diffs since branching.
++    #: The commit or branch the diff starts at; None diffs since the default branch.
+     base: str | None = None
+     #: PLAN_PREREVIEW_PROMPT instead of PREREVIEW_PROMPT.
+@@ -506,6 +545,5 @@ def prereview_input(
+     """The judge's order, diff base and prompt for a plan order. Never raises.
+ 
+-    `plan`: the spec read from main, plus the plan rules; the diff since branching is the
+-    plan. `implement` on a task: the rendered constraints and task, diffed from the order's
++    `plan`: the spec of the run, plus the plan rules; the diff since its target is the plan. `implement` on a task: the rendered constraints and task, diffed from the order's
+     own `report start` head. Every other step gets no pre-review.
+     """
+@@ -513,8 +551,11 @@ def prereview_input(
+         return PrereviewInput(skip="no_plan_order")
+     if order.step == "plan":
+-        spec = show(root, "main", order.spec, runner=runner) if order.spec else None
++        refs = of_run([order], land_settings(root.name)).spec_in
++        spec = read_spec(root, order.spec, refs, runner=runner) if order.spec else None
+         if not spec:
+             return PrereviewInput(skip="spec_unreadable")
+-        return PrereviewInput(order=f"{spec.strip()}\n\n{PLAN_RULES_SUMMARY}", plan=True)
++        return PrereviewInput(
++            order=f"{spec.strip()}\n\n{PLAN_RULES_SUMMARY}", base=order.target, plan=True
++        )
+     if order.step != "implement" or order.plan_task == "branch":
+         return PrereviewInput(skip="no_prereview_for_step")
+```
+
+`lean_herdr/plan/adopt.py`:
+
+```diff
+@@ -15,4 +15,5 @@ from typing import Any
+ from lean_herdr.orders.orderlog import append, new_task_id
+ from lean_herdr.orders.orders import Order
++from lean_herdr.plan.landcfg import land_settings
+ from lean_herdr.plan.plan import (
+     PlanError,
+@@ -23,4 +24,5 @@ from lean_herdr.plan.plan import (
+     show,
+ )
++from lean_herdr.plan.target import Target, of_run, read_spec, recorded
+ 
+ #: Sender and addressee of an approval. No agent of lean-herdr runs under this name.
+@@ -74,6 +76,7 @@ def adopt(
+     ordered the human may approve a changed plan again, and the newest approval counts.
+     Refusals: `plan_merged`, `orders_exist`, `no_branch`, `no_plan`, `no_spec`,
+-    `check_failed` with the errors of `plan check`, and `git_failed` when git gave no answer
+-    or failed itself: then nobody knows whether anything is missing.
++    `check_failed` with the errors of `plan check`, `branch_conflict` and `no_target_branch`
++    from `target.resolve`, and `git_failed` when git gave no answer or failed itself: then
++    nobody knows whether anything is missing.
+     """
+     try:
+@@ -94,6 +97,11 @@ def _adopt(
+ ) -> dict[str, Any]:
+     branch, path = plan_branch(slug), plan_path(slug)
+-    if _object(root, f"main:{path}", runner=runner) is not None:
+-        return _refused("plan_merged", f"main already carries {path}")
++    cfg, into = land_settings(root.name), recorded(root, orders, spec, runner=runner)
++    target = (
++        Target(into, (into,), tuple(dict.fromkeys((into, cfg.work)))) if into else of_run([], cfg)
++    )
++    for ref in target.merged_in:
++        if _object(root, f"{ref}:{path}", runner=runner) is not None:
++            return _refused("plan_merged", f"{ref} already carries {path}")
+     ids = [order.id for order in orders if not order.approved]
+     if ids:
+@@ -102,16 +110,20 @@ def _adopt(
+     if head is None:
+         return _refused("no_branch", f"there is no branch {branch}")
+-    found = _object(root, f"main:{spec}", runner=runner)
++    looked = (_object(root, f"{ref}:{spec}", runner=runner) for ref in target.spec_in)
++    found = next(filter(None, looked), None)
+     # A directory is an object, too.
+     kind = run_git(root, "cat-file", "-t", found, runner=runner) if found else None
+     if kind is not None and kind.returncode != 0:
+-        return _refused("git_failed", f"cannot read {spec} on main")
++        return _refused("git_failed", f"cannot read {spec}")
+     if kind is None or kind.stdout.strip() != "blob":
+-        return _refused("no_spec", f"main carries no {spec}")
++        return _refused("no_spec", f"no {spec} on {' or '.join(target.spec_in)}")
++    if read_spec(root, spec, target.spec_in, runner=runner) is None:
++        # It is there. When the target was looked up it went unread, too, and so did its cards.
++        return _refused("git_failed", f"cannot read {spec}")
+     if _object(root, f"{head}:{path}", runner=runner) is None:
+         return _refused("no_plan", f"{branch} carries no {path}")
+     try:
+         # The commit, not the branch: what was checked is what gets approved.
+-        plan = load_plan(root, slug, data, ref=head, runner=runner)
++        plan = load_plan(root, slug, data, ref=head, merged=target.merged_in, runner=runner)
+     except PlanError as exc:
+         if not str(exc).startswith("no_plan:"):
+@@ -130,9 +142,17 @@ def _adopt(
+         "spec": spec,
+         "approved": True,
++        **({"target": into} if into else {}),
+     }
+     append(task_id, "created", HUMAN, created, orders=orders_dir)
+     done = {"message": f"approved at {head}", "head": head, "changes": []}
+     append(task_id, "completed", HUMAN, done, orders=orders_dir)
+-    return {"ok": True, "task_id": task_id, "slug": slug, "spec": spec, "head": head}
++    return {
++        "ok": True,
++        "task_id": task_id,
++        "slug": slug,
++        "spec": spec,
++        "head": head,
++        "target": target.branch,
++    }
+ 
+ 
+```
+
+`lean_herdr/orders/orders.py`:
+
+```diff
+@@ -103,4 +103,6 @@ class Order:
+     #: A plan order nobody worked on: the human approved the plan (`lean-herdr plan adopt`).
+     approved: bool = False
++    #: The branch this work is merged into. None: written before the log recorded it.
++    target: str | None = None
+ 
+     #: `head` of the first `working` event -- the one that moves the order out of
+@@ -176,4 +178,5 @@ def _apply(order: Order, event: Event) -> Order:
+             spec=_text(event.payload.get("spec")),
+             approved=event.payload.get("approved") is True,
++            target=_text(event.payload.get("target")),
+             state=_STATE_OF["created"],
+             messages=messages,
+```
+
+`lean_herdr/orders/ordercmd.py`:
+
+```diff
+@@ -39,5 +39,5 @@ from lean_herdr.orders.orderlog import (
+ )
+ from lean_herdr.orders.orders import PLAN_SLUG_RE, PLAN_STEPS, PLAN_TASK_RE, fold, is_terminal
+-from lean_herdr.settings import ORCHESTRATOR_AGENT
++from lean_herdr.settings import ORCHESTRATOR_AGENT, SettingsError
+ 
+ 
+@@ -163,5 +163,11 @@ def create_order(
+     `lean-herdr report next` fold in nothing, silently, and the worker would
+     lose the predecessor's wording without ever learning why.
++
++    The target branch is settled with a run's first order and copied into every later one.
+     """
++    # On the call: the target reads the board, and the board's modules reach this one.
++    from lean_herdr.plan.plan import PlanError
++    from lean_herdr.plan.target import plan_orders, recorded
++
+     if not req.to_agent:
+         return {"ok": False, "error": "usage_error: order needs --to"}
+@@ -176,4 +182,6 @@ def create_order(
+             return {"ok": False, "error": f"task_not_found: {req.after}"}
+         new_id = task_id or new_task_id()
++        earlier = plan_orders(req.plan, orders_dir=directory) if req.plan else []
++        target = recorded(root, earlier, req.spec)
+         payload: dict[str, Any] = {
+             "to_agent": req.to_agent,
+@@ -187,11 +195,14 @@ def create_order(
+             ("plan_task", req.plan_task),
+             ("spec", req.spec),
++            ("target", target),
+         ):
+             if value is not None:
+                 payload[key] = value
+         append(new_id, "created", req.actor, payload, orders=directory)
+-    except OrderLogError as exc:
++    except (OrderLogError, PlanError) as exc:
+         return {"ok": False, "error": str(exc)}
+-    return {"ok": True, "task_id": new_id, "to_agent": req.to_agent}
++    except SettingsError as exc:
++        return {"ok": False, "error": f"config_error: {exc}"}
++    return {"ok": True, "task_id": new_id, "to_agent": req.to_agent, "target": target}
+ 
+ 
+```
+
+`lean_herdr/orders/report.py`:
+
+```diff
+@@ -150,5 +150,5 @@ def resolve_agent(
+ 
+ 
+-def order_text(order: Order, *, orders_dir: str | Path) -> str:
++def order_text(order: Order, *, orders_dir: str | Path, cwd: Path | None = None) -> str:
+     """The order as the worker reads it, with its predecessor folded in.
+ 
+@@ -158,8 +158,13 @@ def order_text(order: Order, *, orders_dir: str | Path) -> str:
+     the orchestrator's paraphrase.
+     """
++    # On the call: the target reads the board, and the board's modules reach this one.
++    from lean_herdr.plan.target import place
++
+     lines = [
+         f"{order.id}  [{order.state}]  <- {order.from_agent}",
+         order.description,
+     ]
++    where = place(order, cwd or Path.cwd())
++    lines += [where] if where else []
+     if order.after:
+         previous = fold(read_events(order.after, orders=orders_dir))
+```
+
+`lean_herdr/settings.py`:
+
+```diff
+@@ -262,4 +262,6 @@ def _check_root(table: Any) -> dict[str, Any]:
+     if not isinstance(table, dict):
+         raise SettingsError(f"settings: root is not a table, but {type(table).__name__}")
++    if "land" in table:
++        raise SettingsError("settings: [land] belongs into the vault's config.toml, not here")
+     unknown = sorted(set(table) - set(ROOT_KEYS))
+     if unknown:
+@@ -850,5 +852,5 @@ VAULT_KEYS = ("kind", "model", "effort", "profile", "shares_reviewed_model")
+ #: The tables of the vault's file. `board` is checked where the board is read
+ #: (`board.config`): a broken one must not stop a dispatch.
+-VAULT_TABLES = ("board", "roles")
++VAULT_TABLES = ("board", "land", "roles")
+ 
+ 
+```
+
+`lean_herdr/workspace/checkcmd.py`:
+
+```diff
+@@ -33,4 +33,5 @@ from lean_herdr.adapters.bus import BusError, GitUnusable, canonical_root
+ from lean_herdr.adapters.dialogs import claude_trusts
+ from lean_herdr.orders.orderlog import lean_ctx_config_dir
++from lean_herdr.plan.landcfg import land_settings
+ from lean_herdr.settings import (
+     OPENCODE_CONFIG,
+@@ -673,4 +674,5 @@ def _config_errors(root: Path) -> tuple[list[str], dict[str, Any], bool]:
+         try:
+             data = project_settings(root)
++            land_settings(root.name)
+             for role in dict.fromkeys((*ROLES, *work_roles(data).values())):
+                 cfg = settings_for(role, data)
+@@ -971,5 +973,5 @@ def _check_committed(root: Path, runner: Any) -> str | None:
+     return (
+         f"not committed: {', '.join(missing)} -- a worker's worktree of plan/<slug> "
+-        "branches off main and lacks them; commit them on main"
++        "branches off its target and lacks them; commit them there"
+     )
+ 
+```
+
+The workers:
+
+`lean_herdr/adapters/worktree.py`:
+
+```diff
+@@ -124,5 +124,10 @@ def branch_exists(branch: str, *, cwd: str | Path, runner: Any = subprocess.run)
+ 
+ def ensure_worktree(
+-    branch: str, *, herdr: Herdr, cwd: str | Path, runner: Any = subprocess.run
++    branch: str,
++    *,
++    herdr: Herdr,
++    cwd: str | Path,
++    base: str = "@",
++    runner: Any = subprocess.run,
+ ) -> Path:
+     """The branch's worktree path -- reuse an existing one, otherwise create it.
+@@ -132,5 +137,5 @@ def ensure_worktree(
+     Every other branch that is there stays refused by `wt switch --create`: old commits must
+     not become the base of a new task unseen. No workspace: the pane lands in the run's
+-    workspace (spec A 1), and the worktree is only its cwd.
++    workspace (spec A 1), and the worktree is only its cwd. `base` is what a new branch starts from.
+     """
+     listing = herdr.worktree_list(cwd)
+@@ -142,5 +147,5 @@ def ensure_worktree(
+     of_plan = prefix == "plan" and PLAN_SLUG_RE.fullmatch(slug) is not None
+     there = of_plan and branch_exists(branch, cwd=repo_root, runner=runner)
+-    path = wt_switch(branch, cwd=repo_root, runner=runner, create=not there)
++    path = wt_switch(branch, cwd=repo_root, runner=runner, base=base, create=not there)
+     if path is None:
+         raise WorktrunkMissing(f"wt switch returned no path for {branch}")
+```
+
+`lean_herdr/workers/dispatch.py`:
+
+```diff
+@@ -139,4 +139,6 @@ class DispatchRequest:
+     profile: str | None = None
+     effort: str = ""
++    #: What git starts a new branch from.
++    base: str = "@"
+ 
+ 
+@@ -345,5 +347,5 @@ def dispatch(
+         # checkout, before any pane exists (spec B).
+         try:
+-            target_cwd = ensure_worktree(req.worktree, herdr=herdr, cwd=root)
++            target_cwd = ensure_worktree(req.worktree, herdr=herdr, cwd=root, base=req.base)
+             provision(root, target_cwd, role_files(root, req.role))
+         except WorktrunkMissing:
+@@ -677,5 +679,9 @@ def build_parser() -> argparse.ArgumentParser:
+         "--plan-task", default=None, help="only with `order --plan`: the task number, or branch"
+     )
+-    p.add_argument("--spec", default=None, help="only with `order --step plan`: the spec to plan")
++    p.add_argument(
++        "--spec",
++        default=None,
++        help="the spec to plan: `order --step plan`, and a run's first worker",
++    )
+     return p
+ 
+@@ -845,5 +851,5 @@ def missing_flags(args: argparse.Namespace) -> str | None:
+         ("--step", args.step),
+         ("--plan-task", args.plan_task),
+-        ("--spec", args.spec),
++        ("--spec", args.spec if args.waiting else None),
+     )
+     if stray:
+@@ -899,4 +905,8 @@ def _build(
+     if problem:
+         return {"ok": False, "error": problem}
++    # On the call: the target reads the board, and the board's modules reach this one.
++    from lean_herdr.plan.plan import PlanError
++    from lean_herdr.plan.target import for_worktree
++
+     name = agent_name(args.command, args.worktree, settings=settings)
+     if len(name) > HERDR_NAME_MAX:
+@@ -917,4 +927,8 @@ def _build(
+     # them. Only then can a broken routed table stop the call while no pane
+     # exists yet, instead of costing the answer of a worker already started.
++    try:
++        target, base = for_worktree(root, args.worktree, args.spec)
++    except (PlanError, OrderLogError) as exc:
++        return {"ok": False, "error": str(exc)}
+     checkers = {role_for_work("review", raw), role_for_work("plan-review", raw)}
+     marker = f"[roles.{args.command}]"
+@@ -931,4 +945,5 @@ def _build(
+             profile=args.profile,
+             effort=settings.effort,
++            base=base,
+         ),
+         herdr=Herdr(),
+@@ -946,4 +961,5 @@ def _build(
+         "model": args.model,
+         "effort": settings.effort or None,
++        "target": target,
+     }
+     if notes:
+```
+
+`lean_herdr/workers/awaiting.py`:
+
+```diff
+@@ -288,4 +288,6 @@ def await_task(
+                         description = chosen.order
+                         judged = {"base": chosen.base, "plan": chosen.plan}
++                    elif order.target:
++                        judged = {"base": order.target}
+                     outcome.update(
+                         llm.prereview_result(
+```
+
+The board:
+
+`lean_herdr/board/board.py`:
+
+```diff
+@@ -44,4 +44,6 @@ from lean_herdr.board.todo import Todo, TodoError
+ from lean_herdr.board.vaultfs import VaultError, vault_lock, write_note
+ from lean_herdr.orders.orderlog import OrderLogError, state_dir
++from lean_herdr.plan.landcfg import land_settings
++from lean_herdr.plan.target import tagged
+ from lean_herdr.settings import SettingsError, project_settings
+ from lean_herdr.workers.dispatch import UsageError, _Parser
+@@ -65,4 +67,7 @@ class Pass:
+     #: The tag every card of this board carries.
+     tag: str
++    #: What a card's tag for its branch starts with, and the branch of a card without one.
++    branch_tag: str
++    work: str
+     #: Orders whose log cannot be read: the pass goes on without them.
+     damaged: list[str] = field(default_factory=list)
+@@ -98,4 +103,5 @@ def all_warnings(state: Pass, only: str | None) -> list[str]:
+             if t not in state.todo.cards and _refusal(state.todo, t) is None
+         ]
++    found += _redirected(state, only)
+     # First of all what no run is to blame for: nothing else tells the human.
+     twice = [_double(state, task_id) for task_id in state.doubled]
+@@ -105,4 +111,19 @@ def all_warnings(state: Pass, only: str | None) -> list[str]:
+ 
+ 
++def _redirected(state: Pass, only: str | None) -> list[str]:
++    """Runs whose cards name another branch by now. The recorded target holds to the end."""
++    tags = state.todo.branch_tags(state.branch_tag)
++    named = {
++        slug: tagged(state.runs.tasks.get(slug, ()), tags, state.work)
++        for slug in state.runs.recorded
++        if only in (None, slug)
++    }
++    return [
++        f"target_changed: {slug} stays on {state.runs.recorded[slug]}, its cards name {', '.join(now)}"
++        for slug, now in named.items()
++        if now and now != [state.runs.recorded[slug]]
++    ]
++
++
+ def _refused_lines(todo: Todo) -> list[tuple[tuple[str, ...], str]]:
+     """Each task line that names an id and is no card: its ids, and why. The reason is the
+@@ -141,4 +162,6 @@ def look(
+         today=datetime.now().astimezone().date().isoformat(),
+         tag=paths.tag,
++        branch_tag=paths.branch_tag,
++        work=land_settings(root.name).work,
+         damaged=[view.order.id for view in views if _damaged(view)],
+     )
+@@ -237,5 +260,6 @@ def run_json(run: Run | None) -> dict[str, Any] | None:
+     if run is None:
+         return None
+-    return {key: getattr(run, key) for key in ("slug", "phase", "question", "trouble")}
++    said = {key: getattr(run, key) for key in ("slug", "phase", "question", "trouble")}
++    return {**said, "target": run.into}
+ 
+ 
+```
+
+`lean_herdr/board/columns.py`:
+
+```diff
+@@ -40,6 +40,8 @@ class Run:
+     question: str | None = None
+     trouble: str | None = None
+-    #: `origin/main` is known here. Without it the merge is all lean-herdr can see.
++    #: `origin/<main>` is known here. Without it the merge is all lean-herdr can see.
+     remote: bool = True
++    #: The branch it is merged into.
++    into: str = ""
+ 
+ 
+```
+
+`lean_herdr/board/config.py`:
+
+```diff
+@@ -12,8 +12,10 @@ from lean_herdr.board.vaultfs import VaultError, inside
+ from lean_herdr.settings import SettingsError, vault_dir, vault_tables
+ 
++BRANCH_TAG = "#branch"
++
+ 
+ @dataclass(frozen=True)
+ class BoardPaths:
+-    """The three notes of one board, each inside the vault, and the tag of its cards."""
++    """The three notes of one board, each inside the vault, and the tags of its cards."""
+ 
+     todo: Path
+@@ -21,11 +23,15 @@ class BoardPaths:
+     solo: Path
+     tag: str = TAG
++    #: `<branch_tag>/<branch>` on a card names the branch its run is merged into.
++    branch_tag: str = BRANCH_TAG
+ 
+ 
+-#: The keys every table needs. `tag` may stand beside them.
++#: The keys every table needs, and those that may stand beside them.
+ KEYS = ("todo", "archive", "solo")
++EXTRA = ("tag", "branch_tag")
+ #: One level below `#lh` at most: `tag includes #lh` finds every project, `#lh/<name>` one. Digits
+ #: alone are no tag to Obsidian.
+ _TAG = re.compile(rf"{TAG}(?:/(?=.*[^\d])[\w-]+)?")
++_BRANCH_TAG = re.compile(r"#(?=[^/]*[^\d/])[\w-]+(?:/[\w-]+)*")
+ 
+ 
+@@ -43,7 +49,7 @@ def _boards() -> tuple[Path, Path, dict[str, Any]] | None:
+ 
+ def _paths(vault: Path, path: Path, repo: str, table: object) -> BoardPaths:
+-    if not isinstance(table, dict) or set(table) - {"tag"} != set(KEYS):
++    if not isinstance(table, dict) or set(table) - set(EXTRA) != set(KEYS):
+         raise SettingsError(f"{path}: board.{repo} needs exactly the keys {list(KEYS)}")
+-    notes = {key: value for key, value in table.items() if key != "tag"}
++    notes = {key: value for key, value in table.items() if key not in EXTRA}
+     for key, value in notes.items():
+         if not isinstance(value, str) or not value.endswith(".md"):
+@@ -55,6 +61,12 @@ def _paths(vault: Path, path: Path, repo: str, table: object) -> BoardPaths:
+     if not isinstance(tag, str) or not _TAG.fullmatch(tag):
+         raise SettingsError(f"{path}: board.{repo}.tag: {tag!r} is neither {TAG} nor {TAG}/<name>")
++    branch_tag = table.get("branch_tag", BRANCH_TAG)
++    of_family = isinstance(branch_tag, str) and f"{branch_tag}/".startswith(f"{TAG}/")
++    if not isinstance(branch_tag, str) or not _BRANCH_TAG.fullmatch(branch_tag) or of_family:
++        raise SettingsError(
++            f"{path}: board.{repo}.branch_tag: {branch_tag!r} is no tag, or one of {TAG}"
++        )
+     found = {key: inside(vault, "", value.split("/")) for key, value in notes.items()}
+-    return BoardPaths(**found, tag=tag)
++    return BoardPaths(**found, tag=tag, branch_tag=branch_tag)
+ 
+ 
+```
+
+`lean_herdr/board/overview.py`:
+
+```diff
+@@ -52,4 +52,5 @@ def _row(task_id: str, **known: Any) -> dict[str, Any]:
+             "step",
+             "plan_task",
++            "target",
+             "to_agent",
+             "model",
+@@ -80,4 +81,5 @@ def view_of(task_id: str, *, orders_dir: Path, agents: frozenset[str] | None) ->
+         step=order.step,
+         plan_task=order.plan_task,
++        target=order.target,
+         to_agent=order.to_agent,
+         model=order.model,
+```
+
+`lean_herdr/board/runs.py`:
+
+```diff
+@@ -1,11 +1,10 @@
+ """The plan runs behind the cards: which tasks a run works on, and which column fits it.
+ 
+-A run names its tasks in the frontmatter of its spec, read from `main` (spec 4). Its state is
+-what `plan next` answers, plus whether `main` and `origin/main` carry the plan. No network.
++A run names its tasks in the frontmatter of its spec, read from its target or from `work`. Its
++state is what `plan next` answers, plus whether `origin/<main>` carries the plan. No network.
+ """
+ 
+ from __future__ import annotations
+ 
+-import re
+ import subprocess
+ import time
+@@ -19,13 +18,12 @@ from lean_herdr.board.overview import OrderView
+ from lean_herdr.board.texts import clean, texts
+ from lean_herdr.orders.orders import PLAN_SLUG_RE
+-from lean_herdr.plan.plan import plan_path, run_git, show
++from lean_herdr.plan.landcfg import land_settings
++from lean_herdr.plan.plan import plan_path, run_git, show, spec_tasks
+ from lean_herdr.plan.plancmd import next_answer
++from lean_herdr.plan.target import of_run, read_spec
+ 
+-REMOTE_MAIN = "refs/remotes/origin/main"
+ #: How long reading the runs may wait for git and lean-md, all calls of one pass together.
+ RUNS_TIMEOUT_S = 4.0
+ 
+-_ITEM = re.compile(r"\s*-\s+(.+)")
+-
+ 
+ @dataclass
+@@ -44,4 +42,6 @@ class Runs:
+     tasks: dict[str, tuple[str, ...]] = field(default_factory=dict)
+     no_tasks: dict[str, str] = field(default_factory=dict)
++    #: slug -> the recorded target of a run that is not merged yet.
++    recorded: dict[str, str] = field(default_factory=dict)
+ 
+     def is_unknown(self, task_id: str) -> bool:
+@@ -73,28 +73,4 @@ class _Budget:
+ 
+ 
+-def spec_tasks(text: str) -> tuple[str, ...]:
+-    """`tasks` out of a spec's frontmatter: `[a-1, b-2]`, or one `- a-1` per line."""
+-    lines = text.removeprefix("\ufeff").splitlines()
+-    if not lines or lines[0].rstrip() != "---":
+-        return ()
+-    head = []
+-    for line in lines[1:]:
+-        if line.rstrip() == "---":
+-            break
+-        head.append(line)
+-    at = next((n for n, line in enumerate(head) if line.startswith("tasks:")), None)
+-    if at is None:
+-        return ()
+-    value = head[at].removeprefix("tasks:").partition(" #")[0].strip()
+-    found = value.strip("[]").split(",") if value else []
+-    if not value:
+-        for line in head[at + 1 :]:
+-            item = _ITEM.fullmatch(line)
+-            if item is None:
+-                break
+-            found.append(item[1])
+-    return tuple(dict.fromkeys(filter(None, (name.strip().strip("\"'") for name in found))))
+-
+-
+ def question_of(view: OrderView) -> str | None:
+     """What the worker asks, while the order waits for the answer. Not the newest message: a
+@@ -135,8 +111,11 @@ def read_run(
+     *,
+     root: Path,
+-    remote: bool,
++    remote: str | None,
+     runner: Any,
+ ) -> Run | str:
+-    """The state of one run, `views` oldest first -- or why there is no saying."""
++    """The state of one run, `views` oldest first -- or why there is no saying.
++
++    `remote` is git's name for `origin/<main>`; None: this machine knows none.
++    """
+     words = texts()["phase"]
+     answer, plan = next_answer(root, slug, data, [v.order for v in views], runner=runner)
+@@ -144,7 +123,7 @@ def read_run(
+         return str(answer["error"])
+     if answer.get("done"):
+-        pushed = remote and show(root, REMOTE_MAIN, plan_path(slug), runner=runner) is not None
++        pushed = remote and show(root, remote, plan_path(slug), runner=runner) is not None
+         target, phase = (DONE, words["pushed"]) if pushed else (ACCEPTANCE, words["merged"])
+-        return Run(slug, target, phase, remote=remote)
++        return Run(slug, target, phase, remote=remote is not None, into=answer["target"])
+     question = next((q for q in map(question_of, reversed(views)) if q is not None), None)
+     trouble = next((t for v in reversed(views) if v.order.is_open and (t := trouble_of(v))), None)
+@@ -160,5 +139,6 @@ def read_run(
+         question,
+         trouble,
+-        remote,
++        remote is not None,
++        answer["target"],
+     )
+ 
+@@ -185,9 +165,12 @@ def read_runs(
+     budget = _Budget(runner, RUNS_TIMEOUT_S, now)
+     late = f"git and lean-md took longer than {RUNS_TIMEOUT_S:g} s"
+-    ref = run_git(root, "rev-parse", "--verify", "--quiet", REMOTE_MAIN, runner=budget)
+-    remote = ref is not None and ref.returncode == 0
++    cfg = land_settings(root.name)
++    remote = f"refs/remotes/origin/{cfg.main}"
++    ref = run_git(root, "rev-parse", "--verify", "--quiet", remote, runner=budget)
++    known = remote if ref is not None and ref.returncode == 0 else None
+     for slug, mine in sorted(grouped.items(), key=lambda kv: kv[1][0].order.id, reverse=True):
+         spec = next((v.order.spec for v in reversed(mine) if v.order.spec), None)
+-        text = show(root, "main", spec, runner=budget) if spec else None
++        target = of_run([v.order for v in mine], cfg)
++        text = read_spec(root, spec, target.spec_in, runner=budget) if spec else None
+         if budget.expired:
+             found.unsure = True
+@@ -197,9 +180,9 @@ def read_runs(
+         found.tasks[slug] = tasks
+         if not tasks:
+-            found.no_tasks[slug] = f"no_tasks: {slug}: {_no_tasks(spec, text)}"
++            found.no_tasks[slug] = f"no_tasks: {slug}: {_no_tasks(spec, text, target.spec_in)}"
+         new = [t for t in tasks if t not in found.by_task and t not in found.unknown]
+         if not new:
+             continue
+-        run = read_run(slug, mine, data, root=root, remote=remote, runner=budget)
++        run = read_run(slug, mine, data, root=root, remote=known, runner=budget)
+         if budget.expired:
+             run = late
+@@ -209,11 +192,13 @@ def read_runs(
+         else:
+             found.by_task.update(dict.fromkeys(new, run))
++            if run.target in (WORKING, PREPUSH) and any(v.order.target for v in mine):
++                found.recorded[slug] = run.into
+     return found
+ 
+ 
+-def _no_tasks(spec: str | None, text: str | None) -> str:
++def _no_tasks(spec: str | None, text: str | None, refs: Sequence[str]) -> str:
+     if spec is None:
+         return "no order of this run names a spec"
+     if text is None:
+-        return f"main carries no {spec}"
++        return f"no {spec} on {' or '.join(refs)}"
+     return f"{spec} names no tasks in its frontmatter"
+```
+
+`lean_herdr/board/todo.py`:
+
+```diff
+@@ -161,4 +161,21 @@ class Todo:
+     # -- changes of one card -------------------------------------------------------
+ 
++    def branch_tags(self, prefix: str) -> dict[str, tuple[str, ...]]:
++        """The branches each card's tags `<prefix>/<branch>` name. A code span only quotes."""
++        tag = re.compile(rf"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|(?<!\S){re.escape(prefix)}/([\w/-]+)")
++        return {
++            task_id: tuple(
++                sorted(
++                    {
++                        name
++                        for card in twins
++                        for found in tag.finditer(self._lines[card.start])
++                        if found[2] and (name := found[2].strip("/"))
++                    }
++                )
++            )
++            for task_id, twins in self._twins.items()
++        }
++
+     def _line(self, task_id: str) -> str:
+         return self._lines[self.cards[task_id].start]
+```
+
+### Step 3 — role, hook and documentation
+
+`lean_herdr/templates/roles/orchestrator.md`:
+
+```diff
+@@ -21,5 +21,5 @@ other way.
+ ### 1. Build the worker
+ 
+-    lean-herdr dispatch --work <work> [--worktree <branch>] [--profile <p>]
++    lean-herdr dispatch --work <work> [--worktree <branch>] [--spec <path>] [--profile <p>]
+ 
+ `<work>` names the kind of work, not who does it: `implement` for the code,
+@@ -28,5 +28,10 @@ and with which prompt. You pass no role name and no prompt file.
+ 
+ The output is one JSON line. Read `ok`, never the exit code. On success it
+-carries `pane`, `agent_id`, `agent` and `role`.
++carries `pane`, `agent_id`, `agent`, `role` and `target`.
++
++`target` is the branch the work is merged into. You take it from the answer of `dispatch` or of
++`plan next`; you never choose it and never read the todo for it. `--spec` goes with the first worker
++of a plan alone: its cards name the target. `branch_conflict` and `no_target_branch` mean the plan
++does not start: report them, and create no branch.
+ 
+ ### 2. Create the order
+@@ -215,5 +220,5 @@ you only notice in operation.
+        `lean-herdr plan next | show`.
+     3. wt -C <path> step squash --stage none --yes
+-    4. wt -C <path> merge main --yes --no-commit --no-remove
++    4. wt -C <path> merge <target> --yes --no-commit --no-remove
+     5. lean-herdr dispatch close --worktree <branch>
+     6. wt -C <repo_root> remove <branch> --yes
+@@ -221,8 +226,8 @@ you only notice in operation.
+ **`--no-commit` skips the commit AND the squash.** That is why step 3 is not
+ a luxury: it is the only place the squash still happens, and from two commits
+-on the squashed message is the one that lands in `main` (with exactly one,
++on the squashed message is the one that lands in the target (with exactly one,
+ `wt` leaves the worker's message alone and says so). What `--no-commit` buys
+ is step 4's refusal: if anything unfinished is left in the worktree -- an
+-untracked file git does not ignore included -- the merge stops before `main`
++untracked file git does not ignore included -- the merge stops before the target
+ moves at all. It skips the commit, not the gates — the `pre-merge` hook still
+ runs and its exit code still reaches you.
+@@ -233,5 +238,5 @@ own error text. The panes still standing are wanted: they are exactly the
+ state in which a human can look at what the squash or the merge would not take.
+ 
+-**If step 5 fails, `main` is merged and the worker's panes still stand.** Do
++**If step 5 fails, the merge is done and the worker's panes still stand.** Do
+ not run step 6 -- the panes would lose their cwd. Set `esc=` and escalate with
+ the answer's own text. `open_orders` names orders still open to the branch's
+@@ -240,5 +245,5 @@ human decides whether they end. `no_herdr_server` means herdr gave no answer
+ to `agent list`: nothing was closed, and the panes stand exactly as before.
+ 
+-**If step 6 fails, `main` is merged.** Report `wt`'s own error text; never
++**If step 6 fails, the merge is done.** Report `wt`'s own error text; never
+ remove with `--force`. The removal runs in the background -- do not check for
+ it.
+@@ -246,5 +251,5 @@ it.
+ **`-C <path>` is not optional, it is the safeguard.** `wt merge <X>` merges
+ the CURRENT worktree INTO X. You stand in the main checkout: without `-C` you
+-drive `main` onto the feature branch — with exit 0 and without a warning.
++drive the checked-out branch onto the feature branch — with exit 0 and without a warning.
+ Never call `wt merge` with the source branch as its argument.
+ 
+@@ -278,5 +283,5 @@ The loop is not polling — every turn of it waits inside `dispatch --await`.
+        await     -> only step c, with the `task_id` from the answer
+        otherwise:
+-       a  lean-herdr dispatch --work <work> --worktree plan/<slug>
++       a  lean-herdr dispatch --work <work> --worktree plan/<slug> [--spec <path>]
+        b  lean-herdr dispatch order --to <agent> --plan <slug> --step <step> \
+             [--plan-task <task>] [--spec <path>] [--after o-…] \
+@@ -290,5 +295,5 @@ The loop is not polling — every turn of it waits inside `dispatch --await`.
+ - `work`, `step`, `task` and `after` come from the answer of step 1, verbatim. On an `await`
+   answer `step` is itself `"await"` — the step actually being waited for is named `of`.
+-  `--spec` goes only with `--step plan`: in round 1 the path the human gave you; from round 2
++  `--spec` goes only with the step `plan`, on a and on b: in round 1 the path the human gave you; from round 2
+   on, the `spec` field the answer itself carries (`plan next` echoes the last plan order's
+   spec, so you never have to remember the path yourself).
+@@ -312,5 +317,5 @@ The loop is not polling — every turn of it waits inside `dispatch --await`.
+ 
+     1. herdr worktree list --cwd <repo_root> -> `path` of plan/<slug>
+-    2. wt -C <path> merge main --yes --no-commit --no-remove
++    2. wt -C <path> merge <target> --yes --no-commit --no-remove
+     3. lean-herdr dispatch close --worktree plan/<slug>
+     4. wt -C <repo_root> remove plan/<slug> --yes
+@@ -395,6 +400,7 @@ the human explicitly asks for it.
+ 
+ lean-herdr moves the cards of a run by itself. It knows them from the frontmatter of the run's
+-spec on `main`, `tasks: [b-12, e-5]`. A warning `no_tasks` or `unknown_task` stops nothing: tell the
+-human which spec or id it names. The same goes for every other warning about the board.
++spec, `tasks: [b-12, e-5]`. A warning `no_tasks` or `unknown_task` stops nothing: tell the
++human which spec or id it names. `target_changed` means a card names another branch by now: the run
++keeps its target. The same goes for every other warning about the board.
+ 
+ Asked which tasks are open, begun or done, or what a task waits for, answer from this command and
+```
+
+`lean_herdr/templates/wt.toml`:
+
+```diff
+@@ -12,9 +12,9 @@ test = "{{lean-herdr:test}}"
+ lint = "{{lean-herdr:lint}}"
+ 
+-# post-merge reinstalls the snapshot once a merge lands on main, so the
+-# `lean-herdr` on the PATH follows main. A merge into any other branch leaves
++# post-merge reinstalls the snapshot once a merge lands on dev, so the
++# `lean-herdr` on the PATH follows dev, the work branch of this repository. A merge into any other branch leaves
+ # the installed tool alone -- INSTALL.md, Updating, says why it is not automatic.
+ [post-merge]
+-snapshot = 'if [ "$(git rev-parse --abbrev-ref HEAD)" = main ]; then uv tool install --reinstall "lean-herdr @ git+file://$PWD@main"; fi'
++snapshot = 'if [ "$(git rev-parse --abbrev-ref HEAD)" = dev ]; then uv tool install --reinstall "lean-herdr @ git+file://$PWD@dev"; fi'
+ 
+ # Appended to worktrunk's own commit prompt -- we write no template of our
+```
+
+`README.md`:
+
+```diff
+@@ -38,5 +38,5 @@ One task, start to finish:
+    reject, never approve.
+ 5. The reviewer runs on the same branch (`--work review`). On `result` the orchestrator
+-   squashes and merges into `main` with `wt merge --no-remove`, whose pre-merge gate runs
++   squashes and merges into the [work branch](#the-work-branch) with `wt merge --no-remove`, whose pre-merge gate runs
+    the project's test and lint commands. Only then does `lean-herdr dispatch close
+    --worktree <branch>` close the branch's panes, and only after that does `wt remove`
+@@ -64,5 +64,5 @@ A spec becomes a plan, and the plan runs task by task, serially, on one branch `
+ 4. Per task: `implement` on the work its `route` names, then `review` of exactly that task's
+    change -- `wt step diff` from the head the task started on.
+-5. A review of the whole branch, then the merge into `main`, without a squash: every task
++5. A review of the whole branch, then the merge into the run's target, without a squash: every task
+    commit passed its own review. The teardown keeps the same order: merge, close the
+    branch's panes, remove the worktree.
+@@ -79,6 +79,7 @@ Commit it on `plan/<slug>`, approve it, and tell the orchestrator "Run plan `<sl
+ The approval goes into the order log as a completed plan order, and `plan next` starts at task 1. It
+ is refused while the branch or the plan on it is missing (`no_branch`, `no_plan`), `plan check` finds
+-errors (`check_failed`, with the errors), `main` does not carry the spec (`no_spec`), the slug has
+-other orders than approvals (`orders_exist`) or `main` already carries the plan (`plan_merged`).
++errors (`check_failed`, with the errors), neither the run's target nor the work branch carries the spec
++(`no_spec`), the slug has other orders than approvals (`orders_exist`), the target already carries the
++plan (`plan_merged`) or there is no single target (`branch_conflict`, `no_target_branch`).
+ `git_failed` says nothing about any of them: git gave no answer in time or failed itself, so run the
+ command again. When
+@@ -95,4 +96,27 @@ the order with the `task_id` of that answer, then approve the plan again:
+     lean-herdr plan adopt <slug> --spec docs/specs/<…>.md
+ 
++### The work branch
++
++Without a word from you everything starts from `main` and is merged into `main`. The vault's
++`config.toml` names other branches, never the repository's, where a run could write it:
++
++    [land.<repo>]                # <repo>: the directory name of the main checkout
++    work = "dev"                 # where finished work is merged to
++    main = "main"                # what a release goes to
++
++Every run has one target: the branch it starts from and is merged into. It is `work`, unless the cards
++its spec names carry a tag `#branch/<name>`; the name may contain slashes. `branch_tag` in
++`[board.<repo>]` replaces `#branch`. A card with two such tags, or cards of one run with different
++targets, are a `branch_conflict`; a branch that does not exist is `no_target_branch`. Neither run
++starts, and lean-herdr never creates the target.
++
++The run's first order records the target, and it holds to the end. A tag you change later moves
++nothing: the board warns with `target_changed`. A run from before this record counts as merged once
++`work` or `main` carries its plan. The spec is read from the target, then from `work`; when the target
++lacks it, the first `plan brief` puts it into the worktree and the run commits it.
++
++Every order names the branch, the target and the worktree to its worker. `dispatch`, `plan next`,
++`overview` and `board list` answer the target, too. An order without a plan has the target `work`.
++
+ ### Dialogs in worker panes
+ 
+@@ -298,5 +322,5 @@ pre-review itself -- no key, timeout, an unresolvable worktree -- is
+ 
+ An order of a plan gives the judge a sharper picture: a `plan` order is judged against the
+-spec, read from `main`, and the plan rules; an `implement` order of a task against that
++spec and the plan rules; an `implement` order of a task against that
+ task's rendered phase, on the diff since the task's own `report start` head. By hand:
+ `lean-herdr llm prereview --base <sha>`, and `--plan` for the plan prompt.
+@@ -356,4 +380,5 @@ repository, by the name of its directory:
+     solo = "Project/Single orders.md"   # written whole by lean-herdr
+     tag = "#lh/<name>"                  # optional; without it `#lh`
++    branch_tag = "#branch"              # optional; see The work branch
+ 
+ The three paths are required, and all of them lie in the vault. `tag` is `#lh` or exactly one level
+@@ -361,6 +386,6 @@ below it, `#lh/<name>`: letters, digits, `-` and `_`, and not digits alone. Crea
+ enter the table; it may be empty. While it is missing, every pass warns (`ids_unreadable`) and `board
+ add` refuses. A repository without a table has
+-no board, and that is no error. A run names its tasks in the frontmatter of its spec, as `main`
+-carries it: `tasks: [b-12, e-5]`. When it names none, or one the todo does not have, the answers about
++no board, and that is no error. A run names its tasks in the frontmatter of its spec:
++`tasks: [b-12, e-5]`. When it names none, or one the todo does not have, the answers about
+ that run say so (`no_tasks`, `unknown_task`): a write to one of its orders, `plan next` and `dispatch
+ close`. A run that cannot be read is `run_unknown`: its cards keep their column and the lines below
+@@ -381,5 +406,5 @@ backticks or double quotes is only quoted and counts for neither; single quotes
+ | `working` | `[/]` | nothing | lean-herdr, or you without a run |
+ | `prepush` | `[p]` | `plan next` answers `merge` | lean-herdr |
+-| `acceptance` | `[a]` | `main` carries the plan, `origin/main` does not | lean-herdr |
++| `acceptance` | `[a]` | the run's target carries the plan, `origin/main` does not | lean-herdr |
+ | `done` | `[x]` | `origin/main` carries the plan; without a run nothing | lean-herdr, or you without a run |
+ | `dropped` | `[-]` | a line with the reason below the task | you |
+@@ -389,6 +414,6 @@ which `board move` takes as well (`[columns]`), and how the done-when line and t
+ reason start (`[todo]`).
+ 
+-`origin/main` is read as this machine knows it, without the network. Your push is the acceptance: the
+-next pass moves the card to `done` and dates it. In a repository without an `origin/main` you move it
++`origin/main` is read as this machine knows it, without the network. `main` is here the
++branch `[land.<repo>]` names. Your push is the acceptance: the next pass moves the card to `done` and dates it. In a repository without an `origin/main` you move it
+ yourself.
+ 
+@@ -702,6 +727,6 @@ and lean-md refreshes only the seeds nobody edited. `--lang python`, the default
+ the only choice, names the language of the plan files.
+ 
+-Commit what `init` wrote, on `main`, before the first plan run: a worker renders its brief
+-in a worktree of `plan/<slug>`, which branches off `main`.
++Commit what `init` wrote, on the [work branch](#the-work-branch), before the first plan run: a worker renders its brief
++in a worktree of `plan/<slug>`, which branches off the run's target.
+ 
+ `lean-herdr workspace check` answers, without starting or writing anything,
+```
+
+`INSTALL.md`:
+
+```diff
+@@ -230,6 +230,7 @@ opencode pane with `opencode_no_server`. Keep it out of the profiles the panes i
+ ## Updating
+ 
+-`lean-herdr` on the PATH is a snapshot of `main`, not this checkout. After a
+-merge, take the new snapshot on purpose -- nothing reinstalls itself:
++`lean-herdr` on the PATH is a snapshot, not this checkout. In this repository the hook in
++`.config/wt.toml` installs `dev` after every `wt merge` into it. Everywhere else nothing reinstalls
++itself; take a snapshot of the branch you want on purpose:
+ 
+     uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@main"
+```
+
+Run: `uv run lean-herdr workspace init --update` — Expected: it writes `.config/wt.toml` and
+`.lean-ctx/lean-herdr/roles/orchestrator.md` and refreshes `.lean-ctx/lean-herdr/templates.lock.json`.
+
+Run: `uv run pytest tests/test_target.py tests/test_plancmd.py tests/test_adopt.py tests/test_board_runs.py tests/test_dispatch.py tests/test_templates.py`
+— Expected: PASS.
+
+### Last step -- gate and commit
+
+Beside the recipe's gate the spec asks for two more, both clean:
+`uv run ruff format --check` and `uv run ty check`.
+
+@call verify(.config/wt.toml .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/adapters/worktree.py lean_herdr/board/board.py lean_herdr/board/columns.py lean_herdr/board/config.py lean_herdr/board/overview.py lean_herdr/board/runs.py lean_herdr/board/todo.py lean_herdr/orders/ordercmd.py lean_herdr/orders/orders.py lean_herdr/orders/report.py lean_herdr/plan/adopt.py lean_herdr/plan/landcfg.py lean_herdr/plan/plan.py lean_herdr/plan/plancmd.py lean_herdr/plan/target.py lean_herdr/settings.py lean_herdr/templates/roles/orchestrator.md lean_herdr/templates/wt.toml lean_herdr/workers/awaiting.py lean_herdr/workers/dispatch.py lean_herdr/workspace/checkcmd.py tests/test_adopt.py tests/test_board.py tests/test_board_list.py tests/test_board_runs.py tests/test_checkcmd_lean_md.py tests/test_config_files.py tests/test_dispatch.py tests/test_dispatch_uncovered_paths.py tests/test_overview.py tests/test_plancmd.py tests/test_role_prohibitions.py tests/test_target.py)
+@call gate(.config/wt.toml .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/adapters/worktree.py lean_herdr/board/board.py lean_herdr/board/columns.py lean_herdr/board/config.py lean_herdr/board/overview.py lean_herdr/board/runs.py lean_herdr/board/todo.py lean_herdr/orders/ordercmd.py lean_herdr/orders/orders.py lean_herdr/orders/report.py lean_herdr/plan/adopt.py lean_herdr/plan/landcfg.py lean_herdr/plan/plan.py lean_herdr/plan/plancmd.py lean_herdr/plan/target.py lean_herdr/settings.py lean_herdr/templates/roles/orchestrator.md lean_herdr/templates/wt.toml lean_herdr/workers/awaiting.py lean_herdr/workers/dispatch.py lean_herdr/workspace/checkcmd.py tests/test_adopt.py tests/test_board.py tests/test_board_list.py tests/test_board_runs.py tests/test_checkcmd_lean_md.py tests/test_config_files.py tests/test_dispatch.py tests/test_dispatch_uncovered_paths.py tests/test_overview.py tests/test_plancmd.py tests/test_role_prohibitions.py tests/test_target.py)
+@call commit(".config/wt.toml .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/adapters/worktree.py lean_herdr/board/board.py lean_herdr/board/columns.py lean_herdr/board/config.py lean_herdr/board/overview.py lean_herdr/board/runs.py lean_herdr/board/todo.py lean_herdr/orders/ordercmd.py lean_herdr/orders/orders.py lean_herdr/orders/report.py lean_herdr/plan/adopt.py lean_herdr/plan/landcfg.py lean_herdr/plan/plan.py lean_herdr/plan/plancmd.py lean_herdr/plan/target.py lean_herdr/settings.py lean_herdr/templates/roles/orchestrator.md lean_herdr/templates/wt.toml lean_herdr/workers/awaiting.py lean_herdr/workers/dispatch.py lean_herdr/workspace/checkcmd.py tests/test_adopt.py tests/test_board.py tests/test_board_list.py tests/test_board_runs.py tests/test_checkcmd_lean_md.py tests/test_config_files.py tests/test_dispatch.py tests/test_dispatch_uncovered_paths.py tests/test_overview.py tests/test_plancmd.py tests/test_role_prohibitions.py tests/test_target.py", "feat: give every run a target branch")
+@phase-end
+
+@phase "task-4"
 @call route(implement, core, ".lean-ctx/lean-herdr/claude/builder.json .lean-ctx/lean-herdr/claude/lite.json .lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/claude/plan-reviewer.json .lean-ctx/lean-herdr/claude/plan-writer.json .lean-ctx/lean-herdr/claude/reviewer.json .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/cli.py lean_herdr/safety/guard.py lean_herdr/safety/shellwords.py lean_herdr/templates/claude/builder.json lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/claude/plan-reviewer.json lean_herdr/templates/claude/plan-writer.json lean_herdr/templates/claude/reviewer.json lean_herdr/workspace/checkcmd.py lean_herdr/workspace/envcheck.py tests/test_config_files.py tests/test_guard.py")
-## Task 3: guard for agents (spec section 4)
+## Task 4: guard for agents (spec section 4)
 
 **Interfaces — Produces:** `lean-herdr guard [orchestrator]`, a `PreToolUse` hook that reads the call
 on stdin; `safety/shellwords.py` `programs(line)`; `safety/guard.py` `refusal(line, role) -> str | None`;
@@ -1618,6 +3772,10 @@ on stdin; `safety/shellwords.py` `programs(line)`; `safety/guard.py` `refusal(li
 - Judged is the program that starts, behind `cd … &&`, `env`, `bash -c` and the like. The same words
   inside a message are no command.
 - A line that cannot be taken apart is refused only when it contains one of the locked words.
+- The orchestrator keeps `wt merge` for single orders, with a plain branch name as its target: without
+  one, and behind `^`, `-` or `@`, `wt` may pick `main`. `main` itself is refused while `work` is
+  another branch. When `[land.<repo>]` cannot be read, the merge is refused, too.
+- `release` is locked here already; task 6 builds it.
 - The hook fails closed: without `lean-herdr` on the PATH it exits 2 and says to repeat the call.
 - `lite.json` is this repository's own file; `init` does not ship it. Edit it by hand.
 - Your own session keeps the settings it started with. Do not try the new lock out with a real push:
@@ -1639,10 +3797,20 @@ New file `tests/test_guard.py`:
 
     from lean_herdr import cli
     from lean_herdr.safety import guard
-    from lean_herdr.safety.guard import HOOKS, HUMAN, LANDING, PUSH, UNREADABLE, refusal
+    from lean_herdr.safety.guard import (
+        HOOKS,
+        HUMAN,
+        LANDING,
+        MAIN,
+        PUSH,
+        TARGET,
+        UNREADABLE,
+        refusal,
+    )
     from lean_herdr.workspace.envcheck import GUARDED_TOOLS, guard_warnings
     from lean_herdr.workspace.initcmd import workspace_init
     from lean_herdr.workspace.templating import LAYOUT
+    from tests.doubles import write_vault
 
     ROOT = Path(__file__).parents[1]
     ORCH = "orchestrator"
@@ -1682,6 +3850,7 @@ New file `tests/test_guard.py`:
         ("lean-herdr plan land shop --approve abc", HUMAN),
         ("lean-herdr plan land --approve=abc shop", HUMAN),
         ("lean-herdr plan land shop --app abc", HUMAN),
+        ("lean-herdr release dev --title x --approve abc", HUMAN),
         ("git commit --no-verify -m x", HOOKS),
         ("git commit --no-veri -m x", HOOKS),
         ("git commit -n -m x", HOOKS),
@@ -1708,8 +3877,12 @@ New file `tests/test_guard.py`:
     ORCH_ALONE = [
         "lean-herdr plan land shop",
         "cd /x && lean-herdr plan land shop",
-        "wt merge main --yes --no-commit --no-remove",
-        "wt -C /x merge main",
+        "lean-herdr release dev --title x",
+    ]
+    MERGES = [
+        "wt merge dev --yes --no-commit --no-remove",
+        "wt -C /x merge dev",
+        "wt merge --stage none --no-remove feat/x",
     ]
 
     ALLOWED = [
@@ -1754,6 +3927,34 @@ New file `tests/test_guard.py`:
         assert refusal(line, "builder") == LANDING
         assert refusal(line + " 'open", ORCH) is None
         assert refusal(line + " 'open", "builder") == UNREADABLE
+
+
+    @pytest.fixture
+    def work(monkeypatch, tmp_path):
+        """This repository with `dev` as its work branch."""
+        monkeypatch.setattr("lean_herdr.adapters.bus.canonical_root", lambda: tmp_path / "repo")
+        return write_vault(monkeypatch, tmp_path, "[land.repo]\nwork = 'dev'\n")
+
+
+    @pytest.mark.parametrize("line", MERGES)
+    def test_the_orchestrator_merges_into_a_named_branch_alone(work, line):
+        assert refusal(line, ORCH) is None
+        assert refusal(line, "builder") == LANDING
+        assert refusal(line + " 'open", ORCH) == UNREADABLE
+
+
+    @pytest.mark.parametrize("target", ["", "--yes", "^", "-", "@", "/repo", "-C /x", "$X"])
+    def test_a_merge_without_a_plain_target_is_refused(work, target):
+        assert refusal(f"wt merge {target}", ORCH) in (TARGET, UNREADABLE)
+
+
+    @pytest.mark.parametrize("target", ["main", "--yes main", "refs/heads/main", "--stage none main"])
+    def test_no_merge_reaches_main_beside_a_work_branch(work, target):
+        assert refusal(f"wt -C /x merge {target} --no-remove", ORCH) == MAIN
+        work.write_text("", encoding="utf-8")
+        assert refusal(f"wt -C /x merge {target} --no-remove", ORCH) is None, "main is the work branch"
+        work.write_text("[land.repo]\nwork = 1\n", encoding="utf-8")
+        assert "cannot tell" in str(refusal(f"wt merge {target}", ORCH))
 
 
     @pytest.mark.parametrize("role", [ORCH, "builder"])
@@ -1865,7 +4066,7 @@ New file `tests/test_guard.py`:
 `tests/test_config_files.py`:
 
 ```diff
-@@ -100,5 +100,5 @@ def test_install_names_every_runtime_dependency():
+@@ -106,5 +106,5 @@ def test_install_names_every_runtime_dependency():
          "`lean-md` >= 0.2.4",
          "pylsp",
 -        "eleven verbs",
@@ -2207,6 +4408,9 @@ New file `lean_herdr/safety/guard.py`:
     _HOOKS_PATH = "core.hookspath"
     _GIT_VALUED = "-C -c --git-dir --work-tree --namespace --config-env --attr-source"
     _WT_VALUED = "-C --config --config-set"
+    _MERGE_VALUED = f"{_WT_VALUED} -b --branch --stage --format"
+    #: A plain branch name. `^`, `-`, `@` and a path name one, too, but not for whoever reads this.
+    _BRANCH = re.compile(r"[A-Za-z0-9_][\w./-]*")
     #: `git commit`'s options with a value: the next word is text, whatever it looks like.
     _COMMIT_VALUED = (
         "--message --file --author --date --fixup --squash --trailer --template --cleanup "
@@ -2214,18 +4418,23 @@ New file `lean_herdr/safety/guard.py`:
     )
 
     PUSH = (
-        "agents do not push. The orchestrator brings a finished plan to main and to GitHub with "
+        "agents do not push. The orchestrator brings a finished plan to its target and to GitHub with "
         "`lean-herdr plan land <slug>`; every other role ends with `lean-herdr report done`."
     )
     HUMAN = "only the human runs it. Report what needs the approval, then wait."
     HOOKS = "the hooks stay on. Run the command without that, and fix what the hook reports."
     LANDING = "only the orchestrator merges. End your order with `lean-herdr report done`."
+    TARGET = (
+        "name the branch it merges into: `wt -C <path> merge <target> …`, with the `target` that "
+        "`lean-herdr dispatch` answered."
+    )
+    MAIN = "work reaches this branch only through `lean-herdr release`, which the human approves."
     UNREADABLE = (
         "this line does not come apart, and it holds a refused word. Write it more simply: one "
         "command per call, and a long text in a file or in a quoted here-document."
     )
 
-    _WORDS = r"push|adopt|--approve|--no-verify|--no-hooks|core\.hookspath|uninstall"
+    _WORDS = r"push|adopt|merge|--approve|--no-verify|--no-hooks|core\.hookspath|uninstall"
     _COMMIT_N = r"|commit\b[^\n]*\s-[a-z]*n"
 
 
@@ -2278,22 +4487,41 @@ New file `lean_herdr/safety/guard.py`:
         if "--no-hooks" in own or "--no-verify" in own:
             return HOOKS
         at = behind_options(args, 0, _WT_VALUED)
-        if args[at : at + 1] == ["merge"] and role != ORCHESTRATOR:
-            return LANDING
+        if args[at : at + 1] == ["merge"]:
+            return _wt_merge(args[at + 1 :]) if role == ORCHESTRATOR else LANDING
         if args[at : at + 1] == ["step"]:
             at = behind_options(args, at + 1, _WT_VALUED)
             return PUSH if args[at : at + 1] == ["push"] else None
         return None
 
 
+    def _wt_merge(args: list[str]) -> str | None:
+        """The orchestrator's merge of a single order. Without a target `wt` takes the default branch."""
+        at, target = 0, ""
+        while at < len(args) and not target:
+            at = behind_options(args, at, _MERGE_VALUED)
+            target = args[at] if at < len(args) else ""
+            at += 1
+        if not _BRANCH.fullmatch(target):
+            return TARGET
+        # On the call: only this one command needs the vault, and the guard runs before every other.
+        from lean_herdr.adapters.bus import canonical_root
+        from lean_herdr.plan.landcfg import land_settings
+
+        try:
+            cfg = land_settings(canonical_root().name)
+        except Exception as exc:  # noqa: BLE001 -- unknown branches are no permission
+            return f"cannot tell the main branch of this repository: {exc}"
+        name = target.removeprefix("refs/").removeprefix("heads/")
+        return MAIN if name == cfg.main != cfg.work else None
+
+
     def _lean_herdr(args: list[str], role: str) -> str | None:
-        if args[:1] != ["plan"]:
-            return None
-        if args[1:2] == ["adopt"]:
+        if args[:2] == ["plan", "adopt"]:
             return HUMAN
-        if args[1:2] != ["land"]:
+        if args[:1] != ["release"] and args[:2] != ["plan", "land"]:
             return None
-        names = [arg.partition("=")[0] for arg in args[2:]]
+        names = [arg.partition("=")[0] for arg in args]
         if any(len(name) > 2 and "--approve".startswith(name) for name in names):
             return HUMAN
         return None if role == ORCHESTRATOR else LANDING
@@ -2322,7 +4550,7 @@ New file `lean_herdr/safety/guard.py`:
         try:
             return next(filter(None, (refused(program, role) for program in programs(line))), None)
         except ValueError:
-            words = _WORDS + _COMMIT_N + ("" if role == ORCHESTRATOR else "|land|merge")
+            words = _WORDS + _COMMIT_N + ("" if role == ORCHESTRATOR else "|land|release")
             found = re.search(rf"(?<![\w-])(?:{words})(?![\w-])", line, re.IGNORECASE)
             return UNREADABLE if found else None
 
@@ -2496,21 +4724,21 @@ New file `lean_herdr/safety/guard.py`:
 `lean_herdr/workspace/checkcmd.py`:
 
 ```diff
-@@ -57,5 +57,5 @@ from lean_herdr.settings import (
+@@ -58,5 +58,5 @@ from lean_herdr.settings import (
  )
  from lean_herdr.workers.dispatch import LOG_COMMANDS, effort_problem
 -from lean_herdr.workspace.envcheck import sandbox_warning, vault_warnings
 +from lean_herdr.workspace.envcheck import guard_warnings, sandbox_warning, vault_warnings
  from lean_herdr.workspace.templating import (
      LAYOUT,
-@@ -1032,4 +1032,6 @@ def workspace_check(*, root: Path | None = None, runner: Any = subprocess.run) -
+@@ -1034,4 +1034,6 @@ def workspace_check(*, root: Path | None = None, runner: Any = subprocess.run) -
      templates, template_lines = _template_report(base)
      sandbox = sandbox_warning(base)
 +    roles = ("orchestrator", *work_roles(data).values())
 +    kinds = {role: settings_for(role, data).kind for role in roles}
      return {
          "ok": not errors,
-@@ -1039,4 +1041,5 @@ def workspace_check(*, root: Path | None = None, runner: Any = subprocess.run) -
+@@ -1041,4 +1043,5 @@ def workspace_check(*, root: Path | None = None, runner: Any = subprocess.run) -
          + ([] if sandbox is None else [sandbox])
          + vault_warnings(base)
 +        + guard_warnings(base, kinds)
@@ -2599,7 +4827,7 @@ Run: `uv run lean-herdr workspace init --update` — Expected: it writes
 +lean-ctx. The hook needs `lean-herdr` on the PATH; without it no shell command of that role runs.
  
  ## Local hooks against keys and private words
-@@ -243,5 +244,6 @@ It also runs `lean-md skill install` again for `lmd-writing-plans` and `lmd-brai
+@@ -244,5 +245,6 @@ It also runs `lean-md skill install` again for `lmd-writing-plans` and `lmd-brai
  lean-md refreshes only the seeds nobody edited. Commit what it changed, on `main`.
  
 -A role of your own whose claude file copies an older `builder.json` needs the lint command's and the
@@ -2612,14 +4840,14 @@ Run: `uv run lean-herdr workspace init --update` — Expected: it writes
 `README.md`:
 
 ```diff
-@@ -86,5 +86,5 @@ the plan on the branch changes before task 1 is ordered, `plan next` escalates w
+@@ -87,5 +87,5 @@ the plan on the branch changes before task 1 is ordered, `plan next` escalates w
  the approved version back, or approve the new one with the same command; the newest approval counts.
  Only you run this command: the role prompts and the permissions of every agent forbid it. A Claude deny
 -rule covers the Bash tool; for a command through ctx_shell only the role prompt holds.
 +rule covers the Bash tool, and `lean-herdr guard` every other way a claude agent starts a shell.
  
  An approval is two entries in the log. When `plan adopt` breaks off between them, the order stays open
-@@ -679,4 +679,14 @@ pane, and pushing stays with you. It grants the commands of its job:
+@@ -704,4 +704,14 @@ pane, and pushing stays with you. It grants the commands of its job:
  `git log` and lean-ctx's other tools.
  
 +A deny rule covers Claude Code's own Bash tool. Every role file therefore also runs `lean-herdr guard`
@@ -2649,28 +4877,34 @@ Beside the recipe's gate the spec asks for two more, both clean:
 @call commit(".lean-ctx/lean-herdr/claude/builder.json .lean-ctx/lean-herdr/claude/lite.json .lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/claude/plan-reviewer.json .lean-ctx/lean-herdr/claude/plan-writer.json .lean-ctx/lean-herdr/claude/reviewer.json .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/cli.py lean_herdr/safety/guard.py lean_herdr/safety/shellwords.py lean_herdr/templates/claude/builder.json lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/claude/plan-reviewer.json lean_herdr/templates/claude/plan-writer.json lean_herdr/templates/claude/reviewer.json lean_herdr/workspace/checkcmd.py lean_herdr/workspace/envcheck.py tests/test_config_files.py tests/test_guard.py", "feat: guard agents against pushing past the checks")
 @phase-end
 
-@phase "task-4"
-@call route(implement, core, ".lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/board/columns.py lean_herdr/board/runs.py lean_herdr/board/todo.py lean_herdr/orders/orders.py lean_herdr/plan/land.py lean_herdr/plan/landcfg.py lean_herdr/plan/landcopy.py lean_herdr/plan/plancmd.py lean_herdr/plan/planrun.py lean_herdr/settings.py lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/notes/de.toml lean_herdr/templates/opencode.jsonc lean_herdr/templates/roles/orchestrator.md lean_herdr/workspace/checkcmd.py opencode.jsonc tests/landworld.py tests/test_board_columns.py tests/test_land.py tests/test_role_prohibitions.py tests/test_worker_permissions.py")
-## Task 4: `plan land` (spec section 2)
+@phase "task-5"
+@call route(implement, core, ".lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/board/columns.py lean_herdr/board/runs.py lean_herdr/board/todo.py lean_herdr/orders/orders.py lean_herdr/plan/land.py lean_herdr/plan/landcfg.py lean_herdr/plan/landcopy.py lean_herdr/plan/plancmd.py lean_herdr/plan/planrun.py lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/notes/de.toml lean_herdr/templates/opencode.jsonc lean_herdr/templates/roles/orchestrator.md opencode.jsonc tests/landworld.py tests/test_board_columns.py tests/test_land.py tests/test_plancmd.py tests/test_role_prohibitions.py tests/test_worker_permissions.py")
+## Task 5: `plan land` (spec section 2)
 
 **Interfaces — Consumes:** `safety/scan.py` (`git`, `commit_of`, `is_ancestor`, `scan_range`),
-`next_answer` and `plan_orders` of `plan/plancmd.py`, `close_worktree` of `workers/dispatch.py`.
+`of_run` and `plan_orders` of `plan/target.py`, `next_answer` of `plan/plancmd.py`, `close_worktree` of `workers/dispatch.py`.
 **Produces:** `lean-herdr plan land <slug> [--approve <commit>]`; `plan next` answers `land` while a
-merged run has an open step; `Card.by_hand`.
+merged run has an open step; `Card.by_hand`; for task 6 `Lander`, `unclean`, `failure`, `fetch`, `push`,
+`alone`, `for_an_agent`, `refusal` of `plan/land.py`.
 
 Decisions that are easy to undo by accident:
 
 - A landing is an order with the step `land`, written right before the merge with its commits. After an
-  end in between, git itself is asked how far it came (`_merged`, `worktree_of`, `origin/main`).
-- `main` moved on: `plan land` rebases first, compares every commit's change with `git patch-id`, and
+  end in between, git itself is asked how far it came (`_merged`, `worktree_of`, `origin/<target>`).
+- The target moved on: `plan land` rebases first, compares every commit's change with `git patch-id`, and
   then merges with `--no-rebase`. So what `wt merge` tests and merges is what was compared. The other
   switches are those of the spec.
-- The push names the commit (`<sha>:refs/heads/main`), not the branch: a commit that reaches `main`
-  after the check does not go along.
+- The push names the commit (`<sha>:refs/heads/<target>`), not the branch: a commit that reaches
+  the target after the check does not go along.
 - The merge's hook reinstalls lean-herdr in the background. `landcopy.py` therefore starts the command
   again from a copy, with the base interpreter, and puts the copy's `lean-herdr` first on the PATH for
   the push hook alone. No `PYTHONPATH`: the tests before the merge would inherit it and test the copy.
-- `--approve` counts for the branch's commit it names, and for commits up to `main` of that moment.
+- `--approve` counts for the branch's commit it names, and for commits up to the target of
+  that moment.
+- `needs_release` also holds an agent's landing with `push` when `main` is the work branch itself: the
+  hook of task 2 refuses that push, and the merge would already have happened.
+- A target that origin lacks is measured against `origin/<main>`.
+- A run the human merged by hand has no landing, and `plan next` answers `done`.
 
 **What was not run while this plan was written:** a real `git push` and a real `wt merge`; the planning
 role is not allowed either. The code ran with a stand-in for `git push` and with the scripted `wt` of
@@ -2698,7 +4932,7 @@ New file `tests/landworld.py`:
     from tests.test_plancmd import order
 
     BRANCH = "plan/shop"
-    BOTH = LandSettings(merge=True, push=True)
+    BOTH = LandSettings(work="dev", merge=True, push=True)
     RESULT = "VERDIKT: result"
 
     #: What `wt` does as far as `plan land` can see it. `break-<verb>` beside it makes one fail,
@@ -2718,7 +4952,7 @@ New file `tests/landworld.py`:
         return subprocess.run(["git", *cmd], cwd=cwd, check=True, capture_output=True, text=True).stdout
     rows = git("worktree", "list", "--porcelain").splitlines()
     if verb == "rebase":
-        git("rebase", "main")
+        git("rebase", args[2])
     elif verb == "merge":
         tip = git("rev-parse", "HEAD").strip()
         git("merge", "--ff-only", tip, cwd=rows[0].split()[1])
@@ -2734,17 +4968,23 @@ New file `tests/landworld.py`:
 
 
     class World(GitRepo):
-        """`plan/shop` has two reviewed task commits; `main` and `origin/main` stand together."""
+        """`plan/shop` has two reviewed task commits, and its target is checked out.
 
-        def __init__(self, tmp_path, monkeypatch):
+        `dev`, `main` and both on origin stand together.
+        """
+
+        def __init__(self, tmp_path, monkeypatch, target="dev"):
             super().__init__(tmp_path / "repo")
             for key, value in (("user.name", "test"), ("user.email", "test@example.invalid")):
                 self.git("config", key, value)
             self.origin = tmp_path / "origin.git"
             self.git("init", "-q", "--bare", "-b", "main", str(self.origin))
-            self.to_origin("main")
+            self.git("branch", "dev")
+            self.git("switch", "-q", target)
+            self.to_origin("main", "main")
+            self.to_origin("dev")
             self.git("remote", "add", "origin", str(self.origin))
-            self.git("fetch", "-q", "origin", "main")
+            self.git("fetch", "-q", "origin")
             self.worktree = tmp_path / "repo.plan-shop"
             self.git("worktree", "add", "-q", str(self.worktree), BRANCH)
 
@@ -2762,7 +5002,7 @@ New file `tests/landworld.py`:
             self.orders = state_dir(self.root)
             self.closed = []
             self.close_answer = {"ok": True, "closed": []}
-            order(self.orders, "o-1", "plan", spec=SPEC, done=self.tip())
+            order(self.orders, "o-1", "plan", spec=SPEC, done=self.tip(), target=target)
             order(self.orders, "o-2", "plan-review", done=self.tip(), message=RESULT)
             for number in ("1", "2"):
                 head = self.work(f"app/{number}.py", f"task = {number}\n")
@@ -2775,15 +5015,16 @@ New file `tests/landworld.py`:
             path.write_text(text, encoding="utf-8")
             path.chmod(0o755)
 
-        def to_origin(self, name):
-            """What stands under `name` becomes origin's `main`, without a push."""
-            self.git("-C", str(self.origin), "fetch", "-q", str(self.root), f"+{name}:refs/heads/main")
+        def to_origin(self, name, branch="dev"):
+            """What stands under `name` becomes origin's `branch`, without a push."""
+            refs = f"+{name}:refs/heads/{branch}"
+            self.git("-C", str(self.origin), "fetch", "-q", str(self.root), refs)
 
         def tip(self, name=BRANCH):
             return self.git("rev-parse", name)
 
-        def on_origin(self):
-            return self.git("-C", str(self.origin), "rev-parse", "main")
+        def on_origin(self, name="dev"):
+            return self.git("-C", str(self.origin), "rev-parse", name)
 
         def work(self, path, text):
             """One commit on the plan branch, in its worktree."""
@@ -2794,7 +5035,7 @@ New file `tests/landworld.py`:
             self.git("-C", str(self.worktree), "commit", "-q", "-m", f"work on {path}")
             return self.tip()
 
-        def on_main(self, path, text):
+        def on_target(self, path, text):
             self.write(path, text)
             return self.commit()
 
@@ -2859,19 +5100,23 @@ New file `tests/test_land.py`:
     from tests.landworld import BOTH, HOOK, World
     from tests.test_plancmd import order
 
-    MERGE_ONLY = LandSettings(merge=True)
+    MERGE_ONLY = LandSettings(work="dev", merge=True)
     KEY = "sk-ant-" + "a1B2c3D4e5" * 4
-    MERGE = "merge main --yes --no-commit --no-remove --no-rebase"
+    MERGE = "merge dev --yes --no-commit --no-remove --no-rebase"
     REMOVE = "remove plan/shop --yes --foreground"
-    REBASE = "step rebase main"
+    REBASE = "step rebase dev"
 
 
     @pytest.fixture
-    def world(tmp_path, monkeypatch):
-        for name in [name for name in os.environ if name.startswith("GIT_")]:
+    def clean_git(monkeypatch):
+        for name in [name for name in os.environ if name.startswith(("GIT_", "LEAN_HERDR_"))]:
             monkeypatch.delenv(name)
         monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
         monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
+    @pytest.fixture
+    def world(clean_git, tmp_path, monkeypatch):
         return World(tmp_path, monkeypatch)
 
 
@@ -2885,18 +5130,19 @@ New file `tests/test_land.py`:
     def untouched(world, tip):
         """Nothing irreversible happened."""
         assert world.verbs() == [] and world.closed == []
-        assert world.tip() == tip and world.tip("main") != tip and world.on_origin() != tip
+        assert world.tip() == tip and world.tip("dev") != tip and world.on_origin() != tip
 
 
     # -- the whole way
 
 
-    def test_a_finished_run_goes_to_main_and_to_origin(world):
-        tip = world.tip()
-        commits = world.git("rev-list", "--reverse", f"main..{tip}").split()
+    def test_a_finished_run_goes_to_its_target_and_to_origin(world):
+        tip, main = world.tip(), world.tip("main")
+        commits = world.git("rev-list", "--reverse", f"dev..{tip}").split()
         assert world.land() == {
             "ok": True,
             "slug": "shop",
+            "target": "dev",
             "tip": tip,
             "commits": 3,
             "merged": True,
@@ -2904,7 +5150,8 @@ New file `tests/test_land.py`:
             "removed": True,
             "pushed": True,
         }
-        assert world.tip("main") == world.on_origin() == world.tip("origin/main") == tip
+        assert world.tip("dev") == world.on_origin() == world.tip("origin/dev") == tip
+        assert world.tip("main") == world.on_origin("main") == main, "main waits for a release"
         assert world.verbs() == [MERGE, REMOVE] and world.closed == ["plan/shop"]
         assert not world.worktree.exists()
         (landing,) = landings(world.orders)
@@ -2979,13 +5226,13 @@ New file `tests/test_land.py`:
 
     def origin_ahead(world):
         world.git("switch", "-q", "-c", "other")
-        world.on_main("docs/x.md", "x\n")
+        world.on_target("docs/x.md", "x\n")
         world.to_origin("other")
-        world.git("switch", "-q", "main")
+        world.git("switch", "-q", "dev")
 
 
     def unchecked(world):
-        world.on_main("app/by_hand.py", "x\n")
+        world.on_target("app/by_hand.py", "x\n")
 
 
     @pytest.mark.parametrize(
@@ -3031,7 +5278,7 @@ New file `tests/test_land.py`:
 
     def test_the_answer_names_files_findings_and_commits(world):
         protected_and_put_back(world)
-        loose = world.on_main("app/by_hand.py", "x\n")
+        loose = world.on_target("app/by_hand.py", "x\n")
         protected, commits = world.land()["problems"]
         assert protected["files"] == [".config/wt.toml"] and protected["approve"] == world.tip()
         assert commits["commits"] == [loose]
@@ -3042,22 +5289,23 @@ New file `tests/test_land.py`:
         assert codes(world.land()) == ["check_broken"]
 
 
-    def test_documents_on_main_need_no_run_unless_they_are_protected(world):
-        world.on_main("docs/a/b.txt", "x\n")
-        world.on_main("NOTES.md", "x\n")
-        cfg = LandSettings(merge=True, push=True, protect=("docs/a/**",))
+    def test_documents_on_the_target_need_no_run_unless_they_are_protected(world):
+        world.on_target("docs/a/b.txt", "x\n")
+        world.on_target("NOTES.md", "x\n")
+        cfg = LandSettings(work="dev", merge=True, push=True, protect=("docs/a/**",))
         assert codes(world.land(cfg)) == ["unchecked_commits"]
         assert world.land()["ok"] is True
 
 
     def test_the_vault_s_patterns_protect_as_well(world):
-        cfg = LandSettings(merge=True, protect=("app/2*",))
+        cfg = LandSettings(work="dev", merge=True, protect=("app/2*",))
         assert codes(world.land(cfg)) == ["protected_paths"]
 
 
     def test_the_code_that_checks_is_protected_itself():
         package = landcopy.PACKAGE
         checks = [*package.glob("plan/land*.py"), *package.glob("safety/*.py")]
+        checks.append(package / "plan/target.py")
         assert {path.stem for path in checks} >= {"land", "landcfg", "landcopy", "scan", "guard"}
         for path in checks:
             assert matches(f"lean_herdr/{path.relative_to(package)}", PROTECTED)
@@ -3082,6 +5330,44 @@ New file `tests/test_land.py`:
             if text is not None:
                 world.script(path, text)
         assert (hook_problem(world.root) is None) is fine
+
+
+    # -- the target
+
+
+    def test_a_run_for_main_waits_for_a_release(clean_git, tmp_path, monkeypatch):
+        world = World(tmp_path, monkeypatch, target="main")
+        tip = world.tip()
+        assert codes(world.land()) == ["needs_release"]
+        assert world.verbs() == [] and world.tip() == tip != world.tip("main")
+        assert next_result(world.root, "shop", {}, orders_dir=world.orders, runner=world, cfg=BOTH) == {
+            "ok": True,
+            "target": "main",
+            "step": "merge",
+        }
+        alone = LandSettings(merge=True, push=True)
+        with monkeypatch.context() as patch:
+            patch.setenv("LEAN_HERDR_ROLE", "orchestrator")
+            assert codes(world.land(alone)) == ["needs_release"], "no agent pushes main"
+        answer = world.land(alone)
+        assert answer["ok"] is True, answer
+        assert world.on_origin("main") == tip
+
+
+    def test_a_target_origin_lacks_is_measured_against_main(world):
+        world.git("-C", str(world.origin), "branch", "-q", "-D", "dev")
+        unchecked(world)
+        assert codes(world.land()) == ["unchecked_commits"]
+        world.to_origin("dev", "main")
+        answer = world.land()
+        assert answer["ok"] is True, answer
+        assert world.on_origin() == world.tip("dev")
+
+
+    def test_an_origin_without_either_branch_breaks_the_check(world):
+        for name in ("dev", "main"):
+            world.git("-C", str(world.origin), "update-ref", "-d", f"refs/heads/{name}")
+        assert codes(world.land()) == ["check_broken"]
 
 
     # -- the human's word
@@ -3124,7 +5410,7 @@ New file `tests/test_land.py`:
         untracked(world)
         world.land(approve=world.tip())
         (world.worktree / "left.txt").unlink()
-        later = world.on_main("app/later.py", "x\n")
+        later = world.on_target("app/later.py", "x\n")
         (problem,) = world.land()["problems"]
         assert problem["commits"] == [later]
 
@@ -3134,11 +5420,11 @@ New file `tests/test_land.py`:
         assert world.land(approve=name)["error"].startswith("usage_error: ")
 
 
-    # -- main moved
+    # -- the target moved
 
 
     def test_a_rebase_that_changes_nothing_keeps_the_review(world):
-        world.on_main("docs/x.md", "x\n")
+        world.on_target("docs/x.md", "x\n")
         old = world.tip()
         answer = world.land()
         assert answer["ok"] is True, answer
@@ -3148,20 +5434,20 @@ New file `tests/test_land.py`:
 
     def test_a_rebase_that_changes_a_change_needs_a_new_review(world):
         base = [f"line {n}\n" for n in range(12)]
-        world.on_main("docs/list.md", "".join(base))
-        world.git("-C", str(world.worktree), "rebase", "-q", "main")
+        world.on_target("docs/list.md", "".join(base))
+        world.git("-C", str(world.worktree), "rebase", "-q", "dev")
         world.work("docs/list.md", "".join([*base[:6], "new\n", *base[6:]]))
         world.review("o-4")
         reviewed = world.tip()
-        world.on_main("docs/list.md", "".join([*base[:4], "other\n", *base[4:]]))
+        world.on_target("docs/list.md", "".join([*base[:4], "other\n", *base[4:]]))
         answer = world.land()
         assert answer["error"].startswith("unreviewed_commits: ") and reviewed in answer["error"]
-        assert world.verbs() == [REBASE] and world.tip("main") != world.tip()
+        assert world.verbs() == [REBASE] and world.tip("dev") != world.tip()
         assert codes(world.land()) == ["unreviewed_commits"], "and it stays that way"
 
 
     def test_a_rebase_with_a_conflict_leaves_the_branch_as_it_was(world):
-        world.on_main("app/1.py", "other\n")
+        world.on_target("app/1.py", "other\n")
         tip = world.tip()
         answer = world.land(MERGE_ONLY)
         assert answer["ok"] is False and answer["error"].startswith("rebase_failed: ")
@@ -3234,20 +5520,21 @@ New file `tests/test_land.py`:
         def killed(*_args):
             raise Killed
 
-        monkeypatch.setattr(module.Lander, "_run", killed)
+        monkeypatch.setattr(module, "failure", killed)
         with pytest.raises(Killed):
             world.land()
         monkeypatch.undo()
         assert landings(world.orders)[0].state == "created"
         assert next_result(world.root, "shop", {}, orders_dir=world.orders, runner=world) == {
             "ok": True,
+            "target": "dev",
             "step": "merge",
         }, "nobody is waited for"
 
 
     def test_a_landing_left_open_before_its_merge_is_closed_by_the_next_one(world):
-        given = {"to_agent": "plan-land", "plan": "shop", "step": "land", "tip": world.tip()}
-        append("o-5", "created", "plan-land", given, orders=world.orders)
+        given = {"to_agent": "plan-land", "plan": "shop", "step": "land", "target": "dev"}
+        append("o-5", "created", "plan-land", {**given, "tip": world.tip()}, orders=world.orders)
         assert world.land()["ok"] is True
         assert [one.state for one in landings(world.orders)] == ["completed", "failed"]
 
@@ -3266,25 +5553,25 @@ New file `tests/test_land.py`:
         assert [one.state for one in landings(world.orders)] == ["completed"]
 
 
-    def test_what_came_to_main_after_the_merge_is_checked_before_the_push(world):
+    def test_what_came_to_the_target_after_the_merge_is_checked_before_the_push(world):
         before = world.on_origin()
         (world.bin / "break-remove").touch()
         world.land()
         (world.bin / "break-remove").unlink()
-        loose = world.on_main("app/by_hand.py", "x\n")
+        loose = world.on_target("app/by_hand.py", "x\n")
         answer = world.land()
         assert answer["error"].startswith("unchecked_commits: ") and world.on_origin() == before
         assert steps(answer) == ["merged", "closed", "removed"]
         assert answer["problems"][0]["commits"] == [loose]
         assert world.land(approve=answer["tip"])["ok"] is True
-        assert world.on_origin() == world.tip("main")
+        assert world.on_origin() == world.tip("dev")
 
 
-    def test_the_push_scans_main_once_more(world):
+    def test_the_push_scans_the_target_once_more(world):
         (world.bin / "break-remove").touch()
         world.land()
         (world.bin / "break-remove").unlink()
-        world.on_main("docs/x.md", f"{KEY}\n")
+        world.on_target("docs/x.md", f"{KEY}\n")
         answer = world.land()
         assert answer["error"].startswith("scan_findings: ") and answer["findings"]
 
@@ -3301,7 +5588,9 @@ New file `tests/test_land.py`:
 
     def test_next_says_land_until_origin_has_the_run(world):
         def step(cfg):
-            return next_result(world.root, "shop", {}, orders_dir=world.orders, runner=world, cfg=cfg)
+            answer = next_result(world.root, "shop", {}, orders_dir=world.orders, runner=world, cfg=cfg)
+            assert answer.pop("target") == "dev"
+            return answer
 
         assert step(BOTH) == {"ok": True, "step": "merge"}
         (world.bin / "break-remove").touch()
@@ -3314,6 +5603,12 @@ New file `tests/test_land.py`:
         assert step(BOTH) == {"ok": True, "step": "land"}
         world.land()
         assert step(BOTH) == {"ok": True, "done": True}
+
+
+    def test_next_is_done_for_a_run_the_human_merged(world):
+        world.git("merge", "-q", "--ff-only", "plan/shop")
+        answer = next_result(world.root, "shop", {}, orders_dir=world.orders, runner=world, cfg=BOTH)
+        assert answer == {"ok": True, "target": "dev", "done": True}
 
 
     def test_a_landing_that_broke_off_is_no_trouble_of_a_worker(world, monkeypatch):
@@ -3333,7 +5628,7 @@ New file `tests/test_land.py`:
         assert land_settings("shop") == LandSettings()
         text = '[land.shop]\nmerge = true\npush = true\nprotect = ["a/**"]\n'
         write_vault(monkeypatch, tmp_path, text)
-        assert land_settings("shop") == LandSettings(True, True, ("a/**",))
+        assert land_settings("shop") == LandSettings(merge=True, push=True, protect=("a/**",))
         assert land_settings("other") == LandSettings()
 
 
@@ -3395,7 +5690,7 @@ New file `tests/test_land.py`:
         world.script(world.bin / "herdr", f"#!/bin/sh\necho '{herdr}'\n")
         vault = tmp_path / "vault/.lean-ctx/lean-herdr/config.toml"
         vault.parent.mkdir(parents=True)
-        vault.write_text("[land.repo]\nmerge = true\npush = true\n")
+        vault.write_text("[land.repo]\nwork = 'dev'\nmerge = true\npush = true\n")
         machine = tmp_path / "xdg/lean-herdr/config.toml"
         machine.parent.mkdir(parents=True)
         machine.write_text(f'vault = "{tmp_path / "vault"}"\n')
@@ -3460,6 +5755,29 @@ New file `tests/test_land.py`:
         monkeypatch.setattr(landcopy, "rerun", lambda _argv: pytest.fail("copied"))
         main(argv)
         assert says in json.loads(capsys.readouterr().out)["error"]
+
+`tests/test_plancmd.py`:
+
+```diff
+@@ -141,4 +141,5 @@ def order(
+     message="",
+     plan=SLUG,
++    target=None,
+ ):
+     """One order in the log, as `dispatch order` and `report` write it.
+@@ -150,5 +151,10 @@ def order(
+     if plan is not None:
+         created.update(plan=plan, step=step)
+-    for key, value in (("plan_task", task), ("spec", spec), ("after", after)):
++    for key, value in (
++        ("plan_task", task),
++        ("spec", spec),
++        ("after", after),
++        ("target", target),
++    ):
+         if value is not None:
+             created[key] = value
+```
 
 `tests/test_board_columns.py`:
 
@@ -3532,7 +5850,7 @@ New file `tests/test_land.py`:
 -    """A 3.4: merge with `--no-remove`, `dispatch close`, only then `wt remove` -- in both."""
 +    """A 3.4: merge with `--no-remove`, `dispatch close`, only then `wt remove` -- `plan land` does the same."""
      section = _normalized("orchestrator.md").split(start, 1)[1].split(end, 1)[0]
-     merge = section.index("wt -C <path> merge main --yes --no-commit --no-remove")
+     merge = section.index("wt -C <path> merge <target> --yes --no-commit --no-remove")
 ```
 
 `tests/test_worker_permissions.py`:
@@ -3549,54 +5867,6 @@ New file `tests/test_land.py`:
 Run: `uv run pytest tests/test_land.py` — Expected: FAIL (`ModuleNotFoundError: lean_herdr.plan.land`).
 
 ### Step 2 — implementation
-
-New file `lean_herdr/plan/landcfg.py`:
-
-    """`[land.<repo>]` in the vault's config.toml: what the human allows `plan land` to do.
-
-    In the vault and nowhere else: a run could write the repository's own file.
-    """
-
-    from __future__ import annotations
-
-    from dataclasses import dataclass
-
-    from lean_herdr.settings import SettingsError, vault_tables
-
-
-    @dataclass(frozen=True)
-    class LandSettings:
-        merge: bool = False
-        push: bool = False
-        #: Path patterns on top of `land.PROTECTED`.
-        protect: tuple[str, ...] = ()
-
-
-    def land_settings(repo: str) -> LandSettings:
-        """What the vault allows for `repo`. No vault or no table: nothing."""
-        found = vault_tables()
-        if found is None:
-            return LandSettings()
-        path, data = found
-        tables = data.get("land", {})
-        if not isinstance(tables, dict):
-            raise SettingsError(f"{path}: land is not a table, but {type(tables).__name__}")
-        table = tables.get(repo, {})
-        where = f"{path}: land.{repo}"
-        if not isinstance(table, dict):
-            raise SettingsError(f"{where} is not a table, but {type(table).__name__}")
-        unknown = sorted(set(table) - {"merge", "push", "protect"})
-        if unknown:
-            raise SettingsError(f"{where}: unknown keys {unknown}; allowed: merge, protect, push")
-        merge, push = table.get("merge", False), table.get("push", False)
-        protect = table.get("protect", [])
-        if not isinstance(merge, bool) or not isinstance(push, bool):
-            raise SettingsError(f"{where}: merge and push are true or false")
-        if not isinstance(protect, list) or not all(isinstance(p, str) and p for p in protect):
-            raise SettingsError(f"{where}: protect is not a list of path patterns")
-        if push and not merge:
-            raise SettingsError(f"{where}: push = true needs merge = true")
-        return LandSettings(merge, push, tuple(protect))
 
 New file `lean_herdr/plan/landcopy.py`:
 
@@ -3690,7 +5960,7 @@ New file `lean_herdr/plan/landcopy.py`:
 
 New file `lean_herdr/plan/land.py`:
 
-    """`lean-herdr plan land <slug>`: a finished run to `main` and to GitHub, or the reasons why not.
+    """`lean-herdr plan land <slug>`: a finished run to its target and to GitHub, or the reasons why not.
 
     Every condition is checked before the merge, and all that fail stand in one answer. After it
     each step is asked for its own trace in git, so a second call goes on at the first open step
@@ -3704,9 +5974,10 @@ New file `lean_herdr/plan/land.py`:
     import os
     import re
     import subprocess
-    from collections.abc import Callable
+    from collections.abc import Callable, Generator
+    from contextlib import contextmanager
     from dataclasses import dataclass
-    from functools import cached_property
+    from functools import cached_property, partial
     from pathlib import Path, PurePosixPath
     from typing import Any
 
@@ -3716,9 +5987,10 @@ New file `lean_herdr/plan/land.py`:
     from lean_herdr.plan.adopt import HUMAN
     from lean_herdr.plan.landcfg import LandSettings
     from lean_herdr.plan.plan import plan_branch, plan_path, show
-    from lean_herdr.plan.plancmd import next_answer, plan_orders
+    from lean_herdr.plan.plancmd import next_answer
+    from lean_herdr.plan.target import of_run, plan_orders
     from lean_herdr.safety.scan import (
-        ORIGIN_MAIN,
+        HEADS,
         Scan,
         ScanError,
         commit_of,
@@ -3727,13 +5999,16 @@ New file `lean_herdr/plan/land.py`:
         scan_range,
     )
     from lean_herdr.workers.awaiting import verdict
+    from lean_herdr.workers.dispatch import AGENT_ENV, ROLE_ENV
 
     #: Who writes and who receives a landing's order. No agent runs under this name.
     LANDER = "plan-land"
     #: The merge runs the project's gate, the push git's own hook with the tests.
     STEP_TIMEOUT_S = 1800.0
     SAID_LEN = 2000
-    FETCH = ("fetch", "--quiet", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main")
+    ORIGIN = "refs/remotes/origin/"
+    #: Every branch: the target may be missing there, and asking for it by name would fail.
+    FETCH = ("fetch", "--quiet", "--no-tags", "--prune", "origin", f"+{HEADS}*:{ORIGIN}*")
 
     #: Nobody sits at a terminal: a missing login is an error, no question.
     NO_PROMPT = {"GIT_TERMINAL_PROMPT": "0"}
@@ -3750,9 +6025,10 @@ New file `lean_herdr/plan/land.py`:
         "lean_herdr/templates/**",
         ".github/**",
         "lean_herdr/plan/land*.py",
+        "lean_herdr/plan/target.py",
         "lean_herdr/safety/**",
     )
-    #: What may reach `origin/main` without a run, outside the protected paths.
+    #: What may reach origin without a run, outside the protected paths.
     DOCS = ("docs/**", "**/*.md")
 
     _HOOK_LINE = re.compile(r"^[^#\n]*\blean-herdr scan --push\b", re.MULTILINE)
@@ -3776,10 +6052,11 @@ New file `lean_herdr/plan/land.py`:
         state: str
         approved: bool
         tip: str
-        #: `main` when it was written.
-        main: str
+        target: str
+        #: Where the target stood when it was written.
+        base: str
         commits: tuple[str, ...]
-        #: Up to this commit of `main` the human vouched for what came through no landing.
+        #: Up to this commit of the target the human vouched for what came through no landing.
         waived: str
 
 
@@ -3797,7 +6074,8 @@ New file `lean_herdr/plan/land.py`:
                         fold(events).state,
                         given.get("approved") is True,
                         str(given.get("tip")),
-                        str(given.get("main")),
+                        str(given.get("target")),
+                        str(given.get("base")),
                         tuple(given.get("commits") or ()),
                         str(given.get("waived") or ""),
                     )
@@ -3806,23 +6084,22 @@ New file `lean_herdr/plan/land.py`:
 
 
     def _merged(root: Path, slug: str, orders_dir: str | Path) -> Landing | None:
-        """The landing whose merge `main` carries."""
+        """The landing whose merge its target carries."""
         for landing in landings(orders_dir):
             if landing.slug == slug and not landing.approved and landing.state != "failed":
-                tip = commit_of(root, landing.tip)
-                if tip is not None and is_ancestor(root, tip, "main"):
+                tip, target = commit_of(root, landing.tip), commit_of(root, HEADS + landing.target)
+                if tip and target and is_ancestor(root, tip, target):
                     return landing
         return None
 
 
     def pending(root: Path, slug: str, cfg: LandSettings, orders_dir: str | Path) -> bool:
-        """Whether a run that `main` carries still has a step of `plan land` ahead of it."""
-        if not cfg.merge:
+        """Whether a run `plan land` merged still has a step ahead of it. One merged by hand has none."""
+        landing = _merged(root, slug, orders_dir) if cfg.merge else None
+        if landing is None:
             return False
-        if cfg.push and show(root, ORIGIN_MAIN, plan_path(slug)) is None:
-            return True
-        landing = _merged(root, slug, orders_dir)
-        return landing is not None and landing.state != "completed"
+        pushed = any(show(root, ORIGIN + name, plan_path(slug)) for name in (landing.target, cfg.main))
+        return landing.state != "completed" or (cfg.push and not pushed)
 
 
     def matches(path: str, patterns: tuple[str, ...]) -> bool:
@@ -3842,9 +6119,9 @@ New file `lean_herdr/plan/land.py`:
         return git(root, "rev-list", "--reverse", f"{base}..{tip}").decode("ascii").split()
 
 
-    def _changes(root: Path, tip: str) -> list[str] | None:
-        """One id per commit since `main`, over its change alone. None: one of them has none."""
-        base = git(root, "merge-base", "main", tip).decode("ascii").strip()
+    def _changes(root: Path, onto: str, tip: str) -> list[str] | None:
+        """One id per commit `onto` lacks, over its change alone. None: one of them has none."""
+        base = git(root, "merge-base", onto, tip).decode("ascii").strip()
         patches = git(
             root, "log", "-p", "--reverse", "--format=commit %H", "--full-index", "--binary",
             "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv", f"{base}..{tip}",
@@ -3856,12 +6133,12 @@ New file `lean_herdr/plan/land.py`:
         return ids if len(ids) == len(_commits(root, base, tip)) else None
 
 
-    def same_changes(root: Path, old: str, new: str) -> bool:
+    def same_changes(root: Path, onto: str, old: str, new: str) -> bool:
         """Whether a rebase alone lies between them: the same changes, commit by commit."""
         if old == new:
             return True
-        changes = _changes(root, old)
-        return changes is not None and changes == _changes(root, new)
+        changes = _changes(root, onto, old)
+        return changes is not None and changes == _changes(root, onto, new)
 
 
     def worktree_of(root: Path, branch: str) -> Path | None:
@@ -3901,8 +6178,84 @@ New file `lean_herdr/plan/land.py`:
         )
 
 
-    def _problem(code: str, why: str, **rest: Any) -> dict[str, Any]:
+    def problem(code: str, why: str, **rest: Any) -> dict[str, Any]:
         return {"code": code, "message": why, **rest}
+
+
+    def unclean(root: Path, branch: str) -> list[dict[str, Any]]:
+        """Why the checkout of a branch is not exactly its tip."""
+        path = worktree_of(root, branch)
+        if path is None:
+            return [problem("no_worktree", f"{branch} is checked out nowhere")]
+        out = git(path, "status", "--porcelain", "-z", "--untracked-files=all")
+        files = [row.decode("utf-8", "replace") for row in out.split(b"\0") if row]
+        return [problem("dirty_worktree", f"{path} is not clean", files=files)] if files else []
+
+
+    def failure(runner: Any, root: Path, code: str, *cmd: str) -> tuple[int | None, LandError]:
+        """Run one command of worktrunk: its exit code, None without one, and the error it would be."""
+        try:
+            done = runner(
+                list(cmd),
+                cwd=str(root),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=STEP_TIMEOUT_S,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return None, LandError(code, f"{cmd[0]}: {exc}")
+        said = _ANSI.sub("", f"{done.stdout}\n{done.stderr}").strip()[-SAID_LEN:]
+        return done.returncode, LandError(code, said or f"{cmd[0]} exited {done.returncode}")
+
+
+    def fetch(root: Path) -> None:
+        git(root, *FETCH, env=NO_PROMPT)
+
+
+    def origin_tips(root: Path) -> list[str]:
+        """Every commit a branch of origin stands on."""
+        out = git(root, "for-each-ref", "--format=%(objectname)", ORIGIN)
+        return sorted(set(out.decode("ascii").split()))
+
+
+    def push(root: Path, branch: str, commit: str) -> None:
+        """Exactly this commit to origin, in a plain step forward and with git's own hook."""
+        env = dict(NO_PROMPT)
+        if landcopy.BIN is not None:
+            env["PATH"] = f"{landcopy.BIN}{os.pathsep}{os.environ.get('PATH', '')}"
+        try:
+            git(
+                root, "push", "--no-follow-tags", "origin", f"{commit}:{HEADS}{branch}",
+                env=env, timeout=STEP_TIMEOUT_S,
+            )  # fmt: skip
+        except ScanError as exc:
+            raise LandError("push_failed", str(exc)[-SAID_LEN:]) from exc
+        fetch(root)
+        if commit_of(root, ORIGIN + branch) != commit:
+            raise LandError("push_unconfirmed", f"origin/{branch} does not stand on {commit}")
+
+
+    def for_an_agent() -> bool:
+        return bool(os.environ.get(AGENT_ENV) or os.environ.get(ROLE_ENV))
+
+
+    @contextmanager
+    def alone(orders_dir: str | Path) -> Generator[None]:
+        """One landing or release at a time per repository."""
+        with (Path(orders_dir).parent / "land.lock").open("a") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise LandError("land_running", "another landing is at work") from None
+            yield
+
+
+    def refusal(found: list[dict[str, Any]], word: str) -> str:
+        codes = ", ".join(dict.fromkeys(one["code"] for one in found))
+        return f"{word}: {codes}"
 
 
     class Lander:
@@ -3923,6 +6276,8 @@ New file `lean_herdr/plan/land.py`:
             self.orders_dir, self.close, self.runner = orders_dir, close, runner
             self.branch = plan_branch(slug)
             self.protected = (*PROTECTED, *cfg.protect)
+            self._run = partial(failure, runner, root)
+            self.target = of_run(plan_orders(slug, orders_dir=orders_dir), cfg).branch
 
         # -- what stands where
 
@@ -3934,19 +6289,19 @@ New file `lean_herdr/plan/land.py`:
             return tip
 
         @cached_property
-        def main(self) -> str:
-            main = commit_of(self.root, "refs/heads/main")
-            if main is None:
-                raise LandError("no_main", "there is no branch main")
-            return main
+        def base(self) -> str:
+            base = commit_of(self.root, HEADS + self.target)
+            if base is None:
+                raise LandError("no_target_branch", f"there is no branch {self.target}")
+            return base
 
         @cached_property
         def commits(self) -> list[str]:
-            return _commits(self.root, self.main, self.tip)
+            return _commits(self.root, self.base, self.tip)
 
         @cached_property
         def scan(self) -> Scan:
-            return scan_range(self.root, self.main, self.tip)
+            return scan_range(self.root, self.tip, self.base)
 
         def approval(self, tip: str) -> Landing | None:
             """The human's newest word on exactly this state of the branch."""
@@ -3961,12 +6316,24 @@ New file `lean_herdr/plan/land.py`:
 
         # -- the conditions
 
+        def _released(self) -> list[dict[str, Any]]:
+            """The main branch is the human's: beside a work branch, and for every push of an agent."""
+            if self.target != self.cfg.main or not (
+                self.cfg.main != self.cfg.work or (self.cfg.push and for_an_agent())
+            ):
+                return []
+            why = f"the human brings it to {self.target}: `lean-herdr release {self.branch}`"
+            return [problem("needs_release", why)]
+
         def _ready(self) -> list[dict[str, Any]]:
             orders = plan_orders(self.slug, orders_dir=self.orders_dir)
             answer, _plan = next_answer(self.root, self.slug, self.data, orders, runner=self.runner)
             if answer.get("step") == "merge":
                 return []
-            return [_problem("not_ready", "`plan next` does not answer merge", next=answer)]
+            return [problem("not_ready", "`plan next` does not answer merge", next=answer)]
+
+        def _same(self, old: str) -> bool:
+            return same_changes(self.root, self.base, old, self.tip)
 
         def _reviewed(self) -> list[dict[str, Any]]:
             """The review of the branch began and ended on this tip, or on what a rebase made of it."""
@@ -3979,23 +6346,15 @@ New file `lean_herdr/plan/land.py`:
             if last is not None and _approves(last):
                 done = commit_of(self.root, last.done_head) if last.done_head else None
                 start = commit_of(self.root, last.start_head) if last.start_head else done
-                if done is not None and done == start and same_changes(self.root, done, self.tip):
+                if done is not None and done == start and self._same(done):
                     return []
             why = f"no review of the whole branch ruled `result` on {self.tip}"
-            return [_problem("unreviewed_commits", why)]
-
-        def _clean(self) -> list[dict[str, Any]]:
-            path = worktree_of(self.root, self.branch)
-            if path is None:
-                return [_problem("no_worktree", f"{self.branch} is checked out nowhere")]
-            out = git(path, "status", "--porcelain", "-z", "--untracked-files=all")
-            files = [row.decode("utf-8", "replace") for row in out.split(b"\0") if row]
-            return [_problem("dirty_worktree", f"{path} is not clean", files=files)] if files else []
+            return [problem("unreviewed_commits", why)]
 
         def _scanned(self) -> list[dict[str, Any]]:
             found = [finding.as_dict() for finding in self.scan.findings]
             why = f"the scan finds {len(found)} places"
-            return [_problem("scan_findings", why, findings=found)] if found else []
+            return [problem("scan_findings", why, findings=found)] if found else []
 
         def _protected(self) -> list[dict[str, Any]]:
             touched = {name for commit in self.commits for name in _names(self.root, commit)}
@@ -4005,17 +6364,23 @@ New file `lean_herdr/plan/land.py`:
                 return []
             why = "the run changes what checks it; the human approves this commit or lands it"
             rest = {"exemptions": exempt} if exempt else {}
-            return [_problem("protected_paths", why, files=files, approve=self.tip, **rest)]
+            return [problem("protected_paths", why, files=files, approve=self.tip, **rest)]
 
         def _hook(self) -> list[dict[str, Any]]:
             why = hook_problem(self.root)
-            return [_problem("hook_missing", why)] if why else []
+            return [problem("hook_missing", why)] if why else []
 
         def _origin(self, landing: Landing | None = None) -> list[dict[str, Any]]:
-            """What a push of `main` would take along beside this run."""
-            self._fetch()
-            if not is_ancestor(self.root, ORIGIN_MAIN, "refs/heads/main"):
-                return [_problem("remote_ahead", "origin/main has commits that main lacks")]
+            """What a push of the target would take along beside this run."""
+            fetch(self.root)
+            there = commit_of(self.root, ORIGIN + self.target)
+            if there and not is_ancestor(self.root, there, HEADS + self.target):
+                why = f"origin/{self.target} has commits that {self.target} lacks"
+                return [problem("remote_ahead", why)]
+            there = there or commit_of(self.root, ORIGIN + self.cfg.main)
+            if there is None:
+                why = f"origin has neither {self.target} nor {self.cfg.main}"
+                raise ScanError(why)
             landed = {
                 commit
                 for one in landings(self.orders_dir)
@@ -4024,13 +6389,13 @@ New file `lean_herdr/plan/land.py`:
             }
             tip = landing.tip if landing else self.tip
             approval = self.approval(tip)
-            vouched = [approval.main] if approval else []
+            vouched = [approval.base] if approval else []
             vouched += [landing.waived] if landing and landing.waived else []
-            for main in vouched:
-                landed |= set(_commits(self.root, ORIGIN_MAIN, main))
+            for commit in vouched:
+                landed |= set(_commits(self.root, there, commit))
             loose = [
                 commit
-                for commit in _commits(self.root, ORIGIN_MAIN, "refs/heads/main")
+                for commit in _commits(self.root, there, HEADS + self.target)
                 if commit not in landed
                 and not all(
                     matches(name, DOCS) and not matches(name, self.protected)
@@ -4039,15 +6404,14 @@ New file `lean_herdr/plan/land.py`:
             ]
             if not loose:
                 return []
-            why = f"{len(loose)} commits on main came through no `plan land`"
-            return [_problem("unchecked_commits", why, commits=loose, approve=tip)]
-
-        def _fetch(self) -> None:
-            git(self.root, *FETCH, env=NO_PROMPT)
+            why = f"{len(loose)} commits on {self.target} came through no `plan land`"
+            return [problem("unchecked_commits", why, commits=loose, approve=tip)]
 
         def problems(self) -> list[dict[str, Any]]:
             """Every condition of the merge that does not hold."""
-            checks = [self._ready, self._reviewed, self._clean, self._scanned, self._protected]
+            checks: list[Callable[[], list[dict[str, Any]]]]
+            checks = [self._released, self._ready, self._reviewed]
+            checks += [partial(unclean, self.root, self.branch), self._scanned, self._protected]
             if self.cfg.push:
                 checks += [self._hook, self._origin]
             found: list[dict[str, Any]] = []
@@ -4055,29 +6419,11 @@ New file `lean_herdr/plan/land.py`:
                 try:
                     found += check()
                 except ScanError as exc:
-                    problem = _problem("check_broken", str(exc))
-                    found += [] if problem in found else [problem]
+                    broken = problem("check_broken", str(exc))
+                    found += [] if broken in found else [broken]
             return found
 
         # -- the steps
-
-        def _run(self, code: str, *cmd: str) -> LandError | None:
-            """One command of worktrunk. The error to raise when git does not show its trace."""
-            try:
-                done = self.runner(
-                    list(cmd),
-                    cwd=str(self.root),
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    errors="replace",
-                    timeout=STEP_TIMEOUT_S,
-                    check=False,
-                )
-            except (OSError, subprocess.SubprocessError) as exc:
-                return LandError(code, f"{cmd[0]}: {exc}")
-            said = _ANSI.sub("", f"{done.stdout}\n{done.stderr}").strip()[-SAID_LEN:]
-            return LandError(code, said or f"{cmd[0]} exited {done.returncode}")
 
         def approve(self, commit: str, tip: str) -> None:
             """Write the human's word into the log. It counts for this commit alone."""
@@ -4090,28 +6436,29 @@ New file `lean_herdr/plan/land.py`:
                 "plan": self.slug,
                 "step": LAND,
                 "approved": True,
+                "target": self.target,
                 "tip": tip,
-                "main": self.main,
+                "base": self.base,
             }
             append(task_id, "created", HUMAN, given, orders=self.orders_dir)
             done = {"message": f"approved at {tip}"}
             append(task_id, "completed", HUMAN, done, orders=self.orders_dir)
 
         def _rebase(self) -> None:
-            """Bring the branch onto `main` before the merge, so that what is merged was compared."""
-            if is_ancestor(self.root, self.main, self.tip):
+            """Bring the branch onto its target before the merge, so that what is merged was compared."""
+            if is_ancestor(self.root, self.base, self.tip):
                 return
             path, old = worktree_of(self.root, self.branch), self.tip
-            failed = self._run("rebase_failed", "wt", "-C", str(path), "step", "rebase", "main")
+            _, failed = self._run("rebase_failed", "wt", "-C", str(path), "step", "rebase", self.target)
             for name in ("tip", "commits", "scan"):
                 self.__dict__.pop(name, None)
             if worktree_of(self.root, self.branch) is None:
                 # Stopped in the middle: the worktree goes back to where it stood.
                 git(Path(str(path)), "rebase", "--abort")
-            if not is_ancestor(self.root, self.main, self.tip):
-                raise failed or LandError("rebase_failed", f"{self.branch} does not contain main")
-            if not same_changes(self.root, old, self.tip):
-                why = f"the rebase onto main changed the changes of {old}; {self.tip} needs a review"
+            if not is_ancestor(self.root, self.base, self.tip):
+                raise failed
+            if not self._same(old):
+                why = f"the rebase onto {self.target} changed the changes of {old}; {self.tip} needs a review"
                 raise LandError("unreviewed_commits", why)
             if self.scan.findings:
                 raise LandError("scan_findings", "the scan finds something in the rebased commits")
@@ -4129,59 +6476,54 @@ New file `lean_herdr/plan/land.py`:
                 "description": f"Landing of {self.slug}",
                 "plan": self.slug,
                 "step": LAND,
+                "target": self.target,
                 "tip": self.tip,
-                "main": self.main,
+                "base": self.base,
                 "commits": self.commits,
-                "waived": approval.main if approval else "",
+                "waived": approval.base if approval else "",
             }
             append(task_id, "created", LANDER, given, orders=self.orders_dir)
             path = worktree_of(self.root, self.branch)
-            # `--no-rebase`: exactly these commits, or none when main moved again.
-            failed = self._run(
-                "merge_failed", "wt", "-C", str(path), "merge", "main", "--yes", "--no-commit",
-                "--no-remove", "--no-rebase",
+            # `--no-rebase`: exactly these commits, or none when the target moved again.
+            _, failed = self._run(
+                "merge_failed", "wt", "-C", str(path), "merge", self.target, "--yes",
+                "--no-commit", "--no-remove", "--no-rebase",
             )  # fmt: skip
-            if not is_ancestor(self.root, self.tip, "refs/heads/main"):
-                error = failed or LandError("merge_failed", "main did not move")
-                append(task_id, "failed", LANDER, {"message": str(error)}, orders=self.orders_dir)
-                raise error
+            if not is_ancestor(self.root, self.tip, HEADS + self.target):
+                append(task_id, "failed", LANDER, {"message": str(failed)}, orders=self.orders_dir)
+                raise failed
             return next(one for one in landings(self.orders_dir) if one.id == task_id)
 
         def _remove(self) -> None:
-            failed = self._run("remove_failed", "wt", "remove", self.branch, "--yes", "--foreground")
+            _, failed = self._run("remove_failed", "wt", "remove", self.branch, "--yes", "--foreground")
             if worktree_of(self.root, self.branch) is not None:
-                raise failed or LandError("remove_failed", f"{self.branch} is still checked out")
+                raise failed
 
         def _push(self, landing: Landing) -> None:
-            """`main` to `origin/main`, in a plain step forward and with git's own hook."""
+            """The target to origin, in a plain step forward and with git's own hook."""
             found = [*self._origin(landing), *self._hook()]
-            if is_ancestor(self.root, landing.tip, ORIGIN_MAIN):
+            there = commit_of(self.root, ORIGIN + self.target)
+            if there and is_ancestor(self.root, landing.tip, there):
                 return
             if found:
                 raise LandError(found[0]["code"], found[0]["message"], problems=found)
-            main = commit_of(self.root, "refs/heads/main") or ""
-            scan = scan_range(self.root, commit_of(self.root, ORIGIN_MAIN), main)
+            new = commit_of(self.root, HEADS + self.target) or ""
+            scan = scan_range(self.root, new, *origin_tips(self.root))
             if scan.findings:
                 rest = [finding.as_dict() for finding in scan.findings]
-                raise LandError("scan_findings", "origin/main..main is not clean", findings=rest)
-            env = dict(NO_PROMPT)
-            if landcopy.BIN is not None:
-                env["PATH"] = f"{landcopy.BIN}{os.pathsep}{os.environ.get('PATH', '')}"
-            try:
-                git(
-                    self.root, "push", "--no-follow-tags", "origin", f"{main}:refs/heads/main",
-                    env=env, timeout=STEP_TIMEOUT_S,
-                )  # fmt: skip
-            except ScanError as exc:
-                raise LandError("push_failed", str(exc)[-SAID_LEN:]) from exc
-            self._fetch()
-            if commit_of(self.root, ORIGIN_MAIN) != main:
-                raise LandError("push_unconfirmed", f"origin/main does not stand on {main}")
+                why = f"what origin lacks of {self.target} is not clean"
+                raise LandError("scan_findings", why, findings=rest)
+            push(self.root, self.target, new)
 
         def _finish(self, landing: Landing) -> dict[str, Any]:
             """Everything behind the merge, from the first open step on."""
             done = {"merged": True, "closed": False, "removed": False, "pushed": False}
-            rest = {"slug": self.slug, "tip": landing.tip, "commits": len(landing.commits)}
+            rest = {
+                "slug": self.slug,
+                "target": self.target,
+                "tip": landing.tip,
+                "commits": len(landing.commits),
+            }
             try:
                 if worktree_of(self.root, self.branch) is not None:
                     answer = self.close(self.branch)
@@ -4210,8 +6552,7 @@ New file `lean_herdr/plan/land.py`:
                 _ = self.tip  # no branch: nothing to check
                 found = self.problems()
                 if found:
-                    codes = ", ".join(dict.fromkeys(one["code"] for one in found))
-                    error = f"land_refused: {codes}"
+                    error = refusal(found, "land_refused")
                     return {"ok": False, "error": error, "merged": False, "problems": found}
                 landing = self._merge()
             return self._finish(landing)
@@ -4245,17 +6586,52 @@ New file `lean_herdr/plan/land.py`:
             root, slug, cfg, data,
             orders_dir=orders_dir, close=close or _close(root, data), runner=runner,
         )  # fmt: skip
-        with (Path(orders_dir).parent / "land.lock").open("a") as handle:
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return {"ok": False, "error": "land_running: another `plan land` is at work"}
-            try:
+        try:
+            with alone(orders_dir):
                 return lander.land(approve)
-            except LandError as exc:
-                return {"ok": False, "error": str(exc), "merged": False, **exc.rest}
-            except ScanError as exc:
-                return {"ok": False, "error": f"git_failed: {exc}", "merged": False}
+        except LandError as exc:
+            return {"ok": False, "error": str(exc), "merged": False, **exc.rest}
+        except ScanError as exc:
+            return {"ok": False, "error": f"git_failed: {exc}", "merged": False}
+
+`lean_herdr/plan/landcfg.py`:
+
+```diff
+@@ -1,3 +1,3 @@
+-"""`[land.<repo>]` in the vault's config.toml: the branches of a repository.
++"""`[land.<repo>]` in the vault's config.toml: the branches of a repository, and what `plan land` may do.
+ 
+ In the vault and nowhere else: a run could write the repository's own file.
+@@ -11,5 +11,5 @@ from typing import Any
+ from lean_herdr.settings import SettingsError, vault_tables
+ 
+-KEYS = ("main", "work")
++KEYS = ("main", "merge", "protect", "push", "work")
+ 
+ 
+@@ -19,4 +19,8 @@ class LandSettings:
+     work: str = "main"
+     main: str = "main"
++    merge: bool = False
++    push: bool = False
++    #: Path patterns on top of `land.PROTECTED`.
++    protect: tuple[str, ...] = ()
+ 
+ 
+@@ -46,3 +50,11 @@ def land_settings(repo: str) -> LandSettings:
+         if not isinstance(name, str) or not name or name.startswith("-") or name.split() != [name]:
+             raise SettingsError(f"{where}: {key} = {name!r} is no branch")
+-    return LandSettings(**names)
++    merge, push = table.get("merge", False), table.get("push", False)
++    protect = table.get("protect", [])
++    if not isinstance(merge, bool) or not isinstance(push, bool):
++        raise SettingsError(f"{where}: merge and push are true or false")
++    if not isinstance(protect, list) or not all(isinstance(p, str) and p for p in protect):
++        raise SettingsError(f"{where}: protect is not a list of path patterns")
++    if push and not merge:
++        raise SettingsError(f"{where}: push = true needs merge = true")
++    return LandSettings(**names, merge=merge, push=push, protect=tuple(protect))
+```
 
 `lean_herdr/orders/orders.py`:
 
@@ -4297,25 +6673,26 @@ New file `lean_herdr/plan/land.py`:
 +"""`lean-herdr plan check | next | show | adopt | land | brief` -- a plan run as the orchestrator and its workers see it.
  
  One JSON line with `ok`, exit ALWAYS 0, like `dispatch` and `report`: the orchestrator reads
-@@ -23,7 +23,9 @@ from lean_herdr.adapters.worktree import find_worktree
+@@ -24,8 +24,9 @@ from lean_herdr.adapters.worktree import find_worktree
  from lean_herdr.orders.ordercmd import refreshed, written
- from lean_herdr.orders.orderlog import OrderLogError, read_events, state_dir, task_ids
+ from lean_herdr.orders.orderlog import OrderLogError, read_events, state_dir
 -from lean_herdr.orders.orders import PLAN_SLUG_RE, Order, fold
 +from lean_herdr.orders.orders import LAND, PLAN_SLUG_RE, Order, fold
  from lean_herdr.orders.report import order_text
 +from lean_herdr.plan import landcopy
  from lean_herdr.plan.adopt import adopt, plan_changed
+-from lean_herdr.plan.landcfg import land_settings
 +from lean_herdr.plan.landcfg import LandSettings, land_settings
  from lean_herdr.plan.plan import (
-     Plan,
-@@ -48,5 +50,5 @@ from lean_herdr.settings import (
+     MAIN,
+@@ -52,5 +53,5 @@ from lean_herdr.settings import (
  from lean_herdr.workers.dispatch import UsageError, _Parser
  
 -SUBCOMMANDS = ("check", "next", "show", "adopt", "brief")
 +SUBCOMMANDS = ("check", "next", "show", "adopt", "land", "brief")
  
  #: One brief per step, rendered whole in the worker's worktree (spec section 4).
-@@ -350,8 +352,19 @@ def next_result(
+@@ -385,8 +386,19 @@ def next_result(
      orders_dir: str | Path,
      runner: Any = subprocess.run,
 +    cfg: LandSettings | None = None,
@@ -4333,25 +6710,25 @@ New file `lean_herdr/plan/land.py`:
 +        from lean_herdr.plan.land import pending
 +
 +        if pending(root, slug, cfg, orders_dir):
-+            return {"ok": True, "step": LAND}
++            return {"ok": True, "target": answer["target"], "step": LAND}
 +    return answer
  
  
-@@ -394,4 +407,5 @@ def build_parser() -> argparse.ArgumentParser:
+@@ -431,4 +443,5 @@ def build_parser() -> argparse.ArgumentParser:
      )
      p.add_argument("--task", default=None, help="brief: the order id")
 +    p.add_argument("--approve", default=None, help="land, the human alone: the approved commit")
-     p.add_argument("--spec", default=None, help="adopt: the spec of the plan, as main carries it")
+     p.add_argument("--spec", default=None, help="adopt: the spec of the plan")
      return p
-@@ -401,4 +415,6 @@ def missing_flags(args: argparse.Namespace) -> str | None:
+@@ -438,4 +451,6 @@ def missing_flags(args: argparse.Namespace) -> str | None:
      if args.spec is not None and args.command != "adopt":
          return f"{args.command} does not take --spec"
 +    if args.approve is not None and args.command != "land":
 +        return f"{args.command} does not take --approve"
      if args.command == "brief":
          if args.slug is not None:
-@@ -429,5 +445,12 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
-         return check_result(root, args.slug, data)
+@@ -468,5 +483,12 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
+         return check_result(root, args.slug, data, merged=merged)
      if args.command == "next":
 -        result = next_result(root, args.slug, data, orders_dir=state_dir(root))
 +        cfg = land_settings(root.name)
@@ -4364,56 +6741,20 @@ New file `lean_herdr/plan/land.py`:
 +        result = land(root, args.slug, cfg, data, approve=args.approve, orders_dir=orders_dir)
          return refreshed(result, root=root, only=args.slug)
      if args.command == "adopt":
-@@ -440,5 +463,5 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
+@@ -479,5 +501,5 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
  
  def main(argv: list[str] | None = None) -> int:
 -    """`check`, `next`, `show`, `adopt`: one JSON line on stdout, exit ALWAYS 0. `brief`: see brief_main."""
 +    """`check`, `next`, `show`, `adopt`, `land`: one JSON line on stdout, exit ALWAYS 0. `brief`: see brief_main."""
      arguments = list(sys.argv[1:] if argv is None else argv)
      if arguments[:1] == ["brief"]:
-@@ -450,4 +473,6 @@ def main(argv: list[str] | None = None) -> int:
+@@ -489,4 +511,6 @@ def main(argv: list[str] | None = None) -> int:
              raise UsageError("brief comes first: lean-herdr plan brief --task o-…")
          complaint = missing_flags(args)
 +        if args.command == "land" and not complaint and landcopy.BIN is None:
 +            return landcopy.rerun(arguments)
          result = {"ok": False, "error": f"usage_error: {complaint}"} if complaint else _run(args)
      except UsageError as exc:
-```
-
-`lean_herdr/settings.py`:
-
-```diff
-@@ -262,4 +262,6 @@ def _check_root(table: Any) -> dict[str, Any]:
-     if not isinstance(table, dict):
-         raise SettingsError(f"settings: root is not a table, but {type(table).__name__}")
-+    if "land" in table:
-+        raise SettingsError("settings: [land] belongs into the vault's config.toml, not here")
-     unknown = sorted(set(table) - set(ROOT_KEYS))
-     if unknown:
-@@ -850,5 +852,5 @@ VAULT_KEYS = ("kind", "model", "effort", "profile", "shares_reviewed_model")
- #: The tables of the vault's file. `board` is checked where the board is read
- #: (`board.config`): a broken one must not stop a dispatch.
--VAULT_TABLES = ("board", "roles")
-+VAULT_TABLES = ("board", "land", "roles")
- 
- 
-```
-
-`lean_herdr/workspace/checkcmd.py`:
-
-```diff
-@@ -33,4 +33,5 @@ from lean_herdr.adapters.bus import BusError, GitUnusable, canonical_root
- from lean_herdr.adapters.dialogs import claude_trusts
- from lean_herdr.orders.orderlog import lean_ctx_config_dir
-+from lean_herdr.plan.landcfg import land_settings
- from lean_herdr.settings import (
-     OPENCODE_CONFIG,
-@@ -673,4 +674,5 @@ def _config_errors(root: Path) -> tuple[list[str], dict[str, Any], bool]:
-         try:
-             data = project_settings(root)
-+            land_settings(root.name)
-             for role in dict.fromkeys((*ROLES, *work_roles(data).values())):
-                 cfg = settings_for(role, data)
 ```
 
 The board: a task with the line `[todo].by_hand` stays in acceptance.
@@ -4454,14 +6795,14 @@ The board: a task with the line `[todo].by_hand` stays in acceptance.
 `lean_herdr/board/columns.py`:
 
 ```diff
-@@ -99,5 +99,5 @@ def missing(card: Card, mark: str, cards: Cards, run: Run | None) -> str | None:
+@@ -101,5 +101,5 @@ def missing(card: Card, mark: str, cards: Cards, run: Run | None) -> str | None:
      if mark in (ACCEPTANCE, DONE) and run.target not in (ACCEPTANCE, DONE):
          return words["merged"].format(run=run.slug)
 -    if mark == ACCEPTANCE and run.target == DONE:
 +    if mark == ACCEPTANCE and run.target == DONE and not card.by_hand:
          return words["is_pushed"].format(run=run.slug)
      if mark == DONE and run.target == ACCEPTANCE and run.remote:
-@@ -106,10 +106,11 @@ def missing(card: Card, mark: str, cards: Cards, run: Run | None) -> str | None:
+@@ -108,10 +108,11 @@ def missing(card: Card, mark: str, cards: Cards, run: Run | None) -> str | None:
  
  
 -def _follow(mark: str, before: list[str] | None, run: Run) -> tuple[str, ...]:
@@ -4475,7 +6816,7 @@ The board: a task with the line `[todo].by_hand` stays in acceptance.
 +    the human moves them.
      """
      if mark in (DONE, DROPPED):
-@@ -118,7 +119,9 @@ def _follow(mark: str, before: list[str] | None, run: Run) -> tuple[str, ...]:
+@@ -120,7 +121,9 @@ def _follow(mark: str, before: list[str] | None, run: Run) -> tuple[str, ...]:
          return () if mark == run.target else (run.target,)
      if mark == ACCEPTANCE:
 -        return (DONE,)
@@ -4487,7 +6828,7 @@ The board: a task with the line `[todo].by_hand` stays in acceptance.
 +    return (ACCEPTANCE,) if by_hand else (ACCEPTANCE, DONE)
  
  
-@@ -225,5 +228,5 @@ def _moves(
+@@ -227,5 +230,5 @@ def _moves(
      # A run that cannot be found this time keeps its last state: found again, it is no news.
      if run is not None and state != entry["run"]:
 -        for mark in _follow(entry["mark"], entry["run"], run):
@@ -4499,16 +6840,16 @@ The board: a task with the line `[todo].by_hand` stays in acceptance.
 `lean_herdr/board/runs.py`:
 
 ```diff
-@@ -18,5 +18,5 @@ from lean_herdr.board.columns import ACCEPTANCE, DONE, PREPUSH, WORKING, Run
+@@ -17,5 +17,5 @@ from lean_herdr.board.columns import ACCEPTANCE, DONE, PREPUSH, WORKING, Run
  from lean_herdr.board.overview import OrderView
  from lean_herdr.board.texts import clean, texts
 -from lean_herdr.orders.orders import PLAN_SLUG_RE
 +from lean_herdr.orders.orders import LAND, PLAN_SLUG_RE
- from lean_herdr.plan.plan import plan_path, run_git, show
- from lean_herdr.plan.plancmd import next_answer
-@@ -147,4 +147,6 @@ def read_run(
+ from lean_herdr.plan.landcfg import land_settings
+ from lean_herdr.plan.plan import plan_path, run_git, show, spec_tasks
+@@ -126,4 +126,6 @@ def read_run(
          target, phase = (DONE, words["pushed"]) if pushed else (ACCEPTANCE, words["merged"])
-         return Run(slug, target, phase, remote=remote)
+         return Run(slug, target, phase, remote=remote is not None, into=answer["target"])
 +    # A landing has no agent that could be gone; `plan land` says itself what went wrong.
 +    views = [view for view in views if view.order.step != LAND]
      question = next((q for q in map(question_of, reversed(views)) if q is not None), None)
@@ -4529,7 +6870,7 @@ own. The project hook after the merge, run by the real `wt`, deletes that instal
 command still has to close, remove and push.
 
 Run: `uv run pytest -m integration tests/test_land.py` — Expected: PASS. The test asserts that the
-installation is gone and `origin/main` stands on the merged commit.
+installation is gone and `origin/dev` stands on the merged commit.
 
 If its setup does not fit the real `wt`, correct the test. If the command itself fails there, correct
 the command, and say in your report what the real run did differently.
@@ -4541,22 +6882,23 @@ The role must not contain the words `Bash`, `300000` or `600000`; tests hold it 
 `lean_herdr/templates/roles/orchestrator.md`:
 
 ```diff
-@@ -213,5 +213,5 @@ you only notice in operation.
+@@ -218,5 +218,5 @@ you only notice in operation.
         Of `herdr` you run `worktree list` and `workspace report-metadata`,
         nothing else; beyond that only `wt`, `git`, `lean-herdr dispatch` and
 -       `lean-herdr plan next | show`.
 +       `lean-herdr plan next | show | land`.
      3. wt -C <path> step squash --stage none --yes
-     4. wt -C <path> merge main --yes --no-commit --no-remove
-@@ -249,5 +249,6 @@ drive `main` onto the feature branch — with exit 0 and without a warning.
+     4. wt -C <path> merge <target> --yes --no-commit --no-remove
+@@ -254,5 +254,7 @@ drive the checked-out branch onto the feature branch — with exit 0 and without
  Never call `wt merge` with the source branch as its argument.
  
 -You do not push. That stays a human gesture.
-+You push only through `lean-herdr plan land`, which brings a finished plan to `main` and to GitHub
-+(below). The merge of a single task stays on `main`: its push is a human gesture.
++You push only through `lean-herdr plan land`, which brings a finished plan to its target and to
++GitHub (below), and never to `main`. The merge of a single task stays here: its push is a human
++gesture.
  
  ## Plan mode
-@@ -275,5 +276,6 @@ The loop is not polling — every turn of it waits inside `dispatch --await`.
+@@ -280,5 +282,6 @@ The loop is not polling — every turn of it waits inside `dispatch --await`.
      2  done      -> lean-herdr dispatch remember --key lean-herdr/plan/<slug> --message "…"; stop and report
         escalate  -> escalation (below), with the `reason` from the answer
 -       merge     -> teardown for a plan (below)
@@ -4564,14 +6906,14 @@ The role must not contain the words `Bash`, `300000` or `600000`; tests hold it 
 +       land      -> landing (below): it merged, and a later step is still open
         await     -> only step c, with the `task_id` from the answer
         otherwise:
-@@ -309,15 +311,25 @@ The loop is not polling — every turn of it waits inside `dispatch --await`.
+@@ -314,15 +317,27 @@ The loop is not polling — every turn of it waits inside `dispatch --await`.
  - `lean-herdr plan show <slug>` lists every task with its state, for your report.
  
 -**Teardown for a plan -- no squash.** Every task commit passed its own review and stays:
 +**Landing a plan -- one command.** No squash: every task commit passed its own review and stays.
  
 -    1. herdr worktree list --cwd <repo_root> -> `path` of plan/<slug>
--    2. wt -C <path> merge main --yes --no-commit --no-remove
+-    2. wt -C <path> merge <target> --yes --no-commit --no-remove
 -    3. lean-herdr dispatch close --worktree plan/<slug>
 -    4. wt -C <repo_root> remove plan/<slug> --yes
 +    lean-herdr plan land <slug>
@@ -4593,13 +6935,15 @@ The role must not contain the words `Bash`, `300000` or `600000`; tests hold it 
 +  open step.
 +- `land_off`: the human has not allowed it for this repository. Report that the plan is ready to
 +  merge, and stop.
++- `needs_release`: the run is finished and its target is the main branch, which only the human's
++  release reaches. Report that, and stop.
 +- `protected_paths` and `unchecked_commits` need the human's word on the commit in `approve`. They
 +  give it themselves with `--approve`; you never pass that option.
 +
 +Escalate as for a single task otherwise, with the `reason` from `plan next`.
  
  ## Termination — no polling
-@@ -345,5 +357,6 @@ Escalate on: twice `reject`, `agent_error` (no retry — a 401 is a 401 the
+@@ -350,5 +365,6 @@ Escalate on: twice `reject`, `agent_error` (no retry — a 401 is a 401 the
  second time too), `agent_blocked`, `agent_gone`, a `no_reply` that ends the
  waiting, a failed `pre-merge` hook, a failed `wt step squash`,
 -`✗ Cannot merge with --no-commit`, and a failed `lean-herdr dispatch close`.
@@ -4607,7 +6951,7 @@ The role must not contain the words `Bash`, `300000` or `600000`; tests hold it 
 +that answers `ok: false`.
  
  `agent_blocked` means a dialog waits in a worker's pane -- a permission, a
-@@ -422,5 +435,6 @@ decisions.
+@@ -428,5 +444,6 @@ decisions.
  
  A moved card approves nothing: the human approves a merge, a push and every `ent-` decision in the
 -chat or in your terminal.
@@ -4657,43 +7001,44 @@ The role must not contain the words `Bash`, `300000` or `600000`; tests hold it 
 @@ -64,7 +64,7 @@ A spec becomes a plan, and the plan runs task by task, serially, on one branch `
  4. Per task: `implement` on the work its `route` names, then `review` of exactly that task's
     change -- `wt step diff` from the head the task started on.
--5. A review of the whole branch, then the merge into `main`, without a squash: every task
+-5. A review of the whole branch, then the merge into the run's target, without a squash: every task
 -   commit passed its own review. The teardown keeps the same order: merge, close the
 -   branch's panes, remove the worktree.
-+5. A review of the whole branch, then `lean-herdr plan land <slug>`: the merge into `main`
++5. A review of the whole branch, then `lean-herdr plan land <slug>`: the merge into the run's target
 +   without a squash, since every task commit passed its own review, then the branch's panes, the
 +   worktree and the push, as far as you allow it. See [Landing a plan](#landing-a-plan).
  
  `lean-herdr plan next <slug>` names each step from the order log, so the orchestrator counts
-@@ -95,4 +95,46 @@ the order with the `task_id` of that answer, then approve the plan again:
-     lean-herdr plan adopt <slug> --spec docs/specs/<…>.md
+@@ -119,4 +119,47 @@ Every order names the branch, the target and the worktree to its worker. `dispat
+ `overview` and `board list` answer the target, too. An order without a plan has the target `work`.
  
 +### Landing a plan
 +
 +    lean-herdr plan land <slug> [--approve <commit>]
 +
-+The orchestrator runs it once `plan next` answers `merge`. What it may do stands in the vault's
-+`config.toml`, never in the repository's, where a run could write it:
++The orchestrator runs it once `plan next` answers `merge`. What it may do stands in the same table:
 +
-+    [land.<repo>]                # <repo>: the directory name of the main checkout
++    [land.<repo>]
 +    merge = true
 +    push = true                  # needs merge = true
 +    protect = ["deploy/**"]      # beside the built-in protected paths
 +
 +Without the table, or without `merge = true`, the answer is `land_off` and the plan waits for your merge.
 +
-+All conditions are checked before the merge, and `problems` names every one that fails:
++All conditions are checked before the merge, and `problems` names every one that fails. `<target>` is
++the run's:
 +
 +| Code when it fails | Condition |
 +|---|---|
++| `needs_release` | the target is not `main`, unless `work` is `main`, too, and no agent would push it |
 +| `not_ready` | `plan next` answers `merge` |
-+| `unreviewed_commits` | the review of the whole branch began and ended on exactly this commit; a rebase onto a newer `main` counts as the same while every commit's change, its surrounding lines included, stays the same |
++| `unreviewed_commits` | the review of the whole branch began and ended on exactly this commit; a rebase onto a newer target counts as the same while every commit's change, its surrounding lines included, stays the same |
 +| `no_worktree`, `dirty_worktree` | the branch is checked out, without changes and without new files git does not ignore |
 +| `scan_findings` | [`lean-herdr scan`](#keys-and-private-words) finds nothing in the run's commits |
 +| `protected_paths` | no commit changes a check, a right or a role prompt, and none exempts a line from the scan |
 +| `hook_missing` | git's `pre-push` hook runs `lean-herdr scan --push` (with `push` alone) |
-+| `remote_ahead` | `main` contains `origin/main` after a fetch (with `push` alone) |
-+| `unchecked_commits` | every commit `origin/main` lacks came through `plan land`, or changes only `docs/**` and `*.md` outside the protected paths (with `push` alone) |
++| `remote_ahead` | the target contains `origin/<target>` after a fetch (with `push` alone) |
++| `unchecked_commits` | every commit of the target that `origin/<target>` lacks came through `plan land`, or changes only `docs/**` and `*.md` outside the protected paths; without an `origin/<target>` the distance to `origin/<main>` counts (with `push` alone) |
 +| `check_broken` | a check ran to its end |
 +
 +Protected are `.config/wt.toml`, `.pre-commit-config.yaml`, `pyproject.toml`, `.claude/**`,
@@ -4701,32 +7046,32 @@ The role must not contain the words `Bash`, `300000` or `600000`; tests hold it 
 +`plan land`, the scan and the guard, and `protect`.
 +
 +`--approve <commit>` is yours alone. It lifts `protected_paths` and `unchecked_commits`, for the branch
-+standing on exactly this commit and for what lay on `main` at that moment, and goes on with the
++standing on exactly this commit and for what lay on the target at that moment, and goes on with the
 +landing. The order log keeps it.
 +
 +Then it merges with `wt merge`, whose gates run as always, closes the panes, removes the worktree,
-+scans `origin/main..main` once more and pushes `main`. When a step fails after the merge, the answer
-+says which of `merged`, `closed`, `removed` and `pushed` are done. The same command goes on at the
-+first open step and never merges twice; until then `plan next` answers `land`. The merge may
++scans every commit origin lacks once more and pushes the target. When a step fails after the merge, the
++answer says which of `merged`, `closed`, `removed` and `pushed` are done. The same command goes on at
++the first open step and never merges twice; until then `plan next` answers `land`. The merge may
 +reinstall lean-herdr itself, so the command works from a copy of its own package.
 +
  ### Dialogs in worker panes
  
-@@ -246,4 +288,5 @@ report still succeeds. A plan run reads them:
+@@ -270,4 +313,5 @@ report still succeeds. A plan run reads them:
      lean-herdr plan show <slug>           # every task with its state, rounds and orders
      lean-herdr plan adopt <slug> --spec <path>   # yours alone: approve a finished plan
 +    lean-herdr plan land <slug>           # merge, close, remove, push; --approve is yours alone
      lean-herdr plan brief --task o-…      # plain text: what a worker works from
  
-@@ -389,4 +432,7 @@ which `board move` takes as well (`[columns]`), and how the done-when line and t
+@@ -414,4 +458,7 @@ which `board move` takes as well (`[columns]`), and how the done-when line and t
  reason start (`[todo]`).
  
 +A task with the line `[todo].by_hand` below it, as an item of its list, stays in `acceptance` after the
 +push, until you move it to `done`.
 +
- `origin/main` is read as this machine knows it, without the network. Your push is the acceptance: the
- next pass moves the card to `done` and dates it. In a repository without an `origin/main` you move it
-@@ -672,7 +718,7 @@ runs the done-bar itself, `plan-reviewer.json` takes them back too;
+ `origin/main` is read as this machine knows it, without the network. `main` is here the
+ branch `[land.<repo>]` names. Your push is the acceptance: the next pass moves the card to `done` and dates it. In a repository without an `origin/main` you move it
+@@ -697,7 +744,7 @@ runs the done-bar itself, `plan-reviewer.json` takes them back too;
  `orchestrator.json` takes back the editors, lean-ctx's three write tools and
  its `ctx_execute`, which runs arbitrary code, and denies `herdr agent`,
 -`herdr pane` and `git push` -- the orchestrator sends no key into a worker's
@@ -4737,7 +7082,7 @@ The role must not contain the words `Bash`, `300000` or `600000`; tests hold it 
 +`lean-herdr dispatch`, `lean-herdr plan next`, `show`, `check` and `land`, `lean-herdr overview`,
  `lean-herdr board list`, `show`, `move` and `add`,
  `herdr worktree list`, `herdr workspace report-metadata`, `wt`, `git status`,
-@@ -871,5 +917,6 @@ this machine. Two files:
+@@ -896,5 +943,6 @@ this machine. Two files:
      model = "sonnet"
  
 -`[board.<repo>]` is described under [The board in the vault](#the-board-in-the-vault). A role takes
@@ -4750,8 +7095,8 @@ The role must not contain the words `Bash`, `300000` or `600000`; tests hold it 
 `INSTALL.md`:
 
 ```diff
-@@ -96,4 +96,6 @@ refuses every push that is not a plain step forward of `main` on `origin`: anoth
- deletion, an overwrite.
+@@ -96,4 +96,6 @@ scans every commit `origin` has on no branch yet. It refuses a branch `plan/*`,
+ an overwrite; started by an agent of lean-herdr it refuses `main`, too.
  
 +`lean-herdr plan land` pushes only while this hook is there (`hook_missing`).
 +
@@ -4768,8 +7113,1052 @@ Run: `uv run lean-herdr workspace init --update` — Expected: it writes
 Beside the recipe's gate the spec asks for two more, both clean:
 `uv run ruff format --check` and `uv run ty check`.
 
-@call verify(.lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/board/columns.py lean_herdr/board/runs.py lean_herdr/board/todo.py lean_herdr/orders/orders.py lean_herdr/plan/land.py lean_herdr/plan/landcfg.py lean_herdr/plan/landcopy.py lean_herdr/plan/plancmd.py lean_herdr/plan/planrun.py lean_herdr/settings.py lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/notes/de.toml lean_herdr/templates/opencode.jsonc lean_herdr/templates/roles/orchestrator.md lean_herdr/workspace/checkcmd.py opencode.jsonc tests/landworld.py tests/test_board_columns.py tests/test_land.py tests/test_role_prohibitions.py tests/test_worker_permissions.py)
-@call gate(.lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/board/columns.py lean_herdr/board/runs.py lean_herdr/board/todo.py lean_herdr/orders/orders.py lean_herdr/plan/land.py lean_herdr/plan/landcfg.py lean_herdr/plan/landcopy.py lean_herdr/plan/plancmd.py lean_herdr/plan/planrun.py lean_herdr/settings.py lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/notes/de.toml lean_herdr/templates/opencode.jsonc lean_herdr/templates/roles/orchestrator.md lean_herdr/workspace/checkcmd.py opencode.jsonc tests/landworld.py tests/test_board_columns.py tests/test_land.py tests/test_role_prohibitions.py tests/test_worker_permissions.py)
-@call commit(".lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/board/columns.py lean_herdr/board/runs.py lean_herdr/board/todo.py lean_herdr/orders/orders.py lean_herdr/plan/land.py lean_herdr/plan/landcfg.py lean_herdr/plan/landcopy.py lean_herdr/plan/plancmd.py lean_herdr/plan/planrun.py lean_herdr/settings.py lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/notes/de.toml lean_herdr/templates/opencode.jsonc lean_herdr/templates/roles/orchestrator.md lean_herdr/workspace/checkcmd.py opencode.jsonc tests/landworld.py tests/test_board_columns.py tests/test_land.py tests/test_role_prohibitions.py tests/test_worker_permissions.py", "feat: land a finished plan on main and origin")
+@call verify(.lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/board/columns.py lean_herdr/board/runs.py lean_herdr/board/todo.py lean_herdr/orders/orders.py lean_herdr/plan/land.py lean_herdr/plan/landcfg.py lean_herdr/plan/landcopy.py lean_herdr/plan/plancmd.py lean_herdr/plan/planrun.py lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/notes/de.toml lean_herdr/templates/opencode.jsonc lean_herdr/templates/roles/orchestrator.md opencode.jsonc tests/landworld.py tests/test_board_columns.py tests/test_land.py tests/test_plancmd.py tests/test_role_prohibitions.py tests/test_worker_permissions.py)
+@call gate(.lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/board/columns.py lean_herdr/board/runs.py lean_herdr/board/todo.py lean_herdr/orders/orders.py lean_herdr/plan/land.py lean_herdr/plan/landcfg.py lean_herdr/plan/landcopy.py lean_herdr/plan/plancmd.py lean_herdr/plan/planrun.py lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/notes/de.toml lean_herdr/templates/opencode.jsonc lean_herdr/templates/roles/orchestrator.md opencode.jsonc tests/landworld.py tests/test_board_columns.py tests/test_land.py tests/test_plancmd.py tests/test_role_prohibitions.py tests/test_worker_permissions.py)
+@call commit(".lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/board/columns.py lean_herdr/board/runs.py lean_herdr/board/todo.py lean_herdr/orders/orders.py lean_herdr/plan/land.py lean_herdr/plan/landcfg.py lean_herdr/plan/landcopy.py lean_herdr/plan/plancmd.py lean_herdr/plan/planrun.py lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/notes/de.toml lean_herdr/templates/opencode.jsonc lean_herdr/templates/roles/orchestrator.md opencode.jsonc tests/landworld.py tests/test_board_columns.py tests/test_land.py tests/test_plancmd.py tests/test_role_prohibitions.py tests/test_worker_permissions.py", "feat: land a finished plan on its target and origin")
+@phase-end
+
+@phase "task-6"
+@call route(implement, core, ".lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/cli.py lean_herdr/orders/orders.py lean_herdr/plan/land.py lean_herdr/plan/release.py lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/opencode.jsonc lean_herdr/templates/roles/orchestrator.md opencode.jsonc tests/test_config_files.py tests/test_release.py tests/test_role_prohibitions.py tests/test_worker_permissions.py")
+## Task 6: `release` (spec section 7)
+
+**Interfaces — Consumes:** `Lander` and the functions of `plan/land.py` that task 5 names; `scan_range`;
+`land_settings`. **Produces:** `lean-herdr release <branch> --title "…" [--approve <commit>]`;
+`merged_back(orders_dir)` in `plan/land.py`.
+
+Decisions that are easy to undo by accident:
+
+- Without `--approve` no branch and no log changes. The commit is made beforehand all the same, so that
+  its title and author are scanned: an object no branch points at.
+- `--approve` runs every check again. It is refused in the environment of an agent.
+- `main` moves with `git update-ref <new> <old>`, or with `merge --ff-only` where it is checked out.
+  Both fail when it no longer stands on the commit's parent.
+- The way back is computed with `git merge-tree`, beside every checkout: a conflict leaves nothing to
+  abort. `plan land` finds these merges in the log, so they are no `unchecked_commits`.
+- An earlier release's commits do not count as new, although `main..dev` still lists them.
+- `main` alone is pushed. The panes and the worktree of a released run stay.
+
+**Not run while this plan was written:** a real `git push`, as in task 5. Step 2 is the first one,
+against a bare repository in pytest's temporary directory.
+
+### Step 1 — tests
+
+New file `tests/test_release.py`:
+
+    """`lean-herdr release`: every condition alone, and an end after every step. All pushes stay in a
+    temporary directory (`tests/landworld.py`)."""
+
+    import json
+    import os
+
+    import pytest
+
+    from lean_herdr.orders.orderlog import read_events, task_ids
+    from lean_herdr.orders.orders import fold
+    from lean_herdr.plan import release as module
+    from lean_herdr.plan.land import Lander
+    from lean_herdr.plan.landcfg import LandSettings
+    from lean_herdr.plan.plancmd import next_result
+    from lean_herdr.plan.release import main, release
+    from tests.landworld import BOTH, HOOK, World
+    from tests.test_plancmd import order
+
+    KEY = "sk-ant-" + "a1B2c3D4e5" * 4
+    TITLE = "feat: the shop"
+    CHECKS = "hook pre-merge --yes"
+
+
+    @pytest.fixture
+    def clean_git(monkeypatch):
+        for name in [name for name in os.environ if name.startswith(("GIT_", "LEAN_HERDR_"))]:
+            monkeypatch.delenv(name)
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
+    @pytest.fixture
+    def world(clean_git, tmp_path, monkeypatch):
+        """The run is landed on `dev`, here and on origin; `main` waits."""
+        world = World(tmp_path, monkeypatch)
+        assert world.land()["ok"] is True
+        (world.bin / "wt.log").unlink()
+        return world
+
+
+    @pytest.fixture
+    def urgent(clean_git, tmp_path, monkeypatch):
+        """A finished run whose target is `main`, beside the work branch `dev`."""
+        return World(tmp_path, monkeypatch, target="main")
+
+
+    def call(world, branch="dev", approve=None, title=TITLE, cfg=BOTH):
+        return release(
+            world.root, branch, title, cfg, {},
+            approve=approve, orders_dir=world.orders, runner=world,
+        )  # fmt: skip
+
+
+    def state(world):
+        """Every branch here and on origin, and the order log."""
+        show = ("for-each-ref", "--format=%(refname) %(objectname)")
+        there = world.git("-C", str(world.origin), *show)
+        return world.git(*show), there, sorted(task_ids(orders=world.orders))
+
+
+    def refused(world, *codes, branch="dev", approve=None):
+        before = state(world)
+        answer = call(world, branch, approve)
+        assert answer["ok"] is False, answer
+        assert [one["code"] for one in answer["problems"]] == list(codes)
+        assert answer["error"] == f"release_refused: {', '.join(codes)}"
+        assert state(world) == before
+        return answer
+
+
+    # -- the look
+
+
+    def test_without_approval_it_names_the_state_and_changes_nothing(world):
+        loose = world.on_target("docs/x.md", "x\n")
+        before = state(world)
+        assert call(world) == {
+            "ok": True,
+            "branch": "dev",
+            "commit": loose,
+            "title": TITLE,
+            "runs": ["shop"],
+            "cards": ["b-1"],
+            "without_run": [f"{loose} test"],
+            "problems": [],
+        }
+        assert state(world) == before and world.verbs() == [f"-C {world.root} {CHECKS}"]
+
+
+    # -- the whole way
+
+
+    def test_a_release_is_one_commit_on_main_and_comes_back_to_the_work_branch(world):
+        tip, old = world.tip("dev"), world.tip("main")
+        answer = call(world, approve=tip)
+        new = world.tip("main")
+        assert answer == {
+            "ok": True,
+            "branch": "dev",
+            "tip": tip,
+            "commit": new,
+            "released": True,
+            "pushed": True,
+            "merged_back": ["dev"],
+        }
+        assert world.git("log", "-1", "--format=%P|%s", new) == f"{old}|{TITLE}"
+        assert world.tip(f"{new}^{{tree}}") == world.tip(f"{tip}^{{tree}}")
+        assert world.on_origin("main") == new
+        assert world.git("log", "-1", "--format=%P", "dev") == f"{tip} {new}"
+        assert world.git("status", "--porcelain") == "", "the checkout moved along"
+        assert world.on_origin() == tip, "main alone is pushed"
+
+
+    def test_the_next_release_holds_new_things_alone(world):
+        first = world.tip("dev")
+        call(world, approve=first)
+        refused(world, "nothing_new")
+        loose = world.on_target("docs/y.md", "y\n")
+        answer = call(world)
+        assert (answer["runs"], answer["cards"]) == ([], [])
+        assert answer["without_run"] == [f"{loose} test"]
+        assert call(world, approve=loose)["ok"] is True
+        assert world.git("rev-list", "--count", "origin/main") == "3", "the start and two releases"
+        assert call(world, approve=first)["ok"] is True, "a finished release stays finished"
+
+
+    def test_plan_land_knows_what_a_release_brought_back(world):
+        world.git("branch", "plan/shop", "dev")
+        world.git("switch", "-q", "-c", "feat/x", "main")
+        assert call(world, "feat/x", world.on_target("app/x.py", "x\n"))["ok"] is True
+        assert world.tip("dev") != world.on_origin(), "a merge that touches code is not pushed yet"
+        lander = Lander(
+            world.root, "shop", BOTH, {}, orders_dir=world.orders, close=world.close, runner=world
+        )
+        assert lander._origin() == []
+
+
+    def test_a_feature_is_released_past_the_work_branch(world):
+        world.git("switch", "-q", "-c", "feat/x", "main")
+        tip = world.on_target("app/x.py", "x\n")
+        answer = call(world, "feat/x", tip)
+        assert answer["ok"] is True and answer["merged_back"] == ["dev", "feat/x"]
+        for branch in ("dev", "feat/x"):
+            world.git("merge-base", "--is-ancestor", "main", branch)
+        assert world.git("show", "dev:app/x.py") == "x" and world.git("show", "dev:app/1.py")
+
+
+    # -- the conditions, each alone
+
+
+    def test_a_branch_must_contain_main(world):
+        world.git("switch", "-q", "main")
+        world.on_target("docs/m.md", "x\n")
+        world.to_origin("main", "main")
+        world.git("fetch", "-q", "origin")
+        world.git("switch", "-q", "dev")
+        refused(world, "behind_main")
+
+
+    def test_main_must_stand_where_origin_has_it(world):
+        world.git("branch", "-f", "main", "dev~1")
+        refused(world, "main_differs")
+        refused(world, "main_differs", approve=world.tip("dev"))
+
+
+    def test_a_key_that_is_gone_again_holds_it(world):
+        world.on_target("app/key.py", f"{KEY}\n")
+        world.on_target("app/key.py", "\n")
+        refused(world, "scan_findings")
+
+
+    def test_the_title_is_scanned_too(world):
+        answer = call(world, title=f"feat: {KEY}")
+        assert [one["code"] for one in answer["problems"]] == ["scan_findings"]
+
+
+    def test_the_checks_run_on_a_clean_checkout_of_this_commit(world):
+        (world.bin / "break-hook").touch()
+        answer = refused(world, "checks_failed")
+        assert "hook is broken" in answer["problems"][0]["message"]
+        refused(world, "checks_failed", approve=world.tip("dev"))
+        (world.root / "left.txt").write_text("x")
+        refused(world, "dirty_worktree")
+        world.git("branch", "feat/y")
+        refused(world, "no_worktree", branch="feat/y")
+
+
+    def test_a_branch_that_moves_during_its_checks_was_not_checked(world, monkeypatch):
+        real = module.failure
+
+        def moving(*args):
+            world.on_target("app/z.py", "x\n")
+            return real(*args)
+
+        monkeypatch.setattr(module, "failure", moving)
+        assert [one["code"] for one in call(world)["problems"]] == ["branch_moved"]
+
+
+    def test_every_obstacle_stands_in_one_answer(world):
+        world.git("branch", "-f", "main", "dev~1")
+        world.on_target("app/key.py", f"{KEY}\n")
+        (world.root / "left.txt").write_text("x")
+        refused(world, "main_differs", "scan_findings", "dirty_worktree")
+
+
+    # -- the branch of a run
+
+
+    def test_a_run_for_main_is_released_from_its_own_branch(urgent):
+        tip = urgent.tip()
+        answer = call(urgent, "plan/shop", tip)
+        assert answer["ok"] is True and answer["merged_back"] == ["dev"], answer
+        assert urgent.git("status", "--porcelain") == "", "main is checked out and moved along"
+        assert urgent.on_origin("main") == urgent.tip("main") != tip
+        assert urgent.tip() == tip and urgent.worktree.exists(), "its branch stays as it is"
+        assert next_result(
+            urgent.root, "shop", {}, orders_dir=urgent.orders, runner=urgent, cfg=BOTH
+        ) == {"ok": True, "target": "main", "done": True}
+
+
+    def test_a_run_needs_its_reviews(urgent):
+        order(urgent.orders, "o-4", "implement", task="branch")
+        urgent.work("app/1.py", "task = 'changed behind the review'\n")
+        codes = ("not_ready", "unreviewed_commits")
+        refused(urgent, *codes, branch="plan/shop")
+        refused(urgent, *codes, branch="plan/shop", approve=urgent.tip())
+
+
+    def test_the_human_s_word_lifts_the_protected_paths_of_a_run(urgent):
+        urgent.work("opencode.jsonc", "{}\n")
+        urgent.review("o-4")
+        refused(urgent, "protected_paths", branch="plan/shop")
+        assert call(urgent, "plan/shop", urgent.tip())["ok"] is True
+
+
+    def test_a_run_with_another_target_goes_through_plan_land(clean_git, tmp_path, monkeypatch):
+        refused(World(tmp_path, monkeypatch), "other_target", branch="plan/shop")
+
+
+    # -- the human's word
+
+
+    def test_an_approval_is_for_this_commit_and_from_no_agent(world, monkeypatch):
+        before, old = state(world), world.tip("dev~1")
+        assert call(world, approve=old)["error"].startswith("approve_mismatch: ")
+        assert call(world, approve="dev")["error"].startswith("usage_error: ")
+        monkeypatch.setenv("LEAN_HERDR_ROLE", "orchestrator")
+        assert call(world, approve=world.tip("dev"))["error"].startswith("human_only: ")
+        assert state(world) == before
+        assert call(world)["ok"] is True, "an agent may look"
+
+
+    # -- an end after every step, then the same call again
+
+
+    def test_a_main_that_moved_since_the_check_stays(world, monkeypatch):
+        tip, real = world.tip("dev"), module._advance
+
+        def late(root, branch, old, new):
+            world.git("branch", "-f", "main", "dev~1")
+            real(root, branch, old, new)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(module, "_advance", late)
+            assert call(world, approve=tip)["error"].startswith("main_moved: ")
+        assert world.tip("main") == world.tip("dev~1") and world.on_origin("main") != world.tip("main")
+
+
+    def test_a_failed_push_is_repeated_alone(world):
+        tip = world.tip("dev")
+        world.script(world.hook, HOOK.replace("exec", "echo the tests fail; exit 1; exec"))
+        answer = call(world, approve=tip)
+        new = world.tip("main")
+        assert answer["error"].startswith("push_failed: ") and answer["released"] is True
+        assert (answer["pushed"], answer["merged_back"], answer["commit"]) == (False, [], new)
+        look = call(world)
+        assert look["error"].startswith("release_open: ") and look["approve"] == tip
+        world.script(world.hook, HOOK)
+        assert call(world, approve=tip)["ok"] is True
+        assert world.tip("main") == world.on_origin("main") == new, "one release, not two"
+
+
+    class Killed(BaseException):
+        pass
+
+
+    @pytest.mark.parametrize("step", ["_advance", "push", "_merge_back"])
+    def test_killed_at_a_step_it_goes_on_there(world, monkeypatch, step):
+        tip = world.tip("dev")
+
+        def killed(*_args):
+            raise Killed
+
+        with monkeypatch.context() as patch:
+            patch.setattr(module.Release if step == "_merge_back" else module, step, killed)
+            with pytest.raises(Killed):
+                call(world, approve=tip)
+        assert call(world, approve=tip)["ok"] is True
+        assert world.git("rev-list", "--count", "origin/main") == "2", "the start and one release"
+        world.git("merge-base", "--is-ancestor", "main", "dev")
+
+
+    def test_a_conflict_on_the_way_back_is_reported_and_left_alone(world):
+        world.git("switch", "-q", "-c", "feat/x", "main")
+        tip = world.on_target("app/1.py", "another shop\n")
+        dev = world.tip("dev")
+        answer = call(world, "feat/x", tip)
+        assert answer["ok"] is False and answer["error"].startswith("merge_back_conflict: ")
+        assert (answer["pushed"], answer["merged_back"]) == (True, ["feat/x"])
+        assert world.tip("dev") == dev and world.git("status", "--porcelain") == ""
+        world.git("switch", "-q", "dev")
+        world.git("merge", "-q", "-X", "ours", "main")
+        assert call(world, "feat/x", tip)["ok"] is True, "the human merged it"
+        states = [fold(read_events(one, orders=world.orders)) for one in task_ids(orders=world.orders)]
+        assert [one.state for one in states if one.step == "release"] == ["completed"]
+
+
+    # -- the command
+
+
+    @pytest.mark.parametrize(
+        ("argv", "says"),
+        [
+            ([], "usage_error"),
+            (["dev"], "--title"),
+            (["dev", "--title", " "], "--title"),
+            (["dev", "--title", "a\nb"], "--title"),
+            (["main", "--title", "x"], "no branch to release"),
+            (["gone", "--title", "x"], "no_branch"),
+        ],
+    )
+    def test_wrong_arguments_are_one_json_line(world, monkeypatch, capsys, argv, says):
+        monkeypatch.setattr(module, "canonical_root", lambda: world.root)
+        monkeypatch.setattr(module, "land_settings", lambda _repo: LandSettings(work="dev"))
+        assert main(argv) == 0
+        answer = json.loads(capsys.readouterr().out)
+        assert answer["ok"] is False and says in answer["error"]
+
+`tests/test_config_files.py`:
+
+```diff
+@@ -106,5 +106,5 @@ def test_install_names_every_runtime_dependency():
+         "`lean-md` >= 0.2.4",
+         "pylsp",
+-        "twelve verbs",
++        "thirteen verbs",
+         "`opencode` >= 2.1.3",
+         "herdr integration install opencode",
+```
+
+`tests/test_role_prohibitions.py`:
+
+```diff
+@@ -68,5 +68,5 @@ PROHIBITIONS = [
+     (
+         "orchestrator.md",
+-        "They give it themselves with `--approve`; you never pass that option.",
++        "They give it themselves with `--approve`; you never pass that option, to `release` neither.",
+         "e-7: what checks a run changes on the human's word alone",
+     ),
+```
+
+`tests/test_worker_permissions.py`:
+
+```diff
+@@ -709,4 +709,5 @@ CLAUDE_ORCHESTRATOR_ALLOW = [
+     "Bash(lean-herdr plan check:*)",
+     "Bash(lean-herdr plan land:*)",
++    "Bash(lean-herdr release:*)",
+     "Bash(lean-herdr overview:*)",
+     "Bash(lean-herdr board list:*)",
+```
+
+Run: `uv run pytest tests/test_release.py` — Expected: FAIL (`ImportError`, `lean_herdr.plan.release`).
+
+### Step 2 — implementation
+
+New file `lean_herdr/plan/release.py`:
+
+    """`lean-herdr release <branch> --title "…" [--approve <commit>]`: a finished state to the main branch.
+
+    It arrives there as one commit with the content of the branch and the old main branch as its only
+    parent. Without `--approve` nothing changes: the answer names the commit, what it contains and
+    every obstacle. With it the same checks run again, and then every step is asked for its trace in
+    git, so a second call goes on at the first open one. One JSON line with `ok`, exit always 0.
+    """
+
+    from __future__ import annotations
+
+    import argparse
+    import json
+    import subprocess
+    import sys
+    from dataclasses import dataclass
+    from functools import cached_property
+    from pathlib import Path
+    from typing import Any
+
+    from lean_herdr.adapters.bus import BusError, canonical_root
+    from lean_herdr.orders.ordercmd import refreshed
+    from lean_herdr.orders.orderlog import (
+        OrderLogError,
+        append,
+        new_task_id,
+        read_events,
+        state_dir,
+        task_ids,
+    )
+    from lean_herdr.orders.orders import COMMIT_RE, NOTE_KIND, RELEASE, fold
+    from lean_herdr.plan.adopt import HUMAN
+    from lean_herdr.plan.land import (
+        LANDER,
+        ORIGIN,
+        Lander,
+        LandError,
+        alone,
+        failure,
+        fetch,
+        for_an_agent,
+        landings,
+        merged_back,
+        problem,
+        push,
+        refusal,
+        unclean,
+        worktree_of,
+    )
+    from lean_herdr.plan.landcfg import LandSettings, land_settings
+    from lean_herdr.plan.plan import plan_branch, plan_path, show, spec_tasks
+    from lean_herdr.safety.scan import HEADS, ScanError, commit_of, git, is_ancestor, scan_range
+    from lean_herdr.settings import SettingsError, project_settings
+    from lean_herdr.workers.dispatch import UsageError, _Parser
+
+
+    @dataclass(frozen=True)
+    class Released:
+        """One `release` order whose commit the main branch carries."""
+
+        id: str
+        state: str
+        branch: str
+        tip: str
+        commit: str
+
+
+    def _line(root: Path, *args: str) -> str:
+        return git(root, *args).decode("utf-8", "replace").strip()
+
+
+    def _advance(root: Path, branch: str, old: str, new: str) -> None:
+        """Move a branch from `old` to its child `new`. ScanError when it stands elsewhere by now."""
+        path = worktree_of(root, branch)
+        if path is None:
+            git(root, "update-ref", HEADS + branch, new, old)
+        else:
+            git(path, "merge", "--quiet", "--ff-only", new)
+
+
+    class Release:
+        """One call of `release`."""
+
+        def __init__(
+            self,
+            root: Path,
+            branch: str,
+            title: str,
+            cfg: LandSettings,
+            data: dict[str, Any],
+            *,
+            orders_dir: str | Path,
+            runner: Any = subprocess.run,
+        ) -> None:
+            self.root, self.branch, self.title, self.cfg = root, branch, title, cfg
+            self.orders_dir, self.runner = orders_dir, runner
+            slug = branch.removeprefix(plan_branch(""))
+            self.run = None
+            if slug != branch:
+                # `close` is a step of `plan land` alone.
+                self.run = Lander(
+                    root, slug, cfg, data, orders_dir=orders_dir, close=lambda _: {}, runner=runner
+                )
+
+        # -- what stands where
+
+        def _tip(self, branch: str) -> str:
+            tip = commit_of(self.root, HEADS + branch)
+            if tip is None:
+                raise LandError("no_branch", f"there is no branch {branch}")
+            return tip
+
+        @cached_property
+        def tip(self) -> str:
+            return self._tip(self.branch)
+
+        @cached_property
+        def base(self) -> str:
+            return self._tip(self.cfg.main)
+
+        @cached_property
+        def released(self) -> list[Released]:
+            """Every release the main branch carries, newest first."""
+            found = []
+            for task_id in task_ids(orders=self.orders_dir):
+                events = read_events(task_id, orders=self.orders_dir)
+                given = events[0].payload if events else {}
+                if given.get("step") != RELEASE:
+                    continue
+                (commit,) = given["commits"]
+                one = Released(task_id, fold(events).state, given["branch"], given["tip"], commit)
+                if commit_of(self.root, commit) and is_ancestor(self.root, commit, self.base):
+                    found.append(one)
+            return found
+
+        @cached_property
+        def known(self) -> list[str]:
+            """What earlier releases and the main branch hold. The rest is new."""
+            old = [one.tip for one in self.released if commit_of(self.root, one.tip)]
+            return sorted({self.base, *old})
+
+        @cached_property
+        def commits(self) -> list[str]:
+            known = (f"^{commit}" for commit in self.known)
+            return _line(self.root, "rev-list", "--reverse", self.tip, *known).split()
+
+        @cached_property
+        def commit(self) -> str:
+            """The release. Until a branch points at it, git alone knows this object."""
+            tree = f"{self.tip}^{{tree}}"
+            return _line(self.root, "commit-tree", tree, "-p", self.base, "-m", self.title)
+
+        def contents(self) -> dict[str, Any]:
+            """The runs and cards that are new on the main branch, and the commits of no run."""
+            specs: dict[str, str] = {}
+            for task_id in reversed(task_ids(orders=self.orders_dir)):
+                order = fold(read_events(task_id, orders=self.orders_dir))
+                if order.plan:
+                    specs[order.plan] = specs.get(order.plan) or order.spec or ""
+            runs = [
+                slug
+                for slug in sorted(specs)
+                if show(self.root, self.tip, plan_path(slug)) is not None
+                and show(self.root, self.base, plan_path(slug)) is None
+            ]
+            texts = [show(self.root, self.tip, specs[slug]) or "" for slug in runs if specs[slug]]
+            of_runs = set(self.commits if self.run else ())
+            of_runs |= {commit for one in landings(self.orders_dir) for commit in one.commits}
+            of_runs |= merged_back(self.orders_dir)
+            return {
+                "runs": runs,
+                "cards": sorted({task for text in texts for task in spec_tasks(text)}),
+                "without_run": [
+                    _line(self.root, "log", "-1", "--format=%H %s", commit)
+                    for commit in self.commits
+                    if commit not in of_runs
+                ],
+            }
+
+        # -- the conditions
+
+        def _of_run(self, approved: bool) -> list[dict[str, Any]]:
+            """Conditions 1 to 5 of `plan land`, for the branch of a run. The word lifts the last."""
+            if self.run is None:
+                return []
+            if self.run.target != self.cfg.main:
+                why = f"{self.branch} goes to {self.run.target}, through `lean-herdr plan land`"
+                return [problem("other_target", why)]
+            found = [*self.run._ready(), *self.run._reviewed()]
+            return found if approved else [*found, *self.run._protected()]
+
+        def _main(self) -> list[dict[str, Any]]:
+            main, found = self.cfg.main, []
+            fetch(self.root)
+            if not is_ancestor(self.root, self.base, self.tip):
+                found.append(problem("behind_main", f"{self.branch} lacks commits of {main}"))
+            if commit_of(self.root, ORIGIN + main) != self.base:
+                found.append(problem("main_differs", f"{main} and origin/{main} differ"))
+            if not _line(self.root, "diff-tree", "-r", "--name-only", self.base, self.tip):
+                found.append(problem("nothing_new", f"{main} has the content of {self.branch}"))
+            return found
+
+        def _scanned(self) -> list[dict[str, Any]]:
+            """Every commit of its own, and the one that is pushed, with its title and its author."""
+            scans = (
+                scan_range(self.root, self.tip, *self.known),
+                scan_range(self.root, self.commit, self.base),
+            )
+            found = next((scan.findings for scan in scans if scan.findings), [])
+            why, places = f"the scan finds {len(found)} places", [one.as_dict() for one in found]
+            return [problem("scan_findings", why, findings=places)] if found else []
+
+        def _tested(self) -> list[dict[str, Any]]:
+            """The checks before a merge, on a clean checkout of exactly this commit."""
+            found = unclean(self.root, self.branch)
+            if found:
+                return found
+            path = str(worktree_of(self.root, self.branch))
+            code, failed = failure(
+                self.runner, self.root, "checks_failed", "wt", "-C", path, "hook", "pre-merge", "--yes"
+            )
+            if code != 0:
+                return [problem("checks_failed", str(failed))]
+            if self._tip(self.branch) != self.tip or unclean(self.root, self.branch):
+                return [problem("branch_moved", f"{self.branch} changed while its checks ran")]
+            return []
+
+        def problems(self, *, approved: bool) -> list[dict[str, Any]]:
+            found: list[dict[str, Any]] = []
+            for check in (lambda: self._of_run(approved), self._main, self._scanned, self._tested):
+                try:
+                    found += check()
+                except ScanError as exc:
+                    broken = problem("check_broken", str(exc))
+                    found += [] if broken in found else [broken]
+            return found
+
+        # -- the steps
+
+        def _move_main(self) -> Released:
+            task_id = new_task_id()
+            given = {
+                "to_agent": LANDER,
+                "description": f"Release of {self.branch}: {self.title}",
+                "step": RELEASE,
+                "branch": self.branch,
+                "tip": self.tip,
+                "base": self.base,
+                "commits": [self.commit],
+            }
+            append(task_id, "created", HUMAN, given, orders=self.orders_dir)
+            try:
+                _advance(self.root, self.cfg.main, self.base, self.commit)
+            except ScanError as exc:
+                append(task_id, "failed", LANDER, {"message": str(exc)}, orders=self.orders_dir)
+                raise LandError("main_moved", str(exc)) from exc
+            return Released(task_id, "created", self.branch, self.tip, self.commit)
+
+        def _merge_back(self, one: Released, branch: str) -> None:
+            """The release into `branch`, computed beside every checkout: a conflict changes nothing."""
+            old = self._tip(branch)
+            if is_ancestor(self.root, one.commit, old):
+                return
+            try:
+                tree = _line(self.root, "merge-tree", "--write-tree", old, one.commit)
+            except ScanError as exc:
+                why = f"{self.cfg.main} does not merge into {branch}; {branch} stays as it was"
+                raise LandError("merge_back_conflict", f"{why}: {exc}") from exc
+            why = f"Merge branch '{self.cfg.main}' into {branch}"
+            new = _line(self.root, "commit-tree", tree, "-p", old, "-p", one.commit, "-m", why)
+            # In the log first: `plan land` must know this commit whenever the branch has it.
+            given = {"message": why, "commits": [new]}
+            append(one.id, NOTE_KIND, LANDER, given, orders=self.orders_dir)
+            try:
+                _advance(self.root, branch, old, new)
+            except ScanError as exc:
+                raise LandError("merge_back_failed", f"{branch}: {exc}") from exc
+
+        def _finish(self, one: Released) -> dict[str, Any]:
+            """Everything behind the move of the main branch, from the first open step on."""
+            main = self.cfg.main
+            answer = {
+                "branch": self.branch,
+                "tip": one.tip,
+                "commit": one.commit,
+                "released": True,
+                "pushed": False,
+                "merged_back": [],
+            }
+            try:
+                fetch(self.root)
+                there = commit_of(self.root, ORIGIN + main)
+                if there is None or not is_ancestor(self.root, one.commit, there):
+                    push(self.root, main, one.commit)
+                answer["pushed"] = True
+                branches = dict.fromkeys([self.cfg.work, *([] if self.run else [self.branch])])
+                errors = []
+                for branch in branches:
+                    if branch == main:
+                        continue
+                    try:
+                        self._merge_back(one, branch)
+                        answer["merged_back"].append(branch)
+                    except LandError as exc:
+                        errors.append(str(exc))
+            except LandError as exc:
+                return {"ok": False, "error": str(exc), **answer}
+            except ScanError as exc:
+                return {"ok": False, "error": f"git_failed: {exc}", **answer}
+            if errors:
+                return {"ok": False, "error": "; ".join(errors), **answer}
+            if one.state != "completed":
+                append(one.id, "completed", LANDER, {"message": "released"}, orders=self.orders_dir)
+            return {"ok": True, **answer}
+
+        def report(self) -> dict[str, Any]:
+            """The state for the human's decision."""
+            for one in self.released:
+                if one.branch == self.branch and one.state != "completed":
+                    why = "an approved release is not finished; the same call goes on"
+                    return {"ok": False, "error": f"release_open: {why}", "approve": one.tip}
+            found = self.problems(approved=False)
+            answer = {"branch": self.branch, "commit": self.tip, "title": self.title}
+            verdict = (
+                {"ok": False, "error": refusal(found, "release_refused")} if found else {"ok": True}
+            )
+            return {**verdict, **answer, **self.contents(), "problems": found}
+
+        def release(self, approve: str) -> dict[str, Any]:
+            wanted = commit_of(self.root, approve)
+            for one in self.released:
+                if (one.branch, one.tip) == (self.branch, wanted):
+                    return self._finish(one)
+            if wanted != self.tip:
+                raise LandError("approve_mismatch", f"{self.branch} is on {self.tip}, not on {approve}")
+            found = self.problems(approved=True)
+            if found:
+                return {
+                    "ok": False,
+                    "error": refusal(found, "release_refused"),
+                    "released": False,
+                    "problems": found,
+                }
+            return self._finish(self._move_main())
+
+
+    def release(
+        root: Path,
+        branch: str,
+        title: str,
+        cfg: LandSettings,
+        data: dict[str, Any],
+        *,
+        approve: str | None = None,
+        orders_dir: str | Path,
+        runner: Any = subprocess.run,
+    ) -> dict[str, Any]:
+        if branch == cfg.main or branch.startswith("-"):
+            return {"ok": False, "error": f"usage_error: {branch} is no branch to release"}
+        if not title.strip() or title.splitlines() != [title]:
+            return {"ok": False, "error": "usage_error: --title is one line and not empty"}
+        if approve is not None and not COMMIT_RE.fullmatch(approve):
+            return {"ok": False, "error": f"usage_error: --approve {approve!r} is no commit id"}
+        if approve is not None and for_an_agent():
+            why = "--approve belongs to the human; end with the answer without it"
+            return {"ok": False, "error": f"human_only: {why}"}
+        try:
+            with alone(orders_dir):
+                one = Release(root, branch, title, cfg, data, orders_dir=orders_dir, runner=runner)
+                return one.report() if approve is None else one.release(approve)
+        except LandError as exc:
+            return {"ok": False, "error": str(exc), "released": False, **exc.rest}
+        except ScanError as exc:
+            return {"ok": False, "error": f"git_failed: {exc}", "released": False}
+
+
+    def build_parser() -> argparse.ArgumentParser:
+        p = _Parser(prog="lean-herdr release", description=(__doc__ or "").split("\n\n")[0])
+        p.add_argument("branch", help="the work branch, a feature's, or that of a run for main")
+        p.add_argument("--title", required=True, help="the message of the one commit")
+        p.add_argument("--approve", default=None, help="the human alone: the approved commit")
+        return p
+
+
+    def main(argv: list[str] | None = None) -> int:
+        try:
+            args = build_parser().parse_args(argv)
+            root = canonical_root()
+            data, cfg, orders_dir = project_settings(root), land_settings(root.name), state_dir(root)
+            result = release(
+                root, args.branch, args.title, cfg, data, approve=args.approve, orders_dir=orders_dir
+            )
+            if args.approve is not None:
+                result = refreshed(result, root=root)
+        except UsageError as exc:
+            result = {"ok": False, "error": f"usage_error: {exc}"}
+        except SettingsError as exc:
+            result = {"ok": False, "error": f"config_error: {exc}"}
+        except (OrderLogError, BusError) as exc:
+            result = {"ok": False, "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001 -- one JSON line, whatever happens
+            result = {"ok": False, "error": f"release_crashed: {exc}"}
+        sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+        return 0
+
+`lean_herdr/plan/land.py`:
+
+```diff
+@@ -21,5 +21,5 @@ from typing import Any
+ 
+ from lean_herdr.orders.orderlog import append, new_task_id, read_events, task_ids
+-from lean_herdr.orders.orders import COMMIT_RE, LAND, Order, fold, message_from
++from lean_herdr.orders.orders import COMMIT_RE, LAND, RELEASE, Order, fold, message_from
+ from lean_herdr.plan import landcopy
+ from lean_herdr.plan.adopt import HUMAN
+@@ -64,4 +64,5 @@ PROTECTED = (
+     ".github/**",
+     "lean_herdr/plan/land*.py",
++    "lean_herdr/plan/release.py",
+     "lean_herdr/plan/target.py",
+     "lean_herdr/safety/**",
+@@ -122,4 +123,14 @@ def landings(orders_dir: str | Path) -> list[Landing]:
+ 
+ 
++def merged_back(orders_dir: str | Path) -> set[str]:
++    """The commits with which a release brought the main branch back into others."""
++    found = set()
++    for task_id in task_ids(orders=orders_dir):
++        events = read_events(task_id, orders=orders_dir)
++        if events and events[0].payload.get("step") == RELEASE:
++            found |= {commit for event in events for commit in event.payload.get("commits") or ()}
++    return found
++
++
+ def _merged(root: Path, slug: str, orders_dir: str | Path) -> Landing | None:
+     """The landing whose merge its target carries."""
+@@ -416,5 +427,6 @@ class Lander:
+             why = f"origin/{self.target} has commits that {self.target} lacks"
+             return [problem("remote_ahead", why)]
+-        there = there or commit_of(self.root, ORIGIN + self.cfg.main)
++        main = commit_of(self.root, ORIGIN + self.cfg.main)
++        there = there or main
+         if there is None:
+             why = f"origin has neither {self.target} nor {self.cfg.main}"
+@@ -426,8 +438,11 @@ class Lander:
+             for commit in one.commits
+         }
++        landed |= merged_back(self.orders_dir)
+         tip = landing.tip if landing else self.tip
+         approval = self.approval(tip)
+         vouched = [approval.base] if approval else []
+         vouched += [landing.waived] if landing and landing.waived else []
++        # A release brought what origin's main branch has.
++        vouched += [main] if main else []
+         for commit in vouched:
+             landed |= set(_commits(self.root, there, commit))
+```
+
+`lean_herdr/orders/orders.py`:
+
+```diff
+@@ -49,4 +49,6 @@ PLAN_STEPS = ("plan", "plan-review", "implement", "review")
+ #: The step of the order `plan land` writes. No worker gets one, so `dispatch` takes none.
+ LAND = "land"
++#: And the one `release` writes. It belongs to no plan.
++RELEASE = "release"
+ 
+ #: A plan slug. `plan/<slug>` is the branch, and the longest agent name built on it,
+```
+
+`lean_herdr/cli.py`:
+
+```diff
+@@ -1,6 +1,6 @@
+-"""One binary, twelve verbs: `lean-herdr board | dispatch | guard | llm | models | overview | plan | plugin | providers | report | scan | workspace`.
++"""One binary, thirteen verbs: `lean-herdr board | dispatch | guard | llm | models | overview | plan | plugin | providers | release | report | scan | workspace`.
+ 
+ A router, nothing more. Every verb hands off to a `main(argv) -> int` that
+-already exists and already keeps its own contract. Eight keep the house
++already exists and already keeps its own contract. Nine keep the house
+ contract: one JSON line on stdout, `ok` as the only truth, exit ALWAYS 0 --
+ `plan brief` aside, the one plain-text answer a worker reads. Four
+@@ -49,4 +49,5 @@ VERBS = {
+     "plugin": "lean_herdr.herdrplugin.main",
+     "providers": "lean_herdr.providers.cli",
++    "release": "lean_herdr.plan.release",
+     "report": "lean_herdr.orders.report",
+     "scan": "lean_herdr.safety.scan",
+@@ -62,6 +63,6 @@ PLAIN_VERBS = {"guard": 2, "llm": 1, "plugin": 0, "scan": 1}
+ USAGE = (
+     "usage: lean-herdr "
+-    "{board|dispatch|guard|llm|models|overview|plan|plugin|providers|report|scan|workspace} ...\n"
+-    "  board, dispatch, models, overview, plan, providers, report, workspace: "
++    "{board|dispatch|guard|llm|models|overview|plan|plugin|providers|release|report|scan|workspace} ...\n"
++    "  board, dispatch, models, overview, plan, providers, release, report, workspace: "
+     "one JSON line on stdout, exit 0\n"
+     "  llm generate: the commit message on stdout, exit 0\n"
+```
+
+Run: `uv run pytest tests/test_release.py tests/test_land.py` — Expected: PASS, about 50 s.
+
+### Step 3 — role, rights and documentation
+
+`lean_herdr/templates/roles/orchestrator.md`:
+
+```diff
+@@ -218,5 +218,6 @@ you only notice in operation.
+        Of `herdr` you run `worktree list` and `workspace report-metadata`,
+        nothing else; beyond that only `wt`, `git`, `lean-herdr dispatch` and
+-       `lean-herdr plan next | show | land`.
++       `lean-herdr plan next | show | land`
++       and `lean-herdr release` without `--approve`.
+     3. wt -C <path> step squash --stage none --yes
+     4. wt -C <path> merge <target> --yes --no-commit --no-remove
+@@ -335,7 +336,8 @@ answer: ask for that job with `background_action=status` and its `job_id` until
+   merge, and stop.
+ - `needs_release`: the run is finished and its target is the main branch, which only the human's
+-  release reaches. Report that, and stop.
++  release reaches. Run `lean-herdr release plan/<slug> --title "<one line>"`, in the background as
++  well, report its answer, and stop. It changes nothing: it shows the human what they would release.
+ - `protected_paths` and `unchecked_commits` need the human's word on the commit in `approve`. They
+-  give it themselves with `--approve`; you never pass that option.
++  give it themselves with `--approve`; you never pass that option, to `release` neither.
+ 
+ Escalate as for a single task otherwise, with the `reason` from `plan next`.
+```
+
+`lean_herdr/templates/claude/orchestrator.json`:
+
+```diff
+@@ -22,4 +22,5 @@
+       "Bash(lean-herdr plan check:*)",
+       "Bash(lean-herdr plan land:*)",
++      "Bash(lean-herdr release:*)",
+       "Bash(lean-herdr overview:*)",
+       "Bash(lean-herdr board list:*)",
+```
+
+`lean_herdr/templates/opencode.jsonc`:
+
+```diff
+@@ -67,4 +67,5 @@
+         {"action": "shell", "resource": "lean-herdr plan check *", "effect": "allow"},
+         {"action": "shell", "resource": "lean-herdr plan land *", "effect": "allow"},
++        {"action": "shell", "resource": "lean-herdr release *", "effect": "allow"},
+         {"action": "shell", "resource": "lean-herdr overview *", "effect": "allow"},
+         {"action": "shell", "resource": "lean-herdr board list *", "effect": "allow"},
+@@ -81,4 +82,5 @@
+         {"action": "shell", "resource": "lean-herdr plan adopt *", "effect": "deny"},
+         {"action": "shell", "resource": "lean-herdr plan land *--a*", "effect": "deny"},
++        {"action": "shell", "resource": "lean-herdr release *--a*", "effect": "deny"},
+         {"action": "external_directory", "resource": "*", "effect": "deny"}
+       ]
+```
+
+`README.md`:
+
+```diff
+@@ -150,5 +150,5 @@ the run's:
+ Protected are `.config/wt.toml`, `.pre-commit-config.yaml`, `pyproject.toml`, `.claude/**`,
+ `.opencode/**`, `opencode.jsonc`, `.lean-ctx/**`, `.github/**`, `lean_herdr/templates/**`, the code of
+-`plan land`, the scan and the guard, and `protect`.
++`plan land` and `release`, the scan and the guard, and `protect`.
+ 
+ `--approve <commit>` is yours alone. It lifts `protected_paths` and `unchecked_commits`, for the branch
+@@ -162,4 +162,39 @@ the first open step and never merges twice; until then `plan next` answers `land
+ reinstall lean-herdr itself, so the command works from a copy of its own package.
+ 
++### Releasing to main
++
++    lean-herdr release <branch> --title "…" [--approve <commit>]
++
++With a `work` branch of its own, `main` takes finished features and urgent fixes alone, each as one
++commit. `<branch>` is `work`, the branch of a feature, or `plan/<slug>` of a run whose target is `main`.
++What lies on `work` is released together, so a feature of several runs gets a branch and a tag of its own.
++
++Without `--approve` the command changes nothing. It fetches, runs the checks before a merge, and
++answers with the commit, the `runs` and `cards` it contains, the commits `without_run` and every
++obstacle in `problems`:
++
++| Code | Obstacle |
++|---|---|
++| `behind_main` | the branch lacks commits of `main` |
++| `main_differs` | `main` and `origin/main` differ |
++| `nothing_new` | the branch has the content of `main` |
++| `scan_findings` | the scan finds something in the new commits, the title or the author |
++| `no_worktree`, `dirty_worktree` | the branch is checked out nowhere, or not clean |
++| `checks_failed`, `branch_moved` | `wt hook pre-merge` fails, or the branch changed meanwhile |
++| `other_target` | the run goes to another branch |
++
++The branch of a run also needs what [`plan land`](#landing-a-plan) needs: `not_ready`,
++`unreviewed_commits` and `protected_paths`.
++
++`--approve <commit>` releases exactly this commit, after the same checks; it lifts `protected_paths`
++alone. It is yours, for each release anew: an agent gets `human_only`, and no setting allows it for good.
++`main` gets one commit with the content of the branch and the old `main` as its only parent, and only
++while `main` stands where the checks saw it. Then the command pushes `main` and merges it back into
++`work` and into the feature's branch. A conflict there is a `merge_back_conflict`: that branch stays as
++it was, and you merge it. The same call goes on at the first open step.
++
++It pushes neither `work` nor the feature's branch, and it leaves the panes and the worktree of a run:
++`lean-herdr dispatch close --worktree plan/<slug>`, then `wt remove plan/<slug>`.
++
+ ### Dialogs in worker panes
+ 
+@@ -314,4 +349,5 @@ report still succeeds. A plan run reads them:
+     lean-herdr plan adopt <slug> --spec <path>   # yours alone: approve a finished plan
+     lean-herdr plan land <slug>           # merge, close, remove, push; --approve is yours alone
++    lean-herdr release <branch> --title … # what a release to main would bring; --approve is yours alone
+     lean-herdr plan brief --task o-…      # plain text: what a worker works from
+ 
+```
+
+`INSTALL.md`:
+
+```diff
+@@ -12,5 +12,5 @@ Herdr installs no toolchains — these things must be present:
+ | What | What for | Installation |
+ |---|---|---|
+-| `lean-herdr` (this project) | two entry points: `lean-herdr`, one binary with twelve verbs (board, dispatch, guard, llm, models, overview, plan, plugin, providers, report, scan, workspace), and `pylsp`, lean-ctx's Python language server, which starts `ty server`; `ty` comes as a dependency, no `uv tool install ty` of its own | `uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@main"` — a snapshot of `main`, see [Updating](#updating). A python-lsp-server installed as a uv tool owns `pylsp` and makes this install refuse: `uv tool uninstall python-lsp-server` first |
++| `lean-herdr` (this project) | two entry points: `lean-herdr`, one binary with thirteen verbs (board, dispatch, guard, llm, models, overview, plan, plugin, providers, release, report, scan, workspace), and `pylsp`, lean-ctx's Python language server, which starts `ty server`; `ty` comes as a dependency, no `uv tool install ty` of its own | `uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@main"` — a snapshot of `main`, see [Updating](#updating). A python-lsp-server installed as a uv tool owns `pylsp` and makes this install refuse: `uv tool uninstall python-lsp-server` first |
+ | `herdr` >= 0.9.1 (measured on 0.9.1 in this tree) | panes, agents, workspaces; 0.9.1 takes the key `ctrl+c` | see the Herdr project |
+ | `lean-ctx` >= 3.10.1 | agent bus, project memory, tool profiles | `cargo install lean-ctx` |
+```
+
+Run: `uv run lean-herdr workspace init --update` — Expected: it writes
+`.lean-ctx/lean-herdr/roles/orchestrator.md`, `.lean-ctx/lean-herdr/claude/orchestrator.json` and
+`opencode.jsonc` and refreshes `.lean-ctx/lean-herdr/templates.lock.json`.
+
+### Last step -- gate and commit
+
+Beside the recipe's gate the spec asks for two more, both clean:
+`uv run ruff format --check` and `uv run ty check`.
+
+@call verify(.lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/cli.py lean_herdr/orders/orders.py lean_herdr/plan/land.py lean_herdr/plan/release.py lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/opencode.jsonc lean_herdr/templates/roles/orchestrator.md opencode.jsonc tests/test_config_files.py tests/test_release.py tests/test_role_prohibitions.py tests/test_worker_permissions.py)
+@call gate(.lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/cli.py lean_herdr/orders/orders.py lean_herdr/plan/land.py lean_herdr/plan/release.py lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/opencode.jsonc lean_herdr/templates/roles/orchestrator.md opencode.jsonc tests/test_config_files.py tests/test_release.py tests/test_role_prohibitions.py tests/test_worker_permissions.py)
+@call commit(".lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/cli.py lean_herdr/orders/orders.py lean_herdr/plan/land.py lean_herdr/plan/release.py lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/opencode.jsonc lean_herdr/templates/roles/orchestrator.md opencode.jsonc tests/test_config_files.py tests/test_release.py tests/test_role_prohibitions.py tests/test_worker_permissions.py", "feat: release a finished state to main as one commit")
 @phase-end
 
