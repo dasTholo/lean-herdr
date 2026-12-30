@@ -519,7 +519,7 @@ def test_without_an_opencode_config_there_is_no_format_line(tmp_path):
 def prefix_with(tmp_path: Path, *, receipt: bool = True) -> tuple[Path, Path]:
     """A prepared tool venv: (prefix, the package's __init__.py inside it)."""
     prefix = tmp_path / "tools" / "lean-herdr"
-    package = prefix / "lib" / "python3.14" / "site-packages" / "lean_herdr" / "__init__.py"
+    package = prefix / "lib" / "python3.15" / "site-packages" / "lean_herdr" / "__init__.py"
     package.parent.mkdir(parents=True)
     package.write_text("", encoding="utf-8")
     (prefix / "bin").mkdir()

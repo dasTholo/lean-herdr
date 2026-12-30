@@ -163,7 +163,7 @@ it nothing is bound.
 The lean-herdr plugin ships inside the package. Link the installed copy --
 `lean-herdr workspace check` prints the exact path:
 
-    herdr plugin link <tool-venv>/lib/python3.14/site-packages/lean_herdr/plugin
+    herdr plugin link <tool-venv>/lib/python3.15/site-packages/lean_herdr/plugin
 
 Then check — Herdr does not reject unknown plugin events, it only warns:
 

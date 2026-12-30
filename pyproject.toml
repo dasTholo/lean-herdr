@@ -2,7 +2,7 @@
 name = "lean-herdr"
 version = "0.1.0"
 description = "Orchestrator workspace between Herdr and lean-ctx"
-requires-python = ">=3.14"
+requires-python = ">=3.15"
 dependencies = [
     "ty==1.5.0",
 ]
@@ -26,7 +26,7 @@ packages = ["lean_herdr"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py314"
+target-version = "py315"
 # docs/ holds the specs and plans as written, probes included -- ruff formats
 # the Python blocks inside Markdown, and a record is not rewritten for style.
 extend-exclude = ["docs"]
