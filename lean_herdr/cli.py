@@ -1,4 +1,4 @@
-"""One binary, ten verbs: `lean-herdr dispatch | llm | mirror | models | overview | plan | plugin | providers | report | workspace`.
+"""One binary, ten verbs: `lean-herdr board | dispatch | llm | models | overview | plan | plugin | providers | report | workspace`.
 
 A router, nothing more. Every verb hands off to a `main(argv) -> int` that
 already exists and already keeps its own contract. Eight keep the house
@@ -35,9 +35,9 @@ import sys
 #: A verb without a module would be a crash disguised as a usage error --
 #: test_cli.py imports every value to keep that impossible.
 VERBS = {
+    "board": "lean_herdr.board.board",
     "dispatch": "lean_herdr.workers.dispatch",
     "llm": "lean_herdr.llm.llm",
-    "mirror": "lean_herdr.mirror.mirror",
     "models": "lean_herdr.llm.catalog",
     "overview": "lean_herdr.board.overview",
     "plan": "lean_herdr.plan.plancmd",
@@ -54,8 +54,8 @@ PLAIN_VERBS = {"llm": 1, "plugin": 0}
 
 USAGE = (
     "usage: lean-herdr "
-    "{dispatch|llm|mirror|models|overview|plan|plugin|providers|report|workspace} ...\n"
-    "  dispatch, mirror, models, overview, plan, providers, report, workspace: "
+    "{board|dispatch|llm|models|overview|plan|plugin|providers|report|workspace} ...\n"
+    "  board, dispatch, models, overview, plan, providers, report, workspace: "
     "one JSON line on stdout, exit 0\n"
     "  llm generate: the commit message on stdout, exit 0\n"
     "  llm prereview: the ruling on stdout, exit 1 on reject\n"

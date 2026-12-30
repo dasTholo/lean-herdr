@@ -61,6 +61,7 @@ hand = "von Hand"
 
 [reason]
 run = "Lauf {run}: {phase}"
+added = "angelegt"
 
 [names]
 folder = "Lean-Herdr/Läufe"
