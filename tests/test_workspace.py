@@ -1371,8 +1371,8 @@ def test_a_claude_orchestrator_without_its_files_starts_nothing(monkeypatch, tmp
         assert proc.calls == [], proc.flat()
 
 
-def test_up_brings_the_notes_up_to_date_at_the_end(monkeypatch, tmp_path):
-    """After the start, additively, and not at all without a vault."""
+def test_up_brings_the_board_up_to_date_at_the_end(monkeypatch, tmp_path):
+    """After the start, additively, and not at all without a board."""
     _write_config(tmp_path, CONFIG)
     herdr, _ = herdr_with(monkeypatch, {})
     done = []
@@ -1383,9 +1383,9 @@ def test_up_brings_the_notes_up_to_date_at_the_end(monkeypatch, tmp_path):
 
     def sync(**kwargs):
         done.append("sync")
-        return {"ok": False, "error": "mirror_failed: x"}
+        return {"ok": False, "error": "board_failed: x"}
 
-    monkeypatch.setattr("lean_herdr.mirror.mirror.sync", sync)
+    monkeypatch.setattr("lean_herdr.board.hooks.sync", sync)
     answer = workspace.workspace_up(root=tmp_path, herdr=herdr)
-    assert answer == {"ok": True, "mirror": {"ok": False, "error": "mirror_failed: x"}}
+    assert answer == {"ok": True, "board": {"ok": False, "error": "board_failed: x"}}
     assert done == ["start", "start", "sync"]

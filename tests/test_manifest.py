@@ -23,7 +23,6 @@ PACKAGES = {
     "board",
     "herdrplugin",
     "llm",
-    "mirror",
     "orders",
     "plan",
     "providers",

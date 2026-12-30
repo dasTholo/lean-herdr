@@ -3,7 +3,7 @@
 import pytest
 
 from lean_herdr.board import vaultfs
-from lean_herdr.board.vaultfs import VaultError, create_once, inside, vault_lock, write_note
+from lean_herdr.board.vaultfs import VaultError, inside, vault_lock, write_note
 
 
 @pytest.fixture
@@ -89,13 +89,6 @@ def test_a_note_that_keeps_changing_is_left_alone(vault):
         write_note(path, build)
     assert path.read_text(encoding="utf-8") == "0.."
     assert [p.name for p in vault.iterdir()] == ["n.md"]
-
-
-def test_the_board_is_created_once(vault):
-    path = vault / "A" / "b.base"
-    assert create_once(path, "first") is True
-    assert create_once(path, "second") is False
-    assert path.read_text(encoding="utf-8") == "first"
 
 
 def test_the_lock_is_given_up_on(tmp_path, monkeypatch):

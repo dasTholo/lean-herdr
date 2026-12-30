@@ -381,12 +381,12 @@ def workspace_up(*, root: Path | None = None, herdr: Herdr | None = None) -> dic
         from lean_herdr.providers.hooks import refresh_llm
 
         result = {**result, "providers_llm": refresh_llm(base, providers)}
-    # Last, and only with a vault: an order whose agent did not survive shows up as
-    # `interrupted`. `sync` never raises, and `ok` belongs to the start alone.
-    from lean_herdr.mirror.mirror import sync
+    # Last, and only with a board: an order whose agent did not survive shows up below its
+    # task. `sync` never raises, and `ok` belongs to the start alone.
+    from lean_herdr.board.hooks import sync
 
-    notes = sync(root=base, herdr=herdr)
-    return result if notes is None else {**result, "mirror": notes}
+    board = sync(root=base, herdr=herdr)
+    return result if board is None else {**result, "board": board}
 
 
 def build_parser() -> argparse.ArgumentParser:

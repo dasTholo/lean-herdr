@@ -53,8 +53,9 @@ from lean_herdr.orders.ordercmd import (
     answer_order,
     cancel_order,
     create_order,
-    mirrored,
     plan_flag_problem,
+    refreshed,
+    written,
 )
 from lean_herdr.orders.orderlog import (
     OrderLogError,
@@ -967,19 +968,20 @@ def main(argv: list[str] | None = None) -> int:
                     ),
                     root=root,
                 )
-                result = mirrored(result, root=root)
+                result = written(result, root=root)
             elif args.command == "answer":
                 result = answer_order(args.task_id, args.message, root=root, actor=sender)
-                result = mirrored(result, root=root)
+                result = written(result, root=root)
             elif args.command == "cancel":
                 result = cancel_order(args.task_id, args.message, root=root, actor=sender)
-                result = mirrored(result, root=root)
+                result = written(result, root=root)
             elif args.command == "remember":
                 result = remember_branch(args.key, args.message, root=root)
             elif args.command == "close":
                 result = close_worktree(
                     args.worktree, herdr=Herdr(), root=root, raw=raw, work=args.work
                 )
+                result = refreshed(result, root=root, only=args.worktree.removeprefix("plan/"))
             elif args.waiting:
                 # Imported on the call: awaiting imports this module (spec A0 §5).
                 from lean_herdr.workers.awaiting import AwaitRequest, await_task
@@ -999,6 +1001,9 @@ def main(argv: list[str] | None = None) -> int:
                     llm_cfg=llm_cfg,
                     await_cfg=await_settings(raw),
                 )
+                if result.get("error") == "agent_gone":
+                    # No event tells the board: the worker that would write it is gone.
+                    result = refreshed(result, root=root)
             else:
                 result = _build(args, root, raw, settings)
     except UsageError as exc:

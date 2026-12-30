@@ -31,7 +31,7 @@ def vault_lock(
     sleep: Callable[[float], None] = time.sleep,
     now: Callable[[], float] = time.monotonic,
 ) -> Generator[None]:
-    """One writer per project: the log is read and the notes are written under this lock."""
+    """One writer at a time: the log is read and the notes are written under this lock."""
     with (directory / LOCK_FILE).open("a") as handle:
         deadline = now() + LOCK_TIMEOUT_S
         while True:
@@ -91,14 +91,3 @@ def write_note(path: Path, build: Callable[[str | None], str]) -> bool:
         finally:
             tmp.unlink(missing_ok=True)
     raise VaultError(f"note_busy: {path.name} changed twice while it was written")
-
-
-def create_once(path: Path, text: str) -> bool:
-    """Write `text` unless something is there already. True: created."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with path.open("x", encoding="utf-8") as handle:
-            handle.write(text)
-    except FileExistsError:
-        return False
-    return True

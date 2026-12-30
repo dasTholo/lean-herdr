@@ -1,4 +1,4 @@
-"""`lean-herdr board sync | show | move | add`: the todo in the vault as a kanban board.
+"""`lean-herdr board sync | show | move | add`: the vault's todo as a kanban board.
 
 One JSON line with `ok`, exit ALWAYS 0. Every command but `show` is one pass over the whole
 todo, with the command's own change on top: read and written under one lock.
@@ -37,6 +37,7 @@ from lean_herdr.board.config import BoardPaths, board_paths
 from lean_herdr.board.ids import VaultIds, vault_ids
 from lean_herdr.board.overview import OrderView, all_views
 from lean_herdr.board.runs import Runs, read_runs
+from lean_herdr.board.solo import write_solo
 from lean_herdr.board.texts import clean, texts
 from lean_herdr.board.todo import Todo, TodoError
 from lean_herdr.board.vaultfs import VaultError, vault_lock, write_note
@@ -186,7 +187,13 @@ def run_board(
     with vault_lock(home.parent):
         # Read under the lock: whoever writes last writes the newest state.
         views = all_views(orders_dir=orders_dir, herdr=herdr)
-        return update_todo(paths, views, act, root=root, home=home, only=only, runner=runner)
+        try:
+            write_solo(paths.solo, views)
+            failed = []
+        except (VaultError, OSError, UnicodeError) as exc:
+            failed = [f"solo_failed: {exc}"]
+        answer = update_todo(paths, views, act, root=root, home=home, only=only, runner=runner)
+    return {**answer, "warnings": [*failed, *answer.get("warnings", [])]} if failed else answer
 
 
 def move_card(task_id: str, column: str, reason: str) -> Act:

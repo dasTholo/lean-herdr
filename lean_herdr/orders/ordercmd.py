@@ -25,6 +25,7 @@ a differently named pane.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -46,22 +47,42 @@ def order_result(ok: bool, task_id: str, **rest: Any) -> dict[str, Any]:
     return {"ok": ok, "task_id": task_id, **rest}
 
 
-def mirrored(result: dict[str, Any], *, root: Path) -> dict[str, Any]:
-    """`result` of a write into the log, once the vault's notes show it.
-
-    The event is written by now, so nothing in here may turn the answer into a failure:
-    whatever goes wrong becomes an entry in `warnings`. Imported on the call, inside the
-    `try`: the mirror reaches awaiting and dispatch, and dispatch imports this module.
-    """
-    if not result.get("ok"):
-        return result
+def _warned(result: dict[str, Any], tell: Callable[[], list[str]]) -> dict[str, Any]:
+    """`result` with what `tell` warns of. The board never turns an answer into a failure."""
     try:
-        from lean_herdr.mirror.mirror import after_write
+        warnings = tell()
+    except Exception as exc:  # noqa: BLE001 -- the board never holds up an order
+        warnings = [f"board_failed: {exc}"]
+    return {**result, "warnings": [*result.get("warnings", []), *warnings]} if warnings else result
 
-        warnings = after_write(result["task_id"], root=root)
-    except Exception as exc:  # noqa: BLE001 -- a note never holds up an order
-        warnings = [f"mirror_failed: {exc}"]
-    return {**result, "warnings": warnings} if warnings else result
+
+def written(result: dict[str, Any], *, root: Path) -> dict[str, Any]:
+    """`result` of a write into the log, once the vault's board shows it.
+
+    The hooks are imported on the call, inside the `try`: they reach awaiting and dispatch,
+    and dispatch imports this module.
+    """
+
+    def tell() -> list[str]:
+        from lean_herdr.board.hooks import after_write
+
+        return after_write(result["task_id"], root=root)
+
+    return _warned(result, tell) if result.get("ok") else result
+
+
+def refreshed(result: dict[str, Any], *, root: Path, only: str = "") -> dict[str, Any]:
+    """`result` of a command that wrote nothing into the log but may have moved a run.
+
+    `only` names the run whose warnings belong into this answer.
+    """
+
+    def tell() -> list[str]:
+        from lean_herdr.board.hooks import refresh
+
+        return refresh(root=root, only=only)
+
+    return _warned(result, tell)
 
 
 @dataclass(frozen=True)

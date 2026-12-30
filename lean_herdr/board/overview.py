@@ -1,7 +1,7 @@
 """`lean-herdr overview`: every order of the project in one JSON line. Writes nothing.
 
-The rows are also what the notes in the vault are made of, so the command and the mirror
-cannot disagree about an order.
+The rows are also what the vault's board is made of, so the command and the board cannot
+disagree about an order.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ AGENTS_TIMEOUT_S = 2.0
 
 @dataclass(frozen=True)
 class OrderView:
-    """One order: the row `overview` prints, and what a note needs besides it."""
+    """One order: the row `overview` prints, and what the board needs besides it."""
 
     row: dict[str, Any]
     order: Order

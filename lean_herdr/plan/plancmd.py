@@ -20,6 +20,7 @@ from typing import Any
 
 from lean_herdr.adapters.bus import BusError, canonical_root
 from lean_herdr.adapters.worktree import find_worktree
+from lean_herdr.orders.ordercmd import refreshed
 from lean_herdr.orders.orderlog import OrderLogError, read_events, state_dir, task_ids
 from lean_herdr.orders.orders import PLAN_SLUG_RE, Order, fold
 from lean_herdr.orders.report import order_text
@@ -419,7 +420,8 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
     if args.command == "check":
         return check_result(root, args.slug, data)
     if args.command == "next":
-        return next_result(root, args.slug, data, orders_dir=state_dir(root))
+        result = next_result(root, args.slug, data, orders_dir=state_dir(root))
+        return refreshed(result, root=root, only=args.slug)
     return show_result(root, args.slug, data, orders_dir=state_dir(root))
 
 
