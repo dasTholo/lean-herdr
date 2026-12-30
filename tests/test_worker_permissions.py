@@ -241,10 +241,20 @@ def test_no_worker_gate_ever_names_the_dispatch_verb(gate_root):
         assert not offenders, f"claude/{role}.json: {offenders}"
 
 
-@pytest.mark.parametrize("verb", ["providers", "mirror"])
-def test_no_gate_names_an_operators_verb(gate_root, verb):
-    """The operator's alone: no agent ranks providers (spec 6.6) or rewrites the vault's notes."""
-    call = f"lean-herdr {verb}"
+def test_no_worker_may_touch_the_board(gate_root):
+    """lean-herdr moves a run's cards itself; everything else about the todo goes through the
+    orchestrator."""
+    for role in WORKERS:
+        for command in ("sync", "show b-1", "move b-1 done --reason x", "add --title x"):
+            assert not may(role, f"lean-herdr board {command}", gate_root), f"{role}: {command}"
+        named = [rule for rule in claude_rules(role, "allow", gate_root) if "board" in rule]
+        assert not named, f"claude/{role}.json: {named}"
+    assert not [rule for rule in claude_allow(gate_root) if "board" in rule]
+
+
+def test_no_gate_names_an_operators_verb(gate_root):
+    """The operator's alone: no agent ranks providers (spec 6.6)."""
+    call = "lean-herdr providers"
     for role, block in opencode(gate_root)["agents"].items():
         named = [p for p in shell_patterns(block["permissions"]) if call in p]
         assert not named, f"{role} may run {call}: {named}"
@@ -586,6 +596,9 @@ def test_the_orchestrator_steers_a_plan_and_fetches_no_brief(gate_root):
         "lean-herdr plan show *",
         "lean-herdr plan check *",
         "lean-herdr overview *",
+        "lean-herdr board show *",
+        "lean-herdr board move *",
+        "lean-herdr board add *",
     ):
         for command in samples(pattern):
             assert may("orchestrator", command, gate_root), (
@@ -673,6 +686,9 @@ CLAUDE_ORCHESTRATOR_ALLOW = [
     "Bash(lean-herdr plan show:*)",
     "Bash(lean-herdr plan check:*)",
     "Bash(lean-herdr overview:*)",
+    "Bash(lean-herdr board show:*)",
+    "Bash(lean-herdr board move:*)",
+    "Bash(lean-herdr board add:*)",
     "Bash(herdr worktree list:*)",
     "Bash(herdr workspace report-metadata:*)",
     "Bash(wt:*)",

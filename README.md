@@ -312,31 +312,80 @@ including the `skipped` a failure of its own machinery produces. Leave
 `--order` out and it declines to judge at all: an empty order would invite a
 rejection on a branch nobody described.
 
-## The notes in the vault
+## The board in the vault
 
-On a machine that names a vault (see [Configuration](#configuration)) every order is also a note
-in it, below `Lean-Herdr/Läufe/<repo>/<run>/`. Orders without a plan stand under
-`Einzelaufträge`. After each write into the order log lean-herdr brings the order's note and the
-run's note up to date, directly on the disk; Obsidian does not have to run. A question and a
-failure also show a notice in Obsidian, if it answers within two seconds.
+On a machine that names a vault (see [Configuration](#configuration)) the tasks of a todo note are
+the cards of a kanban board, and lean-herdr moves them along with the plan runs. A card is a task on
+the top level of the note with an id. The vault's `config.toml` names the notes, one table per
+repository, by the name of its directory:
 
-lean-herdr owns the frontmatter keys `agent`, `status`, `state`, `run`, `task_id`, `verdict` and
-`updated_at`, and the block between `<!-- lean-herdr:start -->` and `<!-- lean-herdr:end -->`.
-Everything else in a note is yours. Without both markers only the frontmatter is updated, and the
-answer carries a warning.
+    # <vault>/.lean-ctx/lean-herdr/config.toml
+    [board.<repo>]
+    todo = "Project/Todo.md"            # the board
+    archive = "Project/Archive.md"      # read for its ids alone
+    solo = "Project/Single orders.md"   # written whole by lean-herdr
 
-The log decides, never a note: editing one changes no order. A note that cannot be written never
-stops an order either. The answer stays `ok` and names the problem in `warnings`.
+All three keys are required, and all three paths lie in the vault. A repository without a table has
+no board, and that is no error. A run names its tasks in the frontmatter of its spec, as `main`
+carries it: `tasks: [b-12, e-5]`. When it names none, or one the todo does not have, the answers about
+that run say so (`no_tasks`, `unknown_task`): a write to one of its orders, `plan next` and `dispatch
+close`. A run that cannot be read is `run_unknown`: its cards keep their column and the lines below
+them until it can be read, and `board show` and `board move` refuse such a task.
 
-    lean-herdr mirror sync    # every note of this project, new from the log
+The id field counts only at the end of the task's line, among its fields: nothing but other fields,
+tags and a block link may follow it. A task line that names an id with other text behind it is no card
+(`id_not_at_end`, with the line number), and neither is a line with two id fields (`ambiguous_id`).
+The answers of a pass warn of both, and `board show` and `board move` refuse such a task. An id in
+backticks or double quotes is only quoted and counts for neither; single quotes do not quote.
 
-`lean-herdr workspace up` does the same at its end. An open order whose agent is gone gets the
-status `interrupted`; the log keeps its state. Continuing or canceling it is your decision.
+| Column | Mark | Asks for | Moved by |
+|---|---|---|---|
+| `open` | `[ ]` | nothing | you |
+| `ready` | `[>]` | a done-when line below the task, every `dependsOn` done | you |
+| `working` | `[/]` | nothing | lean-herdr, or you without a run |
+| `prepush` | `[p]` | `plan next` answers `merge` | lean-herdr |
+| `acceptance` | `[a]` | `main` carries the plan, `origin/main` does not | lean-herdr |
+| `done` | `[x]` | `origin/main` carries the plan; without a run nothing | lean-herdr, or you without a run |
+| `dropped` | `[-]` | a line with the reason below the task | you |
 
-`Lean-Herdr/Läufe/Läufe.base` shows the orders as a board. `sync` creates it once and never
-overwrites it. Do not use the board's "Dispatch" button: it sends the note to the agent, past the
-order log. Exclude `Lean-Herdr/Läufe/**` from lean-ctx's index in the vault's `.lean-ctx.toml`,
-so that no search returns an order twice.
+`lean_herdr/templates/notes/de.toml` holds the German words of all this: the titles of the columns,
+which `board move` takes as well (`[columns]`), and how the done-when line and the line with the
+reason start (`[todo]`).
+
+`origin/main` is read as this machine knows it, without the network. Your push is the acceptance: the
+next pass moves the card to `done` and dates it. In a repository without an `origin/main` you move it
+yourself.
+
+A pass runs after each write into the order log, with `plan next`, `dispatch close` and `workspace
+up`, and when a wait ends with `agent_gone`. A card you moved stays if its column asks for nothing
+more. Otherwise it comes back, and a line below it says what is missing. Below a task lean-herdr keeps
+at most four lines of its own: the run, a question, a trouble and that reason. Every other line is
+yours, and so are tasks without an id, subtasks and `ent-` tasks. It also sets the tag `#lh`, which
+the board filters on.
+
+    lean-herdr board sync                               # one pass by hand
+    lean-herdr board show <id>                          # column, run and history
+    lean-herdr board move <id> <column> --reason "…"    # refused when something is missing
+    lean-herdr board add --section "<heading>" --title "…" --done-when "…" [--prefix <letters>]
+
+An id belongs to one task in the whole vault, because the Tasks plugin knows no projects: the todos and
+archives of all `[board.…]` tables count. `board add` takes the letters from the section's tasks and the
+next number that is free everywhere. A section without tasks, or with mixed letters, needs `--prefix`. It
+refuses while one of those notes cannot be read (`ids_unreadable`). A pass warns of an id that is used
+twice (`duplicate_id`) and says so below the task. Until you give one of the two another id, nobody moves
+that task; lean-herdr never changes an id itself.
+
+Orders without a plan stand in the note `solo`, all open ones and the last 20 finished. A failed one
+stands in `dropped` like a canceled one, with the reason below it. That note comes whole from the log,
+so a change by hand is overwritten.
+
+The board never holds up an order: whatever goes wrong becomes an entry in `warnings`, and the answer
+stays what it was. A question and a failure also show a notice in Obsidian, if it answers within two
+seconds. What the board remembers, `board.json` and `board-history.jsonl`, lies beside the order log
+under `lean-herdr/<repo>/` in lean-ctx's data directory.
+
+In Obsidian the plugin "Tasks Kanban" shows the board, on top of the Tasks plugin. Add `>`, `p` and
+`a` as custom statuses there, and filter the board on the two notes and on `tag includes #lh`.
 
 ## Keeping the model current
 
@@ -573,6 +622,7 @@ its `ctx_execute`, which runs arbitrary code, and denies `herdr agent`,
 `herdr pane` and `git push` -- the orchestrator sends no key into a worker's
 pane, and pushing stays with you. It grants the commands of its job:
 `lean-herdr dispatch`, `lean-herdr plan next`, `show` and `check`, `lean-herdr overview`,
+`lean-herdr board show`, `move` and `add`,
 `herdr worktree list`, `herdr workspace report-metadata`, `wt`, `git status`,
 `git log` and lean-ctx's other tools.
 
@@ -734,12 +784,13 @@ this machine. Two files:
     # ~/.config/lean-herdr/config.toml -- nothing but this one key
     vault = "/absolute/path/to/the/vault"
 
-    # <vault>/.lean-ctx/lean-herdr/config.toml -- nothing but role tables
+    # <vault>/.lean-ctx/lean-herdr/config.toml -- role tables, and the boards
     [roles.builder]
     kind  = "claude"
     model = "sonnet"
 
-A role takes `kind`, `model`, `profile` and `shares_reviewed_model` from there; any other key is
+`[board.<repo>]` is described under [The board in the vault](#the-board-in-the-vault). A role takes
+`kind`, `model`, `profile` and `shares_reviewed_model` from there; any other key is
 `config_error`. So is a vault that is named but whose file is missing or broken, and
 then nothing starts. While the vault cannot be read, `dispatch` answers `config_error`
 for every call, `answer`, `cancel` and `--await` included; a worker `dispatch` has already

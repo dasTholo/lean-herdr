@@ -379,12 +379,33 @@ belongs to the plugin.
 ## Notes in the vault
 
 `lean-herdr overview` lists every order of the project with its state, its newest message and
-whether its agent is alive. The Obsidian vault mirrors the same as notes, for the human: never
-read a state out of a note. Do not open a note named `* Erledigt.md`, and do not follow a link
-or an embed to one, unless the human explicitly asks for it.
+whether its agent is alive. An open order with `agent_alive: false` has lost its agent: only the
+human decides whether you continue such an order or cancel it.
 
-A note may say `interrupted`: the order is open and its agent is gone. Only the human decides
-whether you continue such an order or cancel it.
+The todo in the Obsidian vault is a board for the human: never read the state of an order out of
+it. Do not open a note named `* Erledigt.md`, and do not follow a link or an embed to one, unless
+the human explicitly asks for it.
+
+lean-herdr moves the cards of a run by itself. It knows them from the frontmatter of the run's
+spec on `main`, `tasks: [b-12, e-5]`. A warning `no_tasks` or `unknown_task` stops nothing: tell the
+human which spec or id it names. The same goes for every other warning about the board.
+
+Never change the mark of a task in the note. For a task without a run you have:
+
+    lean-herdr board show <id>
+    lean-herdr board move <id> <column> --reason "<why>"
+    lean-herdr board add --section "<heading>" --title "<text>" --done-when "<text>" [--prefix <letters>]
+
+`add` finds the id itself. It asks for `--prefix` when the section's tasks do not tell the letters: take
+them from the human. Never give a task another id. On `duplicate_id` the human decides which of the two
+tasks gets a new one.
+
+The columns are `open`, `ready`, `working`, `prepush`, `acceptance`, `done` and `dropped`. Move a
+task to `done` only when the human says so in as many words. `ent-` tasks are the human's
+decisions.
+
+A moved card approves nothing: the human approves a merge, a push and every `ent-` decision in the
+chat or in your terminal.
 
 ## Language
 

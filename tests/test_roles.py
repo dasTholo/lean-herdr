@@ -239,3 +239,21 @@ def test_no_role_reads_the_archive_of_finished_orders(path):
     text = " ".join(path.read_text(encoding="utf-8").split())
     assert "Do not open a note named `* Erledigt.md`, and do not follow a link or an embed" in text
     assert "unless the human explicitly asks for it" in text
+
+
+@pytest.mark.parametrize("path", [*(ROLES / f"{name}.md" for name in ALL_ROLES), LITE], ids=str)
+def test_every_role_leaves_the_board_to_lean_herdr(path):
+    text = " ".join(path.read_text(encoding="utf-8").split())
+    assert "mirrors" not in text and "`interrupted`" not in text
+    if path.stem == "orchestrator":
+        for part in (
+            "Never change the mark of a task in the note.",
+            'lean-herdr board move <id> <column> --reason "<why>"',
+            "Move a task to `done` only when the human says so in as many words.",
+            "A moved card approves nothing:",
+            "Never give a task another id.",
+            "`tasks: [b-12, e-5]`",
+        ):
+            assert part in text, part
+    else:
+        assert "lean-herdr moves its cards. Leave the todo alone." in text

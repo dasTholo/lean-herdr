@@ -141,9 +141,10 @@ still at it -- without one, a long turn comes back as `no_reply`.
 
 ## Notes in the vault
 
-The Obsidian vault mirrors the orders as notes, for the human. Read an order through
-`lean-herdr report`, never out of a note. Do not open a note named `* Erledigt.md`, and do
-not follow a link or an embed to one, unless the human explicitly asks for it.
+The todo in the Obsidian vault is a board for the human, and lean-herdr moves its cards. Leave
+the todo alone. Read an order through `lean-herdr report`, never out of a note. Do not open a
+note named `* Erledigt.md`, and do not follow a link or an embed to one, unless the human
+explicitly asks for it.
 
 ## Language
 
