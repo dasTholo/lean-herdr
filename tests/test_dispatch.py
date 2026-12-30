@@ -793,8 +793,9 @@ def test_the_log_commands_do_not_read_the_overlay(monkeypatch, tmp_path, capsys,
     root = tmp_path / "repo"
     _write_config(root, "")
     (root / OVERLAY_PATH).write_text("[llm]\nmodel = 5\n", encoding="utf-8")
-    monkeypatch.setattr(f"lean_herdr.workers.dispatch.{seam}", lambda *a, **kw: {"ok": True})
-    assert _line(argv, root, monkeypatch, capsys) == {"ok": True}
+    answer = {"ok": True, "task_id": "o-1"}
+    monkeypatch.setattr(f"lean_herdr.workers.dispatch.{seam}", lambda *a, **kw: answer)
+    assert _line(argv, root, monkeypatch, capsys) == answer
 
 
 def test_a_broken_config_wins_over_a_usage_error(monkeypatch, tmp_path, capsys):

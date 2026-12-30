@@ -290,6 +290,32 @@ including the `skipped` a failure of its own machinery produces. Leave
 `--order` out and it declines to judge at all: an empty order would invite a
 rejection on a branch nobody described.
 
+## The notes in the vault
+
+On a machine that names a vault (see [Configuration](#configuration)) every order is also a note
+in it, below `Lean-Herdr/Läufe/<repo>/<run>/`. Orders without a plan stand under
+`Einzelaufträge`. After each write into the order log lean-herdr brings the order's note and the
+run's note up to date, directly on the disk; Obsidian does not have to run. A question and a
+failure also show a notice in Obsidian, if it answers within two seconds.
+
+lean-herdr owns the frontmatter keys `agent`, `status`, `state`, `run`, `task_id`, `verdict` and
+`updated_at`, and the block between `<!-- lean-herdr:start -->` and `<!-- lean-herdr:end -->`.
+Everything else in a note is yours. Without both markers only the frontmatter is updated, and the
+answer carries a warning.
+
+The log decides, never a note: editing one changes no order. A note that cannot be written never
+stops an order either. The answer stays `ok` and names the problem in `warnings`.
+
+    lean-herdr mirror sync    # every note of this project, new from the log
+
+`lean-herdr workspace up` does the same at its end. An open order whose agent is gone gets the
+status `interrupted`; the log keeps its state. Continuing or canceling it is your decision.
+
+`Lean-Herdr/Läufe/Läufe.base` shows the orders as a board. `sync` creates it once and never
+overwrites it. Do not use the board's "Dispatch" button: it sends the note to the agent, past the
+order log. Exclude `Lean-Herdr/Läufe/**` from lean-ctx's index in the vault's `.lean-ctx.toml`,
+so that no search returns an order twice.
+
 ## Keeping the model current
 
 `[llm].model` can be kept current from OpenRouter's catalogue: the cheapest

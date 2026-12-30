@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from lean_herdr.adapters.bus import BusError, canonical_root
+from lean_herdr.orders.ordercmd import mirrored
 from lean_herdr.orders.orderlog import (
     OrderLogError,
     append,
@@ -380,6 +381,7 @@ def main(argv: list[str] | None = None) -> int:
                     orders_dir=orders_dir,
                     stamper=worktree_stamp,
                 )
+                result = mirrored(result, root=root)
     except UsageError as exc:
         result = {"ok": False, "error": f"usage_error: {exc}"}
     except ReportError as exc:

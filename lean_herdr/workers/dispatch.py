@@ -53,6 +53,7 @@ from lean_herdr.orders.ordercmd import (
     answer_order,
     cancel_order,
     create_order,
+    mirrored,
     plan_flag_problem,
 )
 from lean_herdr.orders.orderlog import (
@@ -966,10 +967,13 @@ def main(argv: list[str] | None = None) -> int:
                     ),
                     root=root,
                 )
+                result = mirrored(result, root=root)
             elif args.command == "answer":
                 result = answer_order(args.task_id, args.message, root=root, actor=sender)
+                result = mirrored(result, root=root)
             elif args.command == "cancel":
                 result = cancel_order(args.task_id, args.message, root=root, actor=sender)
+                result = mirrored(result, root=root)
             elif args.command == "remember":
                 result = remember_branch(args.key, args.message, root=root)
             elif args.command == "close":

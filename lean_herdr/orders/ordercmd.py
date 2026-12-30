@@ -46,6 +46,24 @@ def order_result(ok: bool, task_id: str, **rest: Any) -> dict[str, Any]:
     return {"ok": ok, "task_id": task_id, **rest}
 
 
+def mirrored(result: dict[str, Any], *, root: Path) -> dict[str, Any]:
+    """`result` of a write into the log, once the vault's notes show it.
+
+    The event is written by now, so nothing in here may turn the answer into a failure:
+    whatever goes wrong becomes an entry in `warnings`. Imported on the call, inside the
+    `try`: the mirror reaches awaiting and dispatch, and dispatch imports this module.
+    """
+    if not result.get("ok"):
+        return result
+    try:
+        from lean_herdr.mirror.mirror import after_write
+
+        warnings = after_write(result["task_id"], root=root)
+    except Exception as exc:  # noqa: BLE001 -- a note never holds up an order
+        warnings = [f"mirror_failed: {exc}"]
+    return {**result, "warnings": warnings} if warnings else result
+
+
 @dataclass(frozen=True)
 class OrderRequest:
     to_agent: str
