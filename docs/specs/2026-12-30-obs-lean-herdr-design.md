@@ -1,6 +1,6 @@
 ---
 title: "Spec: Laufumgebung und Oberfläche"
-status: Entwurf
+status: freigegeben
 date: 2026-12-30
 ---
 

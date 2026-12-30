@@ -185,6 +185,7 @@ title says it:
 Run: `uv run pytest tests/test_herdr.py tests/test_handlers.py` — Expected: PASS.
 
 @call gate("lean_herdr/adapters/herdr.py lean_herdr/herdrplugin/handlers.py tests/test_herdr.py tests/test_handlers.py")
+4. Run: `uv run ty check` — Expected: `All checks passed!`
 @call commit("lean_herdr/adapters/herdr.py lean_herdr/herdrplugin/handlers.py tests/test_herdr.py tests/test_handlers.py", "fix(plugin): show notifications with title and body")
 @phase-end
 
@@ -307,6 +308,7 @@ and in the returned `"warnings"` sum, directly behind the first operand `warning
 Run: `uv run pytest tests/test_envcheck.py tests/test_checkcmd.py` — Expected: PASS.
 
 @call gate("lean_herdr/workspace/envcheck.py lean_herdr/workspace/checkcmd.py tests/test_envcheck.py tests/conftest.py")
+4. Run: `uv run ty check` — Expected: `All checks passed!`
 @call commit("lean_herdr/workspace/envcheck.py lean_herdr/workspace/checkcmd.py tests/test_envcheck.py tests/conftest.py", "feat(check): warn about a split environment")
 @phase-end
 
@@ -632,6 +634,7 @@ add `import os` to the imports, and add this block directly above the comment li
 Run: `uv run pytest tests/test_vault_settings.py tests/test_settings.py` — Expected: PASS.
 
 @call gate("lean_herdr/settings.py tests/test_vault_settings.py tests/conftest.py tests/doubles.py")
+4. Run: `uv run ty check` — Expected: `All checks passed!`
 @call commit("lean_herdr/settings.py tests/test_vault_settings.py tests/conftest.py tests/doubles.py", "feat(settings): read role models from the vault")
 @phase-end
 
@@ -825,6 +828,7 @@ and add below that paragraph:
     `lean-herdr workspace check` names every key that stands in both files.
 
 @call gate("lean_herdr/workers/dispatch.py lean_herdr/workspace lean_herdr/herdrplugin/handlers.py lean_herdr/plan/plancmd.py lean_herdr/providers/cli.py lean_herdr/orders/report.py tests/test_vault_settings.py tests/test_dispatch.py tests/test_workspace.py tests/test_handlers.py tests/test_envcheck.py")
+4. Run: `uv run ty check` — Expected: `All checks passed!`
 @call commit("lean_herdr README.md .lean-ctx/lean-herdr/config.toml tests/test_vault_settings.py tests/test_dispatch.py tests/test_workspace.py tests/test_handlers.py tests/test_envcheck.py", "feat(settings): take every role through the vault")
 @phase-end
 
@@ -953,6 +957,7 @@ Known limit, stated in the spec and accepted: a `Bash(...)` rule does not reach 
 by name through `ctx_call`; nobody has checked that. Do not try to close either here.
 
 @call gate("tests/test_worker_permissions.py")
+4. Run: `uv run ty check` — Expected: `All checks passed!`
 @call commit("lean_herdr/templates/claude/orchestrator.json .lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/templates.lock.json tests/test_worker_permissions.py", "feat(roles): grant the claude orchestrator its commands")
 @phase-end
 
@@ -1058,6 +1063,7 @@ Run: `uv run pytest tests/test_orchestrator_role.py tests/test_roles.py tests/te
 Expected: PASS.
 
 @call gate("tests/test_orchestrator_role.py tests/test_roles.py")
+4. Run: `uv run ty check` — Expected: `All checks passed!`
 @call commit("lean_herdr/templates/roles/orchestrator.md .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json tests/test_orchestrator_role.py tests/test_roles.py", "docs(roles): one orchestrator prompt for claude and opencode")
 @phase-end
 
@@ -1230,6 +1236,7 @@ Run the tests of step 1 again — Expected: PASS.
   (the rest of the cell stays), and Claude Code is for `orchestrator, builder and every other role on claude`.
 
 @call gate("lean_herdr/settings.py lean_herdr/workers/dispatch.py lean_herdr/workspace/workspace.py lean_herdr/workspace/checkcmd.py tests/test_dispatch.py tests/test_workspace.py tests/test_checkcmd.py")
+4. Run: `uv run ty check` — Expected: `All checks passed!`
 @call commit("lean_herdr/settings.py lean_herdr/workers/dispatch.py lean_herdr/workspace/workspace.py lean_herdr/workspace/checkcmd.py README.md INSTALL.md tests/test_dispatch.py tests/test_workspace.py tests/test_checkcmd.py", "feat(workspace): start the orchestrator on claude like a worker")
 @phase-end
 
