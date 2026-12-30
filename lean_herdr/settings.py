@@ -844,6 +844,10 @@ MACHINE_SETTINGS = Path("lean-herdr") / "config.toml"
 #: What a role may take from the vault. Everything else stays in the repository's file.
 VAULT_KEYS = ("kind", "model", "profile", "shares_reviewed_model")
 
+#: The tables of the vault's file. `board` is checked where the board is read
+#: (`board.config`): a broken one must not stop a dispatch.
+VAULT_TABLES = ("board", "roles")
+
 
 def machine_settings_path() -> Path:
     """`$XDG_CONFIG_HOME/lean-herdr/config.toml`, by default under `~/.config`."""
@@ -894,8 +898,8 @@ def _check_vault_role(path: Path, role: str, block: Any) -> None:
         raise SettingsError(f"{path}: {exc}") from exc
 
 
-def vault_roles() -> dict[str, dict[str, Any]]:
-    """`[roles.<role>]` of the vault's config.toml, checked. No vault: `{}`.
+def vault_tables() -> tuple[Path, dict[str, Any]] | None:
+    """The vault's config.toml with its path. None: this machine names no vault.
 
     A vault that is named but cannot be read is an error, unlike a missing file in the
     repository: whoever names a vault expects its models, and a run on other ones costs
@@ -903,14 +907,24 @@ def vault_roles() -> dict[str, dict[str, Any]]:
     """
     vault = vault_dir()
     if vault is None:
-        return {}
+        return None
     path = vault / SETTINGS_PATH
     if not path.is_file():
         raise SettingsError(f"no vault settings at {path} (named in {machine_settings_path()})")
     data = read_settings(path)
-    unknown = sorted(set(data) - {"roles"})
+    unknown = sorted(set(data) - set(VAULT_TABLES))
     if unknown:
-        raise SettingsError(f"{path}: unknown top-level keys {unknown}; allowed: ['roles']")
+        allowed = list(VAULT_TABLES)
+        raise SettingsError(f"{path}: unknown top-level keys {unknown}; allowed: {allowed}")
+    return path, data
+
+
+def vault_roles() -> dict[str, dict[str, Any]]:
+    """`[roles.<role>]` of the vault's config.toml, checked. No vault: `{}`."""
+    tables = vault_tables()
+    if tables is None:
+        return {}
+    path, data = tables
     roles = data.get("roles", {})
     if not isinstance(roles, dict):
         raise SettingsError(f"{path}: roles is not a table, but {type(roles).__name__}")

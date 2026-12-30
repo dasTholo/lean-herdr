@@ -20,6 +20,7 @@ FLAT = {"__init__.py", "__main__.py", "cli.py", "settings.py"}
 #: Every Python package under lean_herdr/. Named, not globbed: templates/ and plugin/ are data.
 PACKAGES = {
     "adapters",
+    "board",
     "herdrplugin",
     "llm",
     "mirror",

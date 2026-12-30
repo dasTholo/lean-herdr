@@ -15,6 +15,15 @@ from typing import Any
 
 from lean_herdr.adapters.bus import BusError, canonical_root
 from lean_herdr.adapters.herdr import Herdr
+from lean_herdr.board.overview import OrderView, all_views
+from lean_herdr.board.vaultfs import (
+    NAME_RE,
+    VaultError,
+    create_once,
+    inside,
+    vault_lock,
+    write_note,
+)
 from lean_herdr.mirror.notes import (
     done_block,
     merge,
@@ -25,15 +34,6 @@ from lean_herdr.mirror.notes import (
     run_label,
     run_values,
     texts,
-)
-from lean_herdr.mirror.overview import OrderView, all_views
-from lean_herdr.mirror.vaultfs import (
-    NAME_RE,
-    VaultError,
-    create_once,
-    inside,
-    mirror_lock,
-    write_note,
 )
 from lean_herdr.orders.orderlog import read_events, state_dir
 from lean_herdr.settings import SettingsError, vault_dir
@@ -129,7 +129,7 @@ def after_write(
     newest = read_events(task_id, orders=orders_dir)[-1:]
     try:
         writer = _Writer(vault, root.name)
-        with mirror_lock(orders_dir.parent):
+        with vault_lock(orders_dir.parent):
             # Read under the lock: whoever writes last writes the newest state.
             views = [
                 v for v in all_views(orders_dir=orders_dir, herdr=herdr) if _problem(v) is None
@@ -158,7 +158,7 @@ def sync(*, root: Path, herdr: Herdr | None = None) -> dict[str, Any] | None:
         orders_dir = state_dir(root)
         writer = _Writer(vault, root.name)
         names = texts()["names"]
-        with mirror_lock(orders_dir.parent):
+        with vault_lock(orders_dir.parent):
             try:
                 base = inside(vault, names["folder"], (names["base"],))
                 create_once(base, texts()["base"]["text"].lstrip())

@@ -4,6 +4,7 @@ import tomllib
 
 import pytest
 
+from lean_herdr.board.overview import view_of
 from lean_herdr.mirror.notes import (
     END,
     OWNED,
@@ -18,7 +19,6 @@ from lean_herdr.mirror.notes import (
     run_values,
     status_of,
 )
-from lean_herdr.mirror.overview import view_of
 from lean_herdr.orders.orderlog import append
 
 ME = "builder-plan-x"

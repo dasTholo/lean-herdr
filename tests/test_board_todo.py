@@ -1,0 +1,186 @@
+"""The todo as cards: what is one, what a change touches, and that all else stays as it is."""
+
+import pytest
+
+from lean_herdr.board.texts import TEXT_MAX, clean, texts
+from lean_herdr.board.todo import Todo, TodoError, ids_in
+
+DONE_WHEN = texts()["todo"]["done_when"]
+DROPPED = texts()["todo"]["dropped"]
+
+NOTE = f"""\
+# Todo
+
+- **Ids:** `grep "[id:: a-9]"`
+
+## A Runtime
+
+- [ ] Copy and paste  [id:: a-4]
+\t- State: untested
+\t- {DONE_WHEN} all three keys work
+- [ ] no id, no card
+- [/] Use `atuin` #lh  [id:: a-6]  [dependsOn:: a-2, a-4]
+\t- [ ] a subtask  [id:: a-60]
+
+\tstill below a-6
+
+## B Surface
+
+```
+- [ ] in a code block  [id:: b-8]
+```
+
+- [-] Dropped  [id:: b-1]
+  - {DROPPED} too late
+
+## G Later
+"""
+
+
+def test_a_card_is_a_top_level_task_with_an_id():
+    todo = Todo(NOTE)
+    assert list(todo.cards) == ["a-4", "a-6", "b-1"]
+    first, second, third = todo.cards.values()
+    assert (first.mark, first.title, first.depends) == (" ", "Copy and paste", ())
+    assert first.done_when == "all three keys work"
+    assert (second.mark, second.title) == ("/", "Use `atuin`")
+    assert second.depends == ("a-2", "a-4") and second.done_when == ""
+    assert (third.mark, third.dropped) == ("-", "too late")
+    assert todo.text == NOTE
+
+
+def test_an_id_on_two_tasks_is_told_and_both_get_our_lines():
+    todo = Todo("- [ ] one  [id:: a-1]\n- [x] two  [id:: a-1]\n- [ ] three  [id:: a-2]\n")
+    assert todo.duplicates == {"a-1"} and todo.cards["a-1"].title == "one"
+    todo.tag("a-1")
+    todo.put_lines("a-1", [], ["Trouble"])
+    told = (
+        "- [ ] one #lh  [id:: a-1]\n\t- Trouble\n- [x] two #lh  [id:: a-1]\n\t- Trouble\n"
+        "- [ ] three  [id:: a-2]\n"
+    )
+    assert todo.text == told
+    todo.put_lines("a-1", ["Trouble"], [])
+    assert "Trouble" not in todo.text
+    below = Todo("- [ ] one  [id:: a-1]\n\t- [ ] below  [id:: a-1]\n")
+    assert below.duplicates == {"a-1"}, "the Tasks plugin does not tell a subtask apart"
+
+
+def test_the_tag_goes_between_text_and_fields_once():
+    todo = Todo(NOTE)
+    for task_id in todo.cards:
+        todo.tag(task_id)
+    once = todo.text
+    assert "- [ ] Copy and paste #lh  [id:: a-4]\n" in once
+    assert "- [/] Use `atuin` #lh  [id:: a-6]  [dependsOn:: a-2, a-4]\n" in once
+    assert "- [ ] no id, no card\n" in once and "a subtask  [id:: a-60]" in once
+    for task_id in todo.cards:
+        todo.tag(task_id)
+    assert todo.text == once
+    other = Todo("- [ ] text #lh/sub  [id:: a-1]")
+    other.tag("a-1")
+    assert other.text == "- [ ] text #lh/sub #lh  [id:: a-1]"
+
+
+def test_a_mark_changes_one_character():
+    todo = Todo(NOTE)
+    todo.set_mark("a-4", ">")
+    assert todo.cards["a-4"].mark == ">"
+    assert todo.text == NOTE.replace("- [ ] Copy", "- [>] Copy")
+
+
+def test_a_field_is_set_once_and_can_go_again():
+    todo = Todo(NOTE)
+    todo.set_field("a-4", "completion", "2026-12-30")
+    todo.set_field("a-4", "completion", "2027-01-01")
+    assert "[id:: a-4]  [completion:: 2026-12-30]\n" in todo.text
+    todo.drop_field("a-4", "completion")
+    assert todo.text == NOTE
+
+
+def test_our_lines_are_replaced_and_every_other_line_stays():
+    todo = Todo(NOTE)
+    todo.put_lines("a-4", [], ["Run: x", "Question: which?"])
+    assert todo.text == NOTE.replace(
+        "\t- State: untested", "\t- Run: x\n\t- Question: which?\n\t- State: untested"
+    )
+    todo.put_lines("a-4", ["Run: x", "Question: which?"], ["Run: x"])
+    assert todo.text == NOTE.replace("\t- State: untested", "\t- Run: x\n\t- State: untested")
+    todo.put_lines("a-4", ["Run: x"], [])
+    assert todo.text == NOTE
+
+
+def test_a_line_that_only_starts_like_ours_is_the_humans():
+    note = "- [/] t  [id:: a-1]\n\t- Run: x, see the spec\n"
+    todo = Todo(note)
+    todo.put_lines("a-1", ["Run: x"], ["Run: x, done"])
+    assert todo.text == "- [/] t  [id:: a-1]\n\t- Run: x, done\n\t- Run: x, see the spec\n"
+
+
+def test_our_lines_stay_where_the_human_put_them():
+    """The same lines in the same order cost no write, wherever in the block they stand."""
+    note = "- [/] t  [id:: a-1]\n\t- mine\n\t- Run: x\n"
+    todo = Todo(note)
+    todo.put_lines("a-1", ["Run: x"], ["Run: x"])
+    assert todo.text == note
+
+
+def test_a_new_line_takes_the_blocks_indent_and_a_tab_without_one():
+    todo = Todo(NOTE)
+    todo.put_lines("b-1", [], ["Run: x"])
+    assert f"[id:: b-1]\n  - Run: x\n  - {DROPPED} too late\n" in todo.text
+    bare = Todo("- [ ] t  [id:: a-1]")
+    bare.put_lines("a-1", [], ["Run: x"])
+    assert bare.text == "- [ ] t  [id:: a-1]\n\t- Run: x"
+
+
+def test_windows_line_ends_survive():
+    todo = Todo("- [ ] t  [id:: a-1]\r\n\t- mine\r\n")
+    todo.put_lines("a-1", [], ["Run: x"])
+    todo.tag("a-1")
+    assert todo.text == "- [ ] t #lh  [id:: a-1]\r\n\t- Run: x\r\n\t- mine\r\n"
+
+
+def test_a_line_at_the_end_of_the_block():
+    todo = Todo(NOTE)
+    todo.add_line("a-6", f"{DROPPED} no need")
+    assert f"\tstill below a-6\n\t- {DROPPED} no need\n\n## B" in todo.text
+    assert todo.cards["a-6"].dropped == "no need"
+
+
+def test_the_next_id_counts_every_id_in_use():
+    todo = Todo(NOTE)
+    assert todo.next_id("A Runtime", ()) == "a-61", "ids below a task count as well"
+    assert todo.next_id("a runtime", ("a-70", "b-99")) == "a-71"
+    with pytest.raises(TodoError, match="^unknown_section"):
+        todo.next_id("Z", (), "z")
+
+
+def test_a_section_without_one_clear_prefix_asks_for_it():
+    mixed = "## Mixed\n\n- [ ] one  [id:: a-1]\n- [ ] two  [id:: b-4]\n\n## Empty\n"
+    todo = Todo(mixed + "\n## Odd\n\n- [ ] t  [id:: abc]\n")
+    for section in ("Mixed", "Empty", "Odd"):
+        with pytest.raises(TodoError, match="^no_id_prefix"):
+            todo.next_id(section, ())
+        assert todo.next_id(section, ("b-6",), "b") == "b-7"
+    assert todo.next_id("Empty", (), "g") == "g-1"
+
+
+def test_a_new_card_goes_to_the_end_of_its_section():
+    todo = Todo(NOTE)
+    todo.add("A Runtime", "a-7", "New", "it runs")
+    new = f"- [ ] New #lh  [id:: a-7]\n\t- {DONE_WHEN} it runs\n"
+    assert f"\tstill below a-6\n{new}\n## B Surface\n" in todo.text
+    todo.add("G Later", "g-1", "First", "it runs")
+    assert todo.text.endswith(f"## G Later\n\n{new.replace('a-7', 'g-1').replace('New', 'First')}")
+    assert todo.cards["g-1"].done_when == "it runs"
+
+
+def test_ids_are_all_an_archive_gives_away():
+    assert ids_in("- [x] secret  [id:: a-1]\n\t- x [id:: ent-4]") == ["a-1", "ent-4"]
+
+
+def test_an_agents_text_is_one_plain_line():
+    text = "a\n\n[[Note]] ![[x]] `= 1` ```js\n[id:: a-1] (k:: v) <b> %%c%% https://x.y"
+    assert clean(text) == ("a ((Note)) !((x)) '= 1' '''js (id: a-1) (k: v) ‹b› %c% https: //x.y")
+    assert len(clean("x" * 500)) == TEXT_MAX and clean("x" * 500).endswith("…")
+    assert clean("x" * TEXT_MAX) == "x" * TEXT_MAX

@@ -1,5 +1,10 @@
 # Every German text of the notes in the vault, and nothing else. The one file
-# tests/test_language.py exempts. `{...}` is filled in by lean_herdr/mirror/notes.py.
+# tests/test_language.py exempts. `{...}` is filled in by lean_herdr/board/ and lean_herdr/mirror/.
+
+# What the todo itself says. A line below a task starts with these words.
+[todo]
+done_when = "Fertig, wenn:"
+dropped = "Verworfen:"
 
 [names]
 folder = "Lean-Herdr/Läufe"

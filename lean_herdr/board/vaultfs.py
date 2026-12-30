@@ -1,4 +1,4 @@
-"""Writing into the vault: only where lean-herdr may, and never over a newer note."""
+"""Writing into the vault: only inside it, and never over a newer note."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable, Generator, Sequence
 from pathlib import Path
 
-LOCK_FILE = "mirror.lock"
+LOCK_FILE = "board.lock"
 #: More than the holder may wait for herdr (`overview.AGENTS_TIMEOUT_S`).
 LOCK_TIMEOUT_S = 5.0
 LOCK_INTERVAL_S = 0.05
@@ -25,7 +25,7 @@ class VaultError(RuntimeError):
 
 
 @contextlib.contextmanager
-def mirror_lock(
+def vault_lock(
     directory: Path,
     *,
     sleep: Callable[[float], None] = time.sleep,
@@ -40,7 +40,7 @@ def mirror_lock(
                 break
             except BlockingIOError:
                 if now() >= deadline:
-                    raise VaultError("mirror_busy: another process writes the notes") from None
+                    raise VaultError("vault_busy: another process writes the notes") from None
                 sleep(LOCK_INTERVAL_S)
         # Closing the handle frees the lock.
         yield
@@ -55,7 +55,7 @@ def inside(vault: Path, folder: str, names: Sequence[str]) -> Path:
             raise VaultError(f"bad_note_name: {name!r}")
     path = (vault.resolve() / folder).joinpath(*names)
     if path.parent.resolve() != path.parent or path.is_symlink():
-        raise VaultError(f"outside_mirror: {path} is or lies behind a symlink")
+        raise VaultError(f"outside_vault: {path} is or lies behind a symlink")
     return path
 
 

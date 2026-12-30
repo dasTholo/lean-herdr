@@ -157,7 +157,7 @@ def test_a_board_that_cannot_be_created_costs_no_note(tmp_path, root, notes):
     answer = sync(root=root)
     assert answer is not None and answer["ok"] is True
     (warning,) = answer["warnings"]
-    assert warning.startswith("board_failed: outside_mirror")
+    assert warning.startswith("board_failed: outside_vault")
     assert (notes / "x" / "o-1.md").is_file()
 
 

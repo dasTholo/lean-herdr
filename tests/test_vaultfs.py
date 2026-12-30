@@ -1,9 +1,9 @@
-"""Where the mirror may write, and what it does when somebody else writes too."""
+"""Where lean-herdr may write, and what it does when somebody else writes too."""
 
 import pytest
 
-from lean_herdr.mirror import vaultfs
-from lean_herdr.mirror.vaultfs import VaultError, create_once, inside, mirror_lock, write_note
+from lean_herdr.board import vaultfs
+from lean_herdr.board.vaultfs import VaultError, create_once, inside, vault_lock, write_note
 
 
 @pytest.fixture
@@ -29,7 +29,7 @@ def test_a_symlinked_folder_is_refused_before_anything_is_created(tmp_path, vaul
     outside.mkdir()
     (vault / link).parent.mkdir(parents=True, exist_ok=True)
     (vault / link).symlink_to(outside, target_is_directory=True)
-    with pytest.raises(VaultError, match="outside_mirror"):
+    with pytest.raises(VaultError, match="outside_vault"):
         inside(vault, "A", ("repo", "x", "n.md"))
     assert list(outside.iterdir()) == []
 
@@ -37,7 +37,7 @@ def test_a_symlinked_folder_is_refused_before_anything_is_created(tmp_path, vaul
 def test_a_symlinked_note_is_refused(tmp_path, vault):
     (vault / "A" / "repo").mkdir(parents=True)
     (vault / "A" / "repo" / "n.md").symlink_to(tmp_path / "elsewhere.md")
-    with pytest.raises(VaultError, match="outside_mirror"):
+    with pytest.raises(VaultError, match="outside_vault"):
         inside(vault, "A", ("repo", "n.md"))
 
 
@@ -101,10 +101,10 @@ def test_the_board_is_created_once(vault):
 def test_the_lock_is_given_up_on(tmp_path, monkeypatch):
     monkeypatch.setattr(vaultfs, "LOCK_TIMEOUT_S", 0.0)
     with (
-        mirror_lock(tmp_path),
-        pytest.raises(VaultError, match="mirror_busy"),
-        mirror_lock(tmp_path),
+        vault_lock(tmp_path),
+        pytest.raises(VaultError, match="vault_busy"),
+        vault_lock(tmp_path),
     ):
         pass
-    with mirror_lock(tmp_path):
+    with vault_lock(tmp_path):
         pass

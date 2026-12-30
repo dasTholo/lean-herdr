@@ -5,8 +5,8 @@ import json
 import pytest
 
 from lean_herdr.adapters.herdr import Herdr
-from lean_herdr.mirror import overview as module
-from lean_herdr.mirror.overview import overview
+from lean_herdr.board import overview as module
+from lean_herdr.board.overview import overview
 from lean_herdr.orders.orderlog import OrderLogError, append, state_dir
 from tests.doubles import FakeProc, which_stub
 

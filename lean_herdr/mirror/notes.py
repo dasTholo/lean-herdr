@@ -8,15 +8,13 @@ from __future__ import annotations
 
 import json
 import re
-import tomllib
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from functools import cache
 from typing import Any
 
-from lean_herdr.mirror.overview import OrderView
+from lean_herdr.board.overview import OrderView
+from lean_herdr.board.texts import texts
 from lean_herdr.orders.orders import is_terminal
-from lean_herdr.workspace.templating import TEMPLATES
 
 START = "<!-- lean-herdr:start -->"
 END = "<!-- lean-herdr:end -->"
@@ -29,12 +27,6 @@ INTERRUPTED = "interrupted"
 
 _MARKER_IN_TEXT = re.compile(r"<!--(?=\s*lean-herdr:)")
 _TICKS = re.compile(r"`+")
-
-
-@cache
-def texts() -> dict[str, dict[str, str]]:
-    """`templates/notes/de.toml`: every German text, and the names of folders and notes."""
-    return tomllib.loads((TEMPLATES / "notes" / "de.toml").read_text(encoding="utf-8"))
 
 
 def fenced(text: str) -> str:

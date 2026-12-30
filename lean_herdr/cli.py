@@ -39,7 +39,7 @@ VERBS = {
     "llm": "lean_herdr.llm.llm",
     "mirror": "lean_herdr.mirror.mirror",
     "models": "lean_herdr.llm.catalog",
-    "overview": "lean_herdr.mirror.overview",
+    "overview": "lean_herdr.board.overview",
     "plan": "lean_herdr.plan.plancmd",
     "plugin": "lean_herdr.herdrplugin.main",
     "providers": "lean_herdr.providers.cli",
