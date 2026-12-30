@@ -20,10 +20,15 @@ _SETTLED = "x"
 
 _TASK = re.compile(r"([-*+] \[)(.)(\] )(.*)")
 #: A task wherever the Tasks plugin sees one: below another one and in a quote as well.
-_ANY_TASK = re.compile(r"[\s>]*(?:[-*+]|\d+[.)]) \[(.)\] .*")
+_ANY_TASK = re.compile(r"[\s>]*(?:[-*+]|\d+[.)]) \[(.)\] (.*)")
+_LINE_END = re.compile(r"(\r?\n)")
 _ID = re.compile(r"\[id:: *([A-Za-z0-9-]+) *\]")
 _DEPENDS = re.compile(r"\[dependsOn:: *([^\]]*)\]")
-_FIELD = re.compile(r"\s*\[[A-Za-z][\w-]*:: *[^\[\]]*\]")
+#: One `[name:: value]`; the value may hold a wiki link.
+_ONE_FIELD = r"\[[A-Za-z][\w-]*:: *(?:[^\[\]]|\[\[[^\[\]]*\]\])*\]"
+_FIELD = re.compile(rf"\s*{_ONE_FIELD},?")
+#: What may stand last on a task's line, as the Tasks plugin reads it: field, tag or block link.
+_LAST = re.compile(rf"\s*(?:{_ONE_FIELD}|(?<!\S)#[^\s#\[\]`]+|(?<!\S)\^[A-Za-z0-9-]+) *,? *$")
 _TAGGED = re.compile(rf"(?<!\S){TAG}(?!\S)")
 _HEADING = re.compile(r"(#{1,6}) +(.*?)\s*")
 _FENCE = re.compile(r"(`{3,}|~{3,})")
@@ -67,28 +72,34 @@ class Todo:
     """The lines of one note. `cards` is current after every change."""
 
     def __init__(self, text: str) -> None:
-        self._newline = "\r\n" if "\r\n" in text else "\n"
-        self._lines = text.split(self._newline)
+        # Each line keeps its own end: a note may mix them.
+        parts = _LINE_END.split(text)
+        self._lines = parts[::2]
+        self._ends = [*parts[1::2], ""]
         self._parse()
 
     @property
     def text(self) -> str:
-        return self._newline.join(self._lines)
+        return "".join(line + end for line, end in zip(self._lines, self._ends, strict=True))
 
     def _parse(self) -> None:
         #: Every card of an id, in the note's order. More than one is a mistake of the human's.
         self._twins: dict[str, list[Card]] = {}
         self._sections: list[tuple[int, str, int]] = []
+        #: The ids of every task line that has several id fields: none of them is a card.
+        self.ambiguous: list[tuple[str, ...]] = []
         for number, line in _outside_code(self._lines):
             heading = _HEADING.fullmatch(line)
             if heading is not None:
                 self._sections.append((len(heading[1]), heading[2], number))
                 continue
             task = _TASK.fullmatch(line)
-            hit = _ID.search(task[4]) if task is not None else None
-            if task is not None and hit is not None:
-                card = self._card(hit[1], task[2], task[4], number)
-                self._twins.setdefault(hit[1], []).append(card)
+            ids = _own_ids(task[4]) if task is not None else []
+            if task is not None and len(ids) == 1:
+                card = self._card(ids[0], task[2], task[4], number)
+                self._twins.setdefault(ids[0], []).append(card)
+            elif len(ids) > 1:
+                self.ambiguous.append(tuple(ids))
         self.cards = Cards(
             {i: twins[0] for i, twins in self._twins.items()},
             (task_id for mark, task_id in _marked_ids(self.text) if mark != _SETTLED),
@@ -107,11 +118,12 @@ class Todo:
                 break
             end = number + 1
         words = texts()["todo"]
-        depends = _DEPENDS.search(body)
+        at = _fields_at(body)
+        depends = _DEPENDS.search(body, at)
         return Card(
             id=task_id,
             mark=mark,
-            title=" ".join(_TAGGED.sub("", _FIELD.sub("", body)).split()),
+            title=" ".join(_TAGGED.sub("", body[:at] + _FIELD.sub("", body[at:])).split()),
             depends=tuple(filter(None, re.split(r"[,\s]+", depends[1]))) if depends else (),
             done_when=self._behind(words["done_when"], start + 1, end),
             dropped=self._behind(words["dropped"], start + 1, end),
@@ -143,7 +155,7 @@ class Todo:
             line = self._lines[card.start]
             if _TAGGED.search(line):
                 continue
-            first = _FIELD.search(line)
+            first = _FIELD.search(line, _fields_at(line))
             at = first.start() if first is not None else len(line)
             tagged = f"{line[:at].rstrip()} {TAG}  {line[at:].lstrip()}".rstrip()
             self._lines[card.start] = tagged
@@ -152,13 +164,15 @@ class Todo:
     def set_field(self, task_id: str, name: str, value: str) -> None:
         """Write `[name:: value]` at the end of the line, unless the field is there."""
         line = self._line(task_id)
-        if f"[{name}::" not in line:
+        if f"[{name}::" not in line[_fields_at(line) :]:
             self._lines[self.cards[task_id].start] = f"{line.rstrip()}  [{name}:: {value}]"
             self._parse()
 
     def drop_field(self, task_id: str, name: str) -> None:
         line = self._line(task_id)
-        self._lines[self.cards[task_id].start] = re.sub(rf"\s*\[{name}:: *[^\[\]]*\]", "", line)
+        at = _fields_at(line)
+        fields = re.sub(rf"\s*\[{name}:: *[^\[\]]*\],?", "", line[at:])
+        self._lines[self.cards[task_id].start] = line[:at] + fields
         self._parse()
 
     def put_lines(self, task_id: str, old: Sequence[str], new: Sequence[str]) -> None:
@@ -171,20 +185,43 @@ class Todo:
             self._put(self._twins[task_id][twin], old, new)
 
     def _put(self, card: Card, old: Sequence[str], new: Sequence[str]) -> None:
-        block = self._lines[card.start + 1 : card.end]
+        block = range(card.start + 1, card.end)
         ours = {f"- {text}" for text in (*old, *new)}
         wanted = [f"- {text}" for text in new]
-        if [line.strip() for line in block if line.strip() in ours] == wanted:
+        theirs = [self._lines[n].strip() for n in block]
+        if [line for line in theirs if line in ours] == wanted:
             return
-        child = next((line for line in block if line.strip()), "\t")
+        child = next((self._lines[n] for n in block if self._lines[n].strip()), "\t")
         indent = child[: len(child) - len(child.lstrip())] or "\t"
-        kept = [line for line in block if line.strip() not in ours]
-        self._lines[card.start + 1 : card.end] = [f"{indent}{line}" for line in wanted] + kept
-        self._parse()
+        kept = [
+            (self._lines[n], self._ends[n]) for n in block if self._lines[n].strip() not in ours
+        ]
+        end = self._end(card.start)
+        rows = [(f"{indent}{line}", end) for line in wanted] + kept
+        self._splice(card.start + 1, card.end, rows)
 
     def add_line(self, task_id: str, text: str) -> None:
         """One more line at the end of the task's block. It is not ours afterwards."""
-        self._lines.insert(self.cards[task_id].end, f"\t- {text}")
+        self._insert(self.cards[task_id].end, [f"\t- {text}"])
+
+    # -- the lines and their ends ----------------------------------------------------
+
+    def _end(self, number: int) -> str:
+        """The line end a line has, or the note's first one if it is the last and has none."""
+        return self._ends[number] or self._ends[0] or "\n"
+
+    def _insert(self, at: int, lines: Sequence[str]) -> None:
+        """New lines before line `at`, each with the end of the line above them."""
+        end = self._end(at - 1)
+        self._splice(at, at, [(line, end) for line in lines])
+
+    def _splice(self, start: int, stop: int, rows: Sequence[tuple[str, str]]) -> None:
+        """Replace the lines of a range by `rows`, each a line and its end."""
+        usual = self._end(0)
+        self._lines[start:stop] = [line for line, _ in rows]
+        self._ends[start:stop] = [end for _, end in rows]
+        # Only the last line goes without an end, as the note had it.
+        self._ends = [end or usual for end in self._ends[:-1]] + [""]
         self._parse()
 
     # -- a new card ----------------------------------------------------------------
@@ -224,8 +261,7 @@ class Todo:
             f"- [ ] {title} {TAG}  [id:: {task_id}]",
             f"\t- {texts()['todo']['done_when']} {done_when}",
         ]
-        self._lines[last + 1 : last + 1] = ["", *lines] if last == found.start else lines
-        self._parse()
+        self._insert(last + 1, ["", *lines] if last == found.start else lines)
 
     def _full(self, number: int) -> bool:
         return bool(self._lines[number].strip())
@@ -245,12 +281,27 @@ def _outside_code(lines: Iterable[str]) -> Iterator[tuple[int, str]]:
             yield number, line
 
 
+def _fields_at(body: str) -> int:
+    """Where the task's own fields start: the run of fields, tags and a block link that ends
+    the line. What has words or a backtick behind it is quoted text, not a field."""
+    at = len(body)
+    while (last := _LAST.search(body, 0, at)) is not None:
+        at = last.start()
+    return at
+
+
+def _own_ids(body: str) -> list[str]:
+    """What the task's own id fields say. More than one, and nobody can tell which counts."""
+    return _ID.findall(body, _fields_at(body))
+
+
 def _marked_ids(text: str) -> Iterator[tuple[str, str]]:
     """Mark and id of every task of a note that carries an id, subtasks included."""
-    for _, line in _outside_code(text.splitlines()):
-        task, hit = _ANY_TASK.fullmatch(line), _ID.search(line)
-        if task is not None and hit is not None:
-            yield task[1], hit[1]
+    for _, line in _outside_code(_LINE_END.split(text)[::2]):
+        task = _ANY_TASK.fullmatch(line)
+        if task is not None:
+            for task_id in _own_ids(task[2]):
+                yield task[1], task_id
 
 
 def task_ids(text: str) -> list[str]:

@@ -3,7 +3,7 @@
 import pytest
 
 from lean_herdr.board.texts import TEXT_MAX, clean, texts
-from lean_herdr.board.todo import Todo, TodoError, ids_in
+from lean_herdr.board.todo import Todo, TodoError, ids_in, task_ids
 
 DONE_WHEN = texts()["todo"]["done_when"]
 DROPPED = texts()["todo"]["dropped"]
@@ -177,6 +177,67 @@ def test_a_new_card_goes_to_the_end_of_its_section():
 
 def test_ids_are_all_an_archive_gives_away():
     assert ids_in("- [x] secret  [id:: a-1]\n\t- x [id:: ent-4]") == ["a-1", "ent-4"]
+
+
+@pytest.mark.parametrize("quoted", ["`[id:: a-9]`", "[id:: a-9]", '"[id:: a-9]"'])
+def test_an_id_quoted_in_the_title_is_not_the_tasks_id(quoted):
+    note = f"- [ ] Fix {quoted} now  [id:: a-1]\n- [ ] other  [id:: a-9]\n"
+    todo = Todo(note)
+    assert list(todo.cards) == ["a-1", "a-9"] and todo.duplicates == set()
+    assert task_ids(note) == ["a-1", "a-9"], "a quoted id is no second task"
+    assert todo.cards["a-1"].title == f"Fix {quoted} now"
+    todo.tag("a-1")
+    assert f"- [ ] Fix {quoted} now #lh  [id:: a-1]\n" in todo.text
+
+
+def test_a_task_that_only_quotes_an_id_is_no_card():
+    note = "- [ ] see `[id:: a-1]`\n- [ ] see [id:: a-2] first\n"
+    assert Todo(note).cards == {} and task_ids(note) == []
+    assert ids_in(note) == ["a-1", "a-2"], "a new id still keeps clear of them"
+
+
+def test_quoted_fields_do_not_speak_for_the_task():
+    note = "- [ ] on [dependsOn:: a-7] and [completion:: x]: no  [id:: a-1]\n"
+    todo = Todo(note)
+    assert todo.cards["a-1"].depends == ()
+    todo.set_field("a-1", "completion", "2026-12-30")
+    assert todo.text == note.rstrip("\n") + "  [completion:: 2026-12-30]\n"
+    todo.drop_field("a-1", "completion")
+    assert todo.text == note
+
+
+def test_fields_tags_and_a_block_link_may_end_a_line_in_any_order():
+    note = "- [ ] t [id:: a-1], #lh  [note:: see [[x]]]  [dependsOn:: a-2] ^b1\n"
+    card = Todo(note).cards["a-1"]
+    assert (card.title, card.depends) == ("t ^b1", ("a-2",))
+
+
+def test_a_line_with_two_id_fields_is_left_alone_and_told():
+    note = "- [ ] quotes [id:: a-1]  [id:: a-2]\n"
+    todo = Todo(note)
+    assert todo.cards == {} and todo.text == note
+    assert todo.ambiguous == [("a-1", "a-2")]
+    assert task_ids(note) == ["a-1", "a-2"], "either may be meant: neither is free"
+
+
+def test_mixed_line_ends_hide_nothing_and_stay():
+    note = "## A\r\n- [ ] one  [id:: a-1]\n\t- mine\r\n- [ ] two  [id:: a-2]\n## B\r\n"
+    todo = Todo(note)
+    assert list(todo.cards) == ["a-1", "a-2"] and todo.text == note
+    todo.tag("a-2")
+    todo.put_lines("a-1", [], ["Run: x"])
+    todo.add("A", "a-3", "three", "it runs")
+    one = "- [ ] one  [id:: a-1]\n\t- Run: x\n\t- mine\r\n"
+    two = "- [ ] two #lh  [id:: a-2]\n- [ ] three #lh  [id:: a-3]\n"
+    assert todo.text == f"## A\r\n{one}{two}\t- {DONE_WHEN} it runs\n## B\r\n"
+    assert todo.next_id("B", (), "b") == "b-1"
+
+
+def test_a_note_without_a_last_line_end_gets_none():
+    todo = Todo("- [ ] one  [id:: a-1]\r\n\t- mine")
+    todo.put_lines("a-1", [], ["Run: x"])
+    todo.add_line("a-1", "more")
+    assert todo.text == "- [ ] one  [id:: a-1]\r\n\t- Run: x\r\n\t- mine\r\n\t- more"
 
 
 def test_an_agents_text_is_one_plain_line():
