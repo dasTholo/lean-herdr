@@ -20,7 +20,7 @@ import json
 import os
 import sqlite3
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -182,7 +182,7 @@ def _error(exc: sqlite3.Error) -> StoreError:
 
 
 @contextlib.contextmanager
-def _guard() -> Iterator[None]:
+def _guard() -> Generator[None]:
     try:
         yield
     except sqlite3.Error as exc:
@@ -190,7 +190,7 @@ def _guard() -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def transaction(con: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+def transaction(con: sqlite3.Connection) -> Generator[sqlite3.Connection]:
     """BEGIN IMMEDIATE ... COMMIT, ROLLBACK on any raise; busy past the timeout: StoreBusy."""
     with _guard():
         con.execute("BEGIN IMMEDIATE")

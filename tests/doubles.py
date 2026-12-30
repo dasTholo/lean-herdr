@@ -12,7 +12,7 @@ import http.server
 import json
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from itertools import pairwise
@@ -552,7 +552,7 @@ def _password(header: str | None) -> str | None:
 
 
 @contextmanager
-def serve(stub: StubServer | None = None) -> Iterator[StubServer]:
+def serve(stub: StubServer | None = None) -> Generator[StubServer]:
     """Run `stub` -- by default a fresh one without a password of its own -- for one with-block.
 
     A short poll interval: `shutdown()` waits one, and the default half second

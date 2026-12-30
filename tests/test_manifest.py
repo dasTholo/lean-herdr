@@ -166,7 +166,7 @@ def test_the_entry_point_still_points_at_a_callable_main():
 def test_ty_is_a_runtime_dependency_pinned_once():
     """`pylsp` starts the `ty` of its own install, so `uv tool install` has to bring it."""
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert "ty==0.0.80" in project["project"]["dependencies"]
+    assert "ty==1.5.0" in project["project"]["dependencies"]
     dev = project["dependency-groups"]["dev"]
     assert not any(dep.partition("=")[0] == "ty" for dep in dev), dev
 

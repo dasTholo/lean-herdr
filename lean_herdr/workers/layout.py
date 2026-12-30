@@ -16,7 +16,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -120,7 +120,7 @@ def locked(
     *,
     sleep: Callable[[float], None] = time.sleep,
     now: Callable[[], float] = time.monotonic,
-) -> Iterator[None]:
+) -> Generator[None]:
     """Hold `<repository state>/layout.lock` for one read-and-split (A6) -- or LayoutError.
 
     `flock`: the kernel frees it when its holder dies. No longer than LOCK_TIMEOUT_S.
