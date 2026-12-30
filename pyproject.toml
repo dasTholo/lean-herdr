@@ -13,12 +13,12 @@ pylsp = "lean_herdr.adapters.pylsp:main"
 
 [dependency-groups]
 dev = [
-    "pytest>=8",
+    "pytest==9.2.0",
     "ruff==0.17.8",
 ]
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
