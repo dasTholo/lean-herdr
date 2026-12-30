@@ -72,6 +72,14 @@ def test_roles_have_one_rule_for_ending_a_wait():
             assert old not in text, old
 
 
+def test_roles_read_every_answer_uncut():
+    """`ctx_shell` may cut a JSON answer down to its field names: `ok` and `state` are gone then."""
+    for path in ROLES:
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        assert "Pass `raw=true` to `ctx_shell` on every `lean-herdr` call" in text
+        assert "do not repeat a `--prereview` call only to read its answer" in text
+
+
 def test_roles_send_the_human_to_the_vaults_own_file():
     for path in ROLES:
         text = " ".join(path.read_text(encoding="utf-8").split())

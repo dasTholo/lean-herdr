@@ -64,6 +64,11 @@ shell command, this wait included, through `ctx_shell`, and pass every wait
 call `--timeout-ms 90000`: that stays under the foreground limit of the tool. One
 call lasts exactly that long; it never extends itself.
 
+Pass `raw=true` to `ctx_shell` on every `lean-herdr` call. Without it the tool may cut the JSON
+line down to field names without values, and `ok` and `state` are lost. If an answer still
+arrives cut, look for it in the archive first; do not repeat a `--prereview` call only to read
+its answer: that runs the pre-review again.
+
 While the answer is `no_reply`, repeat `dispatch --await` with the same task id as long as
 one of these holds:
 
