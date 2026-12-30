@@ -279,6 +279,20 @@ def test_up_into_a_skeleton_without_orch_takes_its_slot(monkeypatch):
     assert slot not in fake.panes and fake.panes[answer["pane"]]["label"] == ORCH_LABEL
 
 
+@pytest.mark.parametrize("keystroke", [False, True])
+def test_a_restarted_orch_stands_left_again(monkeypatch, keystroke):
+    """The pane of `orch` was closed by hand: `up` and the keystroke open its column again."""
+    fake = FakeLayout()
+    workspace, slot, middle, _right = fake.three_columns(str(ROOT))
+    fake.close(slot)
+    herdr, _ = herdr_with(monkeypatch, {("agent", "list"): NO_AGENTS}, layout=fake)
+    rest = {"workspace_id": workspace, "retry_on_hang": False} if keystroke else {}
+    answer = core(herdr, **rest)
+    assert answer["ok"] is True and "layout" not in answer, answer
+    rects = fake.rects_of(middle)
+    assert rects[answer["pane"]] == (0, 0, 97, 81) and rects[middle] == (97, 0, 65, 81)
+
+
 def test_the_keystroke_builds_the_same_skeleton_in_its_own_workspace(monkeypatch):
     fake = FakeLayout()
     workspace, pressed = fake.add_workspace("/somewhere")

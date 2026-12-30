@@ -497,6 +497,75 @@ def test_several_panes_without_a_slot_split_the_first_degraded(monkeypatch):
     assert split[split.index("--pane") + 1] == root
 
 
+def without_orch(fake: FakeLayout) -> tuple[str, str, str]:
+    """The skeleton after the human closed the pane of `orch`: (workspace, middle, right)."""
+    workspace, orch, middle, right = fake.three_columns("/repo")
+    assert fake.close(orch)
+    return workspace, middle, right
+
+
+def test_a_missing_left_column_is_opened_again_for_orch(monkeypatch):
+    herdr, _, fake = world(monkeypatch)
+    workspace, middle, right = without_orch(fake)
+    env = {"LEAN_HERDR_ROLE": "orchestrator"}
+    built = build_skeleton(herdr, workspace, cwd=Path("/repo"), env=env, own_root=False)
+    assert built.pane is not None and built == SkeletonResult(built.pane)
+    assert fake.rects_of(right) == {
+        built.pane: (0, 0, 97, 81),
+        middle: (97, 0, 65, 81),
+        right: (162, 0, 161, 81),
+    }
+    assert fake.panes[built.pane]["label"] == ORCH_LABEL
+    assert fake.panes[built.pane]["env"] == env
+    assert fake.panes[built.pane]["cwd"] == "/repo"
+    assert fake.panes[middle]["label"] == LABELS[MIDDLE]
+
+
+def test_a_named_agent_alone_marks_the_tab_as_ours(monkeypatch):
+    """Both columns hold an agent, so no placeholder and no label is left."""
+    fake = FakeLayout()
+    herdr, _, _ = world(monkeypatch, fake)
+    workspace, middle, right = without_orch(fake)
+    fake.rename(middle, "")
+    fake.rename(right, "")
+    fake.agents = [{"name": "builder-feat-x", "pane_id": middle}]
+    built = build_skeleton(herdr, workspace, cwd=Path("/repo"), env={}, own_root=False)
+    assert built.pane is not None and built.degraded is False
+    rects = fake.rects_of(middle)
+    assert rects[built.pane][0] == 0 and rects[middle][0] == 97
+    assert fake.panes[middle]["label"] == "", "the agent's pane keeps its label"
+
+
+def test_an_agent_without_a_name_does_not_mark_the_tab_as_ours(monkeypatch):
+    fake = FakeLayout()
+    herdr, proc, _ = world(monkeypatch, fake)
+    workspace, root = fake.add_workspace("/repo")
+    fake.split(root, "right", 0.5, "/repo", {})
+    fake.agents = [{"name": None, "pane_id": root}]
+    built = build_skeleton(herdr, workspace, cwd=Path("/repo"), env={}, own_root=False)
+    assert built.pane is not None and built.degraded is True
+    assert not proc.called_with("pane", "swap")
+
+
+def test_a_left_column_of_two_panes_is_not_rebuilt(monkeypatch):
+    herdr, proc, fake = world(monkeypatch)
+    workspace, middle, _right = without_orch(fake)
+    fake.split(middle, "down", 0.5, "/repo", {})
+    built = build_skeleton(herdr, workspace, cwd=Path("/repo"), env={}, own_root=False)
+    assert built.pane is not None and built.degraded is True
+    assert not proc.called_with("pane", "swap")
+
+
+def test_a_failed_swap_beside_two_columns_still_gives_orch_a_pane(monkeypatch):
+    herdr, proc, fake = world(monkeypatch)
+    workspace, middle, _right = without_orch(fake)
+    proc.replies[("pane", "swap")] = Completed(returncode=1, stderr="refused")
+    built = build_skeleton(herdr, workspace, cwd=Path("/repo"), env={}, own_root=False)
+    assert built.pane is not None and built.degraded is True
+    rects = fake.rects_of(middle)
+    assert rects[middle][0] == 0 and rects[built.pane][0] == 97
+
+
 def test_a_failed_swap_leaves_orch_in_the_middle_degraded(monkeypatch):
     herdr, proc, fake = world(monkeypatch)
     proc.replies[("pane", "swap")] = Completed(returncode=1, stderr="refused")

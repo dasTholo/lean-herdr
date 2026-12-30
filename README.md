@@ -117,13 +117,17 @@ as its directory -- `dispatch` opens no workspace per branch any more.
 repository, else a new one with the skeleton and an empty slot `lean-herdr: orch` that a later
 `workspace up` fills.
 
-Panes closed by hand come back: when only the pane of `orch` is left in its tab, `dispatch` opens the
-middle and the right column again and places the worker as usual.
+Panes closed by hand come back in two cases. When only the pane of `orch` is left in its tab,
+`dispatch` opens the middle and the right column again and places the worker as usual. When the pane
+of `orch` is gone, `workspace up` -- and the keystroke -- opens the left column again and starts
+`orch` there, provided that the tab has exactly two columns, the left one is a single pane, and any
+pane of the tab carries a placeholder's label or runs a named agent. The left pane keeps its label,
+its content and its agent and moves to the middle.
 
-Any other layout is not repaired: `dispatch` splits the largest pane that is not `orch`'s and answers
-`"layout": "degraded"`, and `workspace up` in a workspace of several panes and no free slot splits
-the first one and answers the same. `direction` and `ratio` in the config have no effect any more;
-`focus` still does.
+Any other layout is not repaired: `dispatch` splits the largest pane that is not `orch`'s,
+`workspace up` the first pane, and both answer `"layout": "degraded"`. So does `workspace up` when
+herdr refuses to swap the two panes; `orch` then runs to the right of the other one. `direction` and
+`ratio` in the config have no effect any more; `focus` still does.
 
 Worker panes stay until the teardown and take the next order after `/clear`.
 `lean-herdr dispatch close --worktree <branch>` closes the panes of that branch's agents, and an
@@ -649,9 +653,9 @@ so a script that reads its JSON reads the new reasons.
 One workspace per run: after `workspace init --update` the orchestrator's prompt tears down with
 `lean-herdr dispatch close --worktree <branch>` instead of `herdr workspace close`. Close the
 project's old workspace and every branch workspace, then run `lean-herdr workspace up`: the
-skeleton is only built in a workspace with exactly one pane, and in any other the layout runs
-`degraded`. `direction` and `ratio` in `config.toml` have no effect any more; `workspace check`
-names every place they are set.
+skeleton is only built in a workspace with exactly one pane, and a layout lean-herdr does not
+recognise as its own runs `degraded`. `direction` and `ratio` in `config.toml` have no effect any
+more; `workspace check` names every place they are set.
 
 ## Bootstrap
 

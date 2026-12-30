@@ -379,7 +379,8 @@ def build_skeleton(
 
     More than one pane: a slot labelled ORCH_LABEL with no agent in it is split down with
     `orch`'s env and closed -- `pane split --env` is the only way into a pane's
-    environment -- else the first pane is split, `degraded`. Call it under `locked`.
+    environment. Without a slot the left column is opened again where `_without_left` says
+    it is gone, else the first pane is split, `degraded`. Call it under `locked`.
     """
     panes = [p for p in herdr.pane_list(workspace_id) if p.get("pane_id")]
     if not panes:
@@ -390,22 +391,48 @@ def build_skeleton(
     right = herdr.pane_split(cwd, pane=root, direction="right", ratio=SKELETON_RATIOS[0])
     if not right:
         return SkeletonResult(None, error="pane_split_failed")
-    orch = herdr.pane_split(cwd, pane=root, direction="right", ratio=SKELETON_RATIOS[1], env=env)
-    if not orch:
-        return SkeletonResult(None, error="pane_split_failed")
-    swapped = herdr.pane_swap(orch, root)
-    herdr.pane_rename(orch, ORCH_LABEL)
+    built = _left_of(herdr, root, cwd=cwd, env=env)
+    if built.pane is None:
+        return built
     herdr.pane_rename(right, LABELS[RIGHT])
     if own_root:
         herdr.pane_rename(root, LABELS[MIDDLE])
+    return built
+
+
+def _left_of(herdr: Herdr, pane: str, *, cwd: str | Path, env: dict[str, str]) -> SkeletonResult:
+    """`orch`'s pane left of `pane`: split right, then the two swap (M3). A failed swap
+    leaves `orch` on the right of it, `degraded`."""
+    orch = herdr.pane_split(cwd, pane=pane, direction="right", ratio=SKELETON_RATIOS[1], env=env)
+    if not orch:
+        return SkeletonResult(None, error="pane_split_failed")
+    swapped = herdr.pane_swap(orch, pane)
+    herdr.pane_rename(orch, ORCH_LABEL)
     return SkeletonResult(orch, degraded=not swapped)
+
+
+def _without_left(herdr: Herdr, anchor: str, agents: Iterable[Mapping[str, Any]]) -> str | None:
+    """The pane left in the tab of `anchor` when only the column of `orch` is missing there.
+
+    Two columns, the left one a single pane, and the tab is lean-herdr's: a pane carries a
+    placeholder's label or runs a named agent. None for every other layout -- a foreign one
+    is not rebuilt.
+    """
+    groups = _columns(_read(herdr, anchor))
+    if len(groups) != 2 or len(groups[0]) != 1:
+        return None
+    named = {str(a.get("pane_id")) for a in agents if a.get("name")}
+    ours = any(p.label in LABELS.values() or p.id in named for group in groups for p in group)
+    return groups[0][0].id if ours else None
 
 
 def _into_slot(
     herdr: Herdr, panes: list[dict[str, Any]], *, cwd: str | Path, env: dict[str, str]
 ) -> SkeletonResult:
-    """`orch` into a free slot, else beside the first pane, `degraded` (spec A 2.2)."""
-    busy = {str(a.get("pane_id")) for a in herdr.agent_list()}
+    """`orch` into a free slot, else left of the two columns that remain, else beside the
+    first pane, `degraded` (spec A 2.2)."""
+    agents = herdr.agent_list()
+    busy = {str(a.get("pane_id")) for a in agents}
     slot = next(
         (
             str(p["pane_id"])
@@ -415,7 +442,11 @@ def _into_slot(
         None,
     )
     if slot is None:
-        pane = herdr.pane_split(cwd, pane=str(panes[0]["pane_id"]), env=env)
+        first = str(panes[0]["pane_id"])
+        remaining = _without_left(herdr, first, agents)
+        if remaining is not None:
+            return _left_of(herdr, remaining, cwd=cwd, env=env)
+        pane = herdr.pane_split(cwd, pane=first, env=env)
         if not pane:
             return SkeletonResult(None, error="pane_split_failed")
         return SkeletonResult(pane, degraded=True)
