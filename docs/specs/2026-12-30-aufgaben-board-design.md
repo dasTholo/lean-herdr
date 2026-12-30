@@ -77,7 +77,7 @@ Jeder Wechsel kommt mit Zeit, alter und neuer Spalte, Auslöser und Grund in ein
 | `board sync` | gleicht alle Aufgaben des Projekts ab |
 | `board show <id>` | Spalte, Lauf und Verlauf einer Aufgabe |
 | `board move <id> <spalte> --reason "…"` | verschiebt mit denselben Bedingungen wie von Hand. Fehlt etwas, bleibt die Karte stehen und die Antwort nennt es. Bei Verworfen setzt der Befehl die Unterzeile mit dem Grund |
-| `board add --section "<Überschrift>" --title "…" --done-when "…"` | legt eine Aufgabe mit der nächsten freien ID des Abschnitts an, mit `#lh`, und nennt die ID |
+| `board add --section "<Überschrift>" --title "…" --done-when "…" [--prefix <buchstaben>]` | legt eine Aufgabe mit der nächsten freien ID an (5.5), mit `#lh`, und nennt die ID |
 
 Jeder Befehl antwortet wie die übrigen mit einer JSON-Zeile und Exit 0. `move` lehnt `ent-` Aufgaben ab.
 
@@ -108,9 +108,18 @@ solo = "Lean-Herdr/Einzelaufträge.md"
 
 - Fehlt die Tabelle für ein Repo, gibt es dort kein Board und keinen Fehler. Pfade müssen im Vault liegen.
 - Die heutige Version lehnt unbekannte Tabellen in dieser Datei ab. Der Eintrag kommt deshalb erst nach dem Merge hinein.
-- Aus dem Archiv liest nur `board add`, und nur die vergebenen IDs. Kein Befehl gibt Inhalte des Archivs aus.
+- Aus dem Archiv werden nur die vergebenen IDs gelesen, für 5.5. Kein Befehl gibt Inhalte des Archivs aus.
 - Geschrieben wird wie heute: unter der Sperre, über eine Hilfsdatei, und nur wenn sich die Notiz seit dem Lesen nicht geändert hat.
 - Ein Fehler beim Abgleich hält nie einen Auftrag auf. Er wird zur Warnung in der Antwort.
+
+### 5.5 Eindeutige IDs
+
+Eine ID gibt es im ganzen Vault nur einmal, denn das Tasks-Plugin unterscheidet bei `id` und `dependsOn` nicht nach Projekten. Es zählen die Todos und Archive aller Tabellen `[board.…]` in der `config.toml` des Vaults.
+
+- **Anlegen:** `board add` übernimmt den Buchstabenteil von den Aufgaben des Abschnitts und nimmt dazu die nächste Nummer nach der höchsten im ganzen Vault vergebenen. Ist der Abschnitt leer oder uneinheitlich, verlangt der Befehl `--prefix`. Suchen und Schreiben laufen unter einer Sperre, die für alle Projekte gilt.
+- **Prüfen:** Der Abgleich findet doppelte IDs, auch von Hand angelegte. Die Antwort enthält die Warnung `duplicate_id` mit ID und Notizen, und unter der Aufgabe im eigenen Todo steht `Störung: ID doppelt, auch in <Notiz>`. Solange das so ist, verschiebt lean-herdr diese Aufgabe nicht, und `board move` lehnt sie ab.
+- **Nie ändern:** lean-herdr vergibt keine bestehende ID um. Das entscheidet der Mensch.
+- Ein nicht lesbares Todo eines anderen Projekts ist beim Abgleich eine Warnung. `board add` bricht dann ab, weil die ID nicht sicher frei ist.
 
 ## 6. Einzelaufträge
 
