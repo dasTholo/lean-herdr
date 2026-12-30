@@ -251,7 +251,6 @@ def settle(
             _retell(todo, memory, task_id, others)
             continue
         run = None if decision else runs.get(task_id)
-        others = (doubled or {}).get(task_id, ())
         entry = memory.setdefault(task_id, entry_of(None))
         if not decision and not others:
             changes += _moves(todo, todo.cards[task_id], entry, run, today=today)
