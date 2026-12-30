@@ -1013,12 +1013,17 @@ def test_the_template_suggests_one_model_per_role():
 
 
 def test_await_defaults_without_the_table():
-    assert await_settings({}) == AwaitSettings(note_max_age_min=10)
+    assert await_settings({}) == AwaitSettings(note_max_age_min=12, max_wait_min=55)
 
 
-def test_await_reads_its_key():
-    data = {"await": {"note_max_age_min": 5}}
-    assert await_settings(data) == AwaitSettings(note_max_age_min=5)
+def test_await_reads_its_keys():
+    data = {"await": {"note_max_age_min": 5, "max_wait_min": 30}}
+    assert await_settings(data) == AwaitSettings(note_max_age_min=5, max_wait_min=30)
+
+
+@pytest.mark.parametrize("minutes", [1, 55])
+def test_max_wait_min_takes_both_ends_of_its_range(minutes):
+    assert await_settings({"await": {"max_wait_min": minutes}}).max_wait_min == minutes
 
 
 def test_await_rejects_max_cycles():
@@ -1038,8 +1043,12 @@ def test_await_is_a_known_root_key():
         ({"note_max_age_min": 2.5}, "await.note_max_age_min: 2.5 is not a whole number >= 1"),
         (
             {"cycles": 3},
-            "await: unknown keys ['cycles']; allowed: ['note_max_age_min']",
+            "await: unknown keys ['cycles']; allowed: ['max_wait_min', 'note_max_age_min']",
         ),
+        ({"max_wait_min": 0}, "await.max_wait_min: 0 is not a whole number >= 1"),
+        ({"max_wait_min": 56}, "await.max_wait_min: 56 is above 55"),
+        ({"max_wait_min": "55"}, "await.max_wait_min: '55' is not a whole number >= 1"),
+        ({"max_wait_min": 5.5}, "await.max_wait_min: 5.5 is not a whole number >= 1"),
     ],
 )
 def test_a_wrong_await_table_is_a_settings_error(block, error):

@@ -793,22 +793,30 @@ def workspace_settings(data: dict[str, Any] | None = None) -> WorkspaceSettings:
 
 @dataclass(frozen=True)
 class AwaitSettings:
-    """`[await]` -- how long a worker's progress note keeps `dispatch --await` waiting (spec A).
+    """`[await]` -- when `dispatch --await` without `--timeout-ms` stops waiting.
 
-    `note_max_age_min`: minutes after which a progress note counts as old.
+    `note_max_age_min`: minutes without a new event in the order, a progress note included.
+    Above the 10 minutes a worker may take between two notes, so a late one does not escalate.
+    `max_wait_min`: minutes one call waits at most, however fresh the notes are.
     """
 
-    note_max_age_min: int = 10
+    note_max_age_min: int = 12
+    max_wait_min: int = 55
 
 
 AWAIT_ALLOWED = frozenset(f.name for f in fields(AwaitSettings))
+
+#: `ctx_shell` ends a background command after 60 minutes, and a pre-review may still run
+#: once the wait is over.
+MAX_WAIT_LIMIT_MIN = 55
 
 
 def await_settings(data: dict[str, Any] | None = None) -> AwaitSettings:
     """`[await]` out of the settings file. No section: every default.
 
     Same strictness as workspace_settings(): an unknown key, a value that is no whole
-    number of at least 1 -- a bool included -- is a SettingsError.
+    number of at least 1 -- a bool included -- or a `max_wait_min` above
+    MAX_WAIT_LIMIT_MIN is a SettingsError.
     """
     table = _check_root({} if data is None else data)
     block = table.get("await")
@@ -822,6 +830,8 @@ def await_settings(data: dict[str, Any] | None = None) -> AwaitSettings:
     for key, value in block.items():
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise SettingsError(f"await.{key}: {value!r} is not a whole number >= 1")
+        if key == "max_wait_min" and value > MAX_WAIT_LIMIT_MIN:
+            raise SettingsError(f"await.{key}: {value!r} is above {MAX_WAIT_LIMIT_MIN}")
     return AwaitSettings(**block)
 
 

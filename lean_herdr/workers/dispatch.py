@@ -107,10 +107,6 @@ AGENT_ENV = "LEAN_HERDR_AGENT"
 #: carried ours under that name could not review. The profile alone decides the tools.
 ROLE_ENV = "LEAN_HERDR_ROLE"
 
-#: How long `--await` waits without the flag. One value for the parser AND
-#: for AwaitRequest -- two copies would drift apart unnoticed.
-DEFAULT_TIMEOUT_MS = 300_000
-
 #: Words the positional slot takes INSTEAD of a role: no worker, no kind, no model. The
 #: first four write into the log; `close` closes the panes of a branch (spec A 3.3).
 #: Every other value is a role and builds one or waits for one.
@@ -575,13 +571,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="only with --await and --worktree: judge the branch diff first",
     )
     p.add_argument("--profile", default=None, help="overrides the role's default profile")
-    # `default=None`, not the number: only that tells a `--timeout-ms` given
-    # in build mode from one left out. main() fills the value in.
+    # `default=None`: only that tells a `--timeout-ms` given in build mode from one
+    # left out, and under `--await` a fixed length from the two limits of `[await]`.
     p.add_argument(
         "--timeout-ms",
         type=int,
         default=None,
-        help=f"only with --await (default {DEFAULT_TIMEOUT_MS})",
+        help=(
+            "only with --await: wait at most this long; without it the wait ends after "
+            "[await].note_max_age_min minutes without a new event in the order, or after "
+            "[await].max_wait_min minutes in all"
+        ),
     )
     p.add_argument("--to", default=None, help="required with `order`: the worker's agent name")
     p.add_argument("--after", default=None, help="only with `order`: the predecessor's task id")
@@ -990,7 +990,7 @@ def main(argv: list[str] | None = None) -> int:
                         kind=args.kind,
                         task_id=args.task_id,
                         worktree=args.worktree,
-                        timeout_ms=args.timeout_ms or DEFAULT_TIMEOUT_MS,
+                        timeout_ms=args.timeout_ms,
                         prereview=args.prereview,
                     ),
                     herdr=Herdr(),

@@ -2347,14 +2347,21 @@ def test_main_hands_the_await_table_to_the_wait(monkeypatch, tmp_path, capsys):
     assert seen == [AwaitSettings(note_max_age_min=5)]
 
 
-def test_a_broken_await_table_is_a_config_error(monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize(
+    ("line", "error"),
+    [
+        ("note_max_age_min = 0", "await.note_max_age_min: 0 is not a whole number >= 1"),
+        ("max_wait_min = 56", "await.max_wait_min: 56 is above 55"),
+    ],
+)
+def test_a_broken_await_table_is_a_config_error(line, error, monkeypatch, tmp_path, capsys):
     root = tmp_path / "repo"
     (root / SETTINGS_PATH).parent.mkdir(parents=True)
-    (root / SETTINGS_PATH).write_text("[await]\nnote_max_age_min = 0\n", encoding="utf-8")
+    (root / SETTINGS_PATH).write_text(f"[await]\n{line}\n", encoding="utf-8")
     argv = ["builder", "--kind", "claude", "--await", "--task-id", "o-1"]
     assert _line(argv, root, monkeypatch, capsys) == {
         "ok": False,
-        "error": "config_error: await.note_max_age_min: 0 is not a whole number >= 1",
+        "error": f"config_error: {error}",
     }
 
 

@@ -25,7 +25,7 @@ from lean_herdr.orders.ordercmd import order_result
 from lean_herdr.orders.orderlog import Event, OrderLogError, read_events, state_dir
 from lean_herdr.orders.orders import NOTE_KIND, Order, fold, last_note_at, message_from
 from lean_herdr.settings import AwaitSettings, LlmSettings, RoleSettings
-from lean_herdr.workers.dispatch import DEFAULT_TIMEOUT_MS, agent_name, raw_agent_list
+from lean_herdr.workers.dispatch import agent_name, raw_agent_list
 
 #: The wait mode asks the file, not the CLI: no process start per round.
 POLL_INTERVAL_S = 1.0
@@ -60,7 +60,8 @@ class AwaitRequest:
     kind: str
     task_id: str
     worktree: str | None = None
-    timeout_ms: int = DEFAULT_TIMEOUT_MS
+    #: A fixed length for this call. None: the two limits of `[await]` end it.
+    timeout_ms: int | None = None
     #: Run the cheap pre-review over the branch diff once the order is
     #: `completed`. Never a gate: only `reject` changes anything, and
     #: every failure of the pre-review's own machinery is `skipped`.
@@ -157,6 +158,23 @@ def _note_age_min(events: list[Event], wall_now: float) -> int | None:
     return None if stamp is None else int((wall_now - stamp.timestamp()) // 60)
 
 
+def _wait_end(
+    started: float, quiet_since: float, timeout_ms: int | None, cfg: AwaitSettings
+) -> tuple[float, dict[str, str]]:
+    """When this wait ends on the monotonic clock, and what `no_reply` says about it.
+
+    With `timeout_ms` the length is fixed and no `reason` is given. Without it the earlier of
+    two limits counts: silence in the order, or the longest wait of one call.
+    """
+    if timeout_ms is not None:
+        return started + timeout_ms / 1000.0, {}
+    silent = quiet_since + cfg.note_max_age_min * 60.0
+    longest = started + cfg.max_wait_min * 60.0
+    if silent <= longest:
+        return silent, {"reason": "silent"}
+    return longest, {"reason": "max_wait"}
+
+
 def await_task(
     req: AwaitRequest,
     *,
@@ -200,8 +218,12 @@ def await_task(
     from two answered rounds of `agent list` in a row ends the wait with
     `agent_gone` -- `detail` carries its session's error when there is one.
 
-    A run-out wait ends at once with `no_reply`, a fresh progress note or not. `no_reply`
-    and `agent_error` carry `last_note_age_min`, None when the worker wrote none.
+    With `req.timeout_ms` a run-out wait ends at once with `no_reply`, a fresh progress note
+    or not. Without it the wait ends after `note_max_age_min` without a new event in the
+    order, or after `max_wait_min` in all, and `no_reply` names which one as `reason`. The
+    silence counts from the start of this call, on the monotonic clock: neither a suspended
+    machine nor a note from before the call ends it early. `no_reply` and `agent_error`
+    carry `last_note_age_min`, None when the worker wrote none.
     """
     derived = agent_name(req.role, req.worktree, settings=settings)
     name = derived
@@ -215,7 +237,10 @@ def await_task(
             directory = orders_dir if orders_dir is not None else state_dir(root)
         except OrderLogError as exc:
             return (result := order_result(False, req.task_id, error=str(exc)))
-        deadline = now() + req.timeout_ms / 1000.0
+        limits = await_cfg if await_cfg is not None else AwaitSettings()
+        started = quiet_since = now()
+        #: Events seen so far; None before the first round, whose events all predate the call.
+        known: int | None = None
         has_rung, captured, rang_at, missing = False, False, 0.0, 0
         #: The worker's entry from the last answered round that listed it: the listing
         #: that ends the wait no longer does, and claude's session id lives in it.
@@ -327,7 +352,12 @@ def await_task(
             elif req.kind == "opencode" and not captured:
                 # The order's session, from the pane's server, once it runs -- only reads.
                 captured = opencode.capture_session(herdr, name) is not None
-            if now() >= deadline:
+            moment = now()
+            if known is not None and len(events) != known:
+                quiet_since = moment
+            known = len(events)
+            ends_at, reason = _wait_end(started, quiet_since, req.timeout_ms, limits)
+            if moment >= ends_at:
                 break
             sleep(interval_s)
 
@@ -345,7 +375,11 @@ def await_task(
                     False, req.task_id, state=state, error=f"agent_error: {error}", **note
                 )
             )
-        return (result := order_result(False, req.task_id, state=state, error="no_reply", **note))
+        return (
+            result := order_result(
+                False, req.task_id, state=state, error="no_reply", **note, **reason
+            )
+        )
     finally:
         # Every exit, opencode's only: the order's session -- from the start, or captured in a
         # round above -- is bound to its agent, so part D can read its requests (spec 7.2). The

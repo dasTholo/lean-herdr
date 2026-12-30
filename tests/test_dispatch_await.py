@@ -14,9 +14,9 @@ from lean_herdr.adapters.opencode import ensure_files_dir, secret_path, session_
 from lean_herdr.orders.orderlog import append, read_events, state_dir, task_ids
 from lean_herdr.orders.orders import fold, message_from
 from lean_herdr.providers import store
+from lean_herdr.settings import AwaitSettings
 from lean_herdr.workers.awaiting import AwaitRequest, await_task, verdict
 from lean_herdr.workers.dispatch import (
-    DEFAULT_TIMEOUT_MS,
     ORCHESTRATOR_AGENT,
     OrderRequest,
     answer_order,
@@ -683,11 +683,9 @@ def test_a_flag_of_the_other_mode_is_a_usage_error(argv, offender, capsys, monke
     assert offender in result["error"], result["error"]
 
 
-def test_await_without_timeout_ms_still_gets_the_default(monkeypatch, capsys):
-    """`--timeout-ms` defaults to None in the parser so that a build-mode use
-    can be told from an omission -- main() must fill the real value back in,
-    or every wait would run with `timeout_ms=None`.
-    """
+@pytest.mark.parametrize(("flags", "expected"), [((), None), (("--timeout-ms", "90000"), 90_000)])
+def test_main_hands_timeout_ms_on_only_when_it_is_given(flags, expected, monkeypatch, capsys):
+    """None is a value of its own: it leaves the end of the wait to the limits of `[await]`."""
     seen: list[AwaitRequest] = []
 
     def spy(request, **_kwargs):
@@ -697,10 +695,10 @@ def test_await_without_timeout_ms_still_gets_the_default(monkeypatch, capsys):
     monkeypatch.setattr("lean_herdr.workers.dispatch.canonical_root", lambda *a, **kw: ROOT)
     monkeypatch.setattr("lean_herdr.workers.awaiting.await_task", spy)
 
-    main(["builder", "--kind", "claude", "--await", "--task-id", TASK_ID])
+    main(["builder", "--kind", "claude", "--await", "--task-id", TASK_ID, *flags])
     capsys.readouterr()
 
-    assert seen[0].timeout_ms == DEFAULT_TIMEOUT_MS
+    assert seen[0].timeout_ms == expected
 
 
 @pytest.mark.parametrize(
@@ -1445,15 +1443,21 @@ def stamp(seconds: float) -> str:
     return datetime.fromtimestamp(BASE + seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def noted_wait(herdr, tmp_path, *, notes=(), complete_at=None, timeout_ms=600_000, **rest):
+def noted_wait(
+    herdr, tmp_path, *, notes=(), complete_at=None, timeout_ms=600_000, old_note=None, **rest
+):
     """A started order, waited for on clocks the test moves itself.
 
     One round per minute. `notes` are seconds after the start: each note is written
     once the clock reaches it, the worker's `completed` once `complete_at` is reached.
+    `old_note` is a note already in the log when the call starts, that many seconds old.
     """
+    begun = 0 if old_note is None else -old_note
     kind, actor, payload = created()
-    append(TASK_ID, kind, actor, payload, orders=tmp_path, at=stamp(0))
-    append(TASK_ID, "working", WORKER, {}, orders=tmp_path, at=stamp(0))
+    append(TASK_ID, kind, actor, payload, orders=tmp_path, at=stamp(begun))
+    append(TASK_ID, "working", WORKER, {}, orders=tmp_path, at=stamp(begun))
+    if old_note is not None:
+        append(TASK_ID, "note", WORKER, {"message": "old"}, orders=tmp_path, at=stamp(begun))
     clock = Clock()
     pending = sorted(notes)
     finished = False
@@ -1521,3 +1525,88 @@ def test_a_note_is_no_reason_to_ring_again(herdr, tmp_path):
     )
     assert result["error"] == "no_reply"
     assert not proc.called_with("agent", "prompt"), proc.flat()
+
+
+# -- the two limits of `[await]`, without `--timeout-ms` ----------------------------------
+
+
+def test_silence_ends_the_wait_after_note_max_age_min(herdr, tmp_path):
+    result, clock = noted_wait(herdr, tmp_path, timeout_ms=None)
+    assert clock.t == 12 * 60
+    assert (result["ok"], result["error"]) == (False, "no_reply")
+    assert result["reason"] == "silent"
+    assert result["last_note_age_min"] is None
+
+
+def test_a_note_just_before_the_limit_starts_the_silence_anew(herdr, tmp_path):
+    result, clock = noted_wait(herdr, tmp_path, notes=(11 * 60,), timeout_ms=None)
+    assert clock.t == (11 + 12) * 60
+    assert result["reason"] == "silent"
+    assert result["last_note_age_min"] == 12
+
+
+def test_any_new_event_starts_the_silence_anew(herdr, tmp_path):
+    """Not only a note: an order its worker takes up late is no silent order."""
+    log(tmp_path, created())
+    clock = Clock()
+
+    def sleep(seconds):
+        clock.sleep(seconds)
+        if clock.t == 11 * 60:
+            log(tmp_path, ("working", WORKER, {}))
+
+    result = await_task(
+        AwaitRequest(role="builder", kind="claude", task_id=TASK_ID),
+        herdr=herdr[0],
+        root=ROOT,
+        orders_dir=tmp_path,
+        interval_s=60.0,
+        sleep=sleep,
+        now=clock.now,
+    )
+    assert clock.t == (11 + 12) * 60
+    assert (result["state"], result["reason"]) == ("working", "silent")
+
+
+def test_regular_notes_end_at_max_wait_min(herdr, tmp_path):
+    notes = range(600, 3600, 600)
+    result, clock = noted_wait(herdr, tmp_path, notes=notes, timeout_ms=None)
+    assert clock.t == 55 * 60
+    assert result["error"] == "no_reply"
+    assert result["reason"] == "max_wait"
+    assert result["last_note_age_min"] == 5
+
+
+def test_a_note_from_before_the_call_does_not_end_it_at_once(herdr, tmp_path):
+    """The silence counts from the start of the call, so a repeated call waits in full."""
+    result, clock = noted_wait(herdr, tmp_path, old_note=3600, timeout_ms=None)
+    assert clock.t == 12 * 60
+    assert result["reason"] == "silent"
+    assert result["last_note_age_min"] == 72
+
+
+def test_the_limits_come_from_the_await_table(herdr, tmp_path):
+    cfg = AwaitSettings(note_max_age_min=30, max_wait_min=20)
+    result, clock = noted_wait(herdr, tmp_path, timeout_ms=None, await_cfg=cfg)
+    assert clock.t == 20 * 60
+    assert result["reason"] == "max_wait"
+
+
+@pytest.mark.parametrize("old_note", [None, 3600])
+def test_with_timeout_ms_silence_does_not_end_the_wait(old_note, herdr, tmp_path):
+    result, clock = noted_wait(herdr, tmp_path, old_note=old_note, timeout_ms=1_200_000)
+    assert clock.t == 20 * 60
+    assert result["error"] == "no_reply"
+    assert "reason" not in result
+
+
+@pytest.mark.parametrize(("notes", "ends_at"), [((), 12 * 60), (range(600, 3600, 600), 55 * 60)])
+def test_a_session_error_beats_no_reply_at_both_limits(
+    notes, ends_at, herdr, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(opencode_module, "last_error", lambda *_a, **_kw: "APIError: 401")
+    result, clock = noted_wait(herdr, tmp_path, notes=notes, timeout_ms=None)
+    assert clock.t == ends_at
+    assert result["error"] == "agent_error: APIError: 401"
+    assert "last_note_age_min" in result
+    assert "reason" not in result
