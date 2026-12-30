@@ -116,7 +116,7 @@ def test_the_note_keeps_every_open_order_and_the_newest_finished_ones(root, lean
     for number in range(FINISHED_MAX + 2):
         created(root, f"o-a{number:02}")
         ended(root, f"o-a{number:02}", "completed", at=f"2026-12-30T11:{number:02}:00Z")
-    created(root, "o-b1", "still\nopen", step="review")
+    created(root, "o-b1", "still\nopen #lh/other", step="review")
     created(root, "o-b2", plan="x", step="plan")
     assert hooks.refresh(root=root) == []
     rows = solo(lean)

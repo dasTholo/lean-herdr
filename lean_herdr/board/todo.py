@@ -13,7 +13,8 @@ from dataclasses import dataclass
 
 from lean_herdr.board.texts import texts
 
-#: The tag the board filters on: subtasks do not carry it and are no cards (spec 3).
+#: The tag a board filters on, unless its project has one of its own below it: `#lh/<name>`.
+#: Subtasks do not carry it and are no cards.
 TAG = "#lh"
 #: The mark of a task that is done: what a dependency on it asks for.
 _SETTLED = "x"
@@ -32,7 +33,12 @@ _LAST = re.compile(rf"\s*(?:{_ONE_FIELD}|(?<!\S)#[^\s#\[\]`]+|(?<!\S)\^[A-Za-z0-
 #: What only quotes: a code span, or text in double quote marks of any kind. Single quotes do
 #: not: apostrophes around an id would silence the warning that its task is no card.
 _QUOTED = re.compile(r"""(`+).*?\1|(?<!\w)"[^"]*"(?!\w)|„.*?[“”]|“.*?”|«.*?»|».*?«""")
-_TAGGED = re.compile(rf"(?<!\S){TAG}(?!\S)")
+#: A code span, which only quotes, or a tag of our family with the space before it: `#lh` and
+#: all below it. Punctuation behind a tag is none of it.
+_FAMILY = re.compile(
+    r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)"
+    rf"|(\s*)(?<!\S){TAG}(?:/[^\s,.;:!?#\[\]()`\"]*)?(?=[,.;:!?)\"]*(?:\s|$))"
+)
 _HEADING = re.compile(r"(#{1,6}) +(.*?)\s*")
 _FENCE = re.compile(r"(`{3,}|~{3,})")
 
@@ -131,7 +137,7 @@ class Todo:
         return Card(
             id=task_id,
             mark=mark,
-            title=" ".join(_TAGGED.sub("", body[:at] + _FIELD.sub("", body[at:])).split()),
+            title=" ".join(untagged(body[:at] + _FIELD.sub("", body[at:])).split()),
             depends=tuple(filter(None, re.split(r"[,\s]+", depends[1]))) if depends else (),
             done_when=self._behind(words["done_when"], start + 1, end),
             dropped=self._behind(words["dropped"], start + 1, end),
@@ -155,17 +161,19 @@ class Todo:
         self._lines[start] = _TASK.sub(lambda m: m[1] + mark + m[3] + m[4], self._lines[start])
         self._parse()
 
-    def tag(self, task_id: str) -> None:
-        """Set the tag behind the text and before the fields, unless the line carries it.
+    def tag(self, task_id: str, tag: str = TAG) -> None:
+        """Make `tag` the one tag of our family on the line.
 
-        On every task with this id, like `put_lines`."""
+        It takes the place of the first one there; without one it goes behind the text and
+        before the fields. On every task with this id, like `put_lines`."""
         for card in self._twins[task_id]:
             line = self._lines[card.start]
-            if _TAGGED.search(line):
+            if any(not found[1] for found in _FAMILY.finditer(line)):
+                self._lines[card.start] = _retagged(line, tag)
                 continue
             first = _FIELD.search(line, _fields_at(line))
             at = first.start() if first is not None else len(line)
-            tagged = f"{line[:at].rstrip()} {TAG}  {line[at:].lstrip()}".rstrip()
+            tagged = f"{line[:at].rstrip()} {tag}  {line[at:].lstrip()}".rstrip()
             self._lines[card.start] = tagged
         self._parse()
 
@@ -261,15 +269,17 @@ class Todo:
         ]
         return f"{prefix}-{max(numbers, default=0) + 1}"
 
-    def add(self, section: str, task_id: str, title: str, done_when: str) -> None:
+    def add(self, section: str, task_id: str, title: str, done_when: str, tag: str = TAG) -> None:
         """An open task at the end of the section."""
         found = self._section(section)
         last = max(n for n in range(found.start, found.end) if n == found.start or self._full(n))
         lines = [
-            f"- [ ] {title} {TAG}  [id:: {task_id}]",
+            f"- [ ] {title}  [id:: {task_id}]",
             f"\t- {texts()['todo']['done_when']} {done_when}",
         ]
         self._insert(last + 1, ["", *lines] if last == found.start else lines)
+        # Not written above: the title may carry a tag of the family already.
+        self.tag(task_id, tag)
 
     def _full(self, number: int) -> bool:
         return bool(self._lines[number].strip())
@@ -287,6 +297,23 @@ def _outside_code(lines: Iterable[str]) -> Iterator[tuple[int, str]]:
             fence = opened[1]
         else:
             yield number, line
+
+
+def _retagged(text: str, tag: str | None) -> str:
+    """`text` with `tag` in the place of the first tag of our family and without any other."""
+    left = [] if tag is None else [tag]
+
+    def put(found: re.Match[str]) -> str:
+        if found[1]:
+            return found[0]
+        return found[2] + left.pop() if left else ""
+
+    return _FAMILY.sub(put, text)
+
+
+def untagged(text: str) -> str:
+    """`text` without any tag of our family. What a code span quotes stays."""
+    return _retagged(text, None)
 
 
 def _fields_at(body: str) -> int:

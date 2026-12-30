@@ -2,24 +2,31 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from lean_herdr.board.todo import TAG
 from lean_herdr.board.vaultfs import VaultError, inside
 from lean_herdr.settings import SettingsError, vault_dir, vault_tables
 
 
 @dataclass(frozen=True)
 class BoardPaths:
-    """The three notes of one board, each inside the vault."""
+    """The three notes of one board, each inside the vault, and the tag of its cards."""
 
     todo: Path
     archive: Path
     solo: Path
+    tag: str = TAG
 
 
-KEYS = tuple(f.name for f in fields(BoardPaths))
+#: The keys every table needs. `tag` may stand beside them.
+KEYS = ("todo", "archive", "solo")
+#: One level below `#lh` at most: `tag includes #lh` finds every project, `#lh/<name>` one. Digits
+#: alone are no tag to Obsidian.
+_TAG = re.compile(rf"{TAG}(?:/(?=.*[^\d])[\w-]+)?")
 
 
 def _boards() -> tuple[Path, Path, dict[str, Any]] | None:
@@ -35,15 +42,20 @@ def _boards() -> tuple[Path, Path, dict[str, Any]] | None:
 
 
 def _paths(vault: Path, path: Path, repo: str, table: object) -> BoardPaths:
-    if not isinstance(table, dict) or set(table) != set(KEYS):
+    if not isinstance(table, dict) or set(table) - {"tag"} != set(KEYS):
         raise SettingsError(f"{path}: board.{repo} needs exactly the keys {list(KEYS)}")
-    for key, value in table.items():
+    notes = {key: value for key, value in table.items() if key != "tag"}
+    for key, value in notes.items():
         if not isinstance(value, str) or not value.endswith(".md"):
             raise SettingsError(f"{path}: board.{repo}.{key}: {value!r} is no path of a note")
-    if len(set(table.values())) != len(KEYS):
+    if len(set(notes.values())) != len(KEYS):
         # `solo` is written whole from the log: on the todo's path it would replace the todo.
         raise SettingsError(f"{path}: board.{repo}: {list(KEYS)} must name different notes")
-    return BoardPaths(**{key: inside(vault, "", value.split("/")) for key, value in table.items()})
+    tag = table.get("tag", TAG)
+    if not isinstance(tag, str) or not _TAG.fullmatch(tag):
+        raise SettingsError(f"{path}: board.{repo}.tag: {tag!r} is neither {TAG} nor {TAG}/<name>")
+    found = {key: inside(vault, "", value.split("/")) for key, value in notes.items()}
+    return BoardPaths(**found, tag=tag)
 
 
 def board_paths(repo: str) -> BoardPaths | None:

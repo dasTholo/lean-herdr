@@ -61,6 +61,8 @@ class Pass:
     ids: VaultIds
     runs: Runs
     today: str
+    #: The tag every card of this board carries.
+    tag: str
     #: Orders whose log cannot be read: the pass goes on without them.
     damaged: list[str] = field(default_factory=list)
     todo: Todo = field(default_factory=lambda: Todo(""))
@@ -147,6 +149,7 @@ def update_todo(
         ids=vault_ids(root.name, paths),
         runs=read_runs(views, project_settings(root), root=root, runner=runner),
         today=datetime.now().astimezone().date().isoformat(),
+        tag=paths.tag,
         damaged=[view.order.id for view in views if _damaged(view)],
     )
     answer: dict[str, Any] = {}
@@ -163,6 +166,7 @@ def update_todo(
             state.runs.by_task,
             unknown=set(filter(state.runs.is_unknown, state.todo.cards)),
             doubled=state.doubled,
+            tag=state.tag,
             today=state.today,
         )
         answer = act(state) if act is not None else {"ok": True}
@@ -199,7 +203,7 @@ def run_board(
         # Read under the lock: whoever writes last writes the newest state.
         views = all_views(orders_dir=orders_dir, herdr=herdr)
         try:
-            write_solo(paths.solo, views)
+            write_solo(paths.solo, views, paths.tag)
             failed = []
         except (VaultError, OSError, UnicodeError) as exc:
             failed = [f"solo_failed: {exc}"]
@@ -267,7 +271,7 @@ def add_card(section: str, name: str, done_when: str, prefix: str | None = None)
             return {"ok": False, "error": "; ".join(state.ids.problems)}
         try:
             task_id = state.todo.next_id(section, (*state.ids.taken, *state.memory), prefix)
-            state.todo.add(section, task_id, name, done_when)
+            state.todo.add(section, task_id, name, done_when, state.tag)
         except TodoError as exc:
             return {"ok": False, "error": str(exc)}
         state.memory[task_id] = entry_of(OPEN)

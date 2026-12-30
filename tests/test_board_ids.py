@@ -81,3 +81,6 @@ def test_what_cannot_be_read_is_named_and_the_rest_still_counts(monkeypatch, tmp
     write_vault(monkeypatch, tmp_path, broken)
     first, second = read().problems
     assert "bad_note_name" in first and "board.third needs exactly the keys" in second
+    write_vault(monkeypatch, tmp_path, f'{BOTH}tag = "#other"\n')
+    (problem,) = read().problems
+    assert problem.startswith("ids_unreadable: ") and "board.other.tag: '#other'" in problem

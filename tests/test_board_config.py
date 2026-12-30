@@ -23,6 +23,31 @@ def test_the_three_notes_lie_in_the_vault(monkeypatch, tmp_path):
     )
 
 
+@pytest.mark.parametrize("tag", ["#lh", "#lh/noosphere", "#lh/lean-herdr_2", "#lh/2b", "#lh/7-"])
+def test_a_board_may_have_a_tag_of_its_own(monkeypatch, tmp_path, tag):
+    write_vault(monkeypatch, tmp_path, TABLE)
+    paths = board_paths("repo")
+    assert paths is not None and paths.tag == "#lh"
+    write_vault(monkeypatch, tmp_path, f'{TABLE}tag = "{tag}"\n')
+    paths = board_paths("repo")
+    assert paths is not None and paths.tag == tag
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        *("", "lh", "#other", "#lhx", "#lh/", "#lh/2026", "#lh/a/b", "#lh/a b", "#lh/a.b", " #lh"),
+        5,
+    ],
+)
+def test_a_wrong_tag_is_named_with_its_key(monkeypatch, tmp_path, tag):
+    # A string in single quotes reads the same in TOML and in Python.
+    target = write_vault(monkeypatch, tmp_path, f"{TABLE}tag = {tag!r}\n")
+    with pytest.raises(SettingsError) as caught:
+        board_paths("repo")
+    assert str(caught.value).startswith(f"{target}: board.repo.tag: {tag!r} is neither #lh nor ")
+
+
 def test_no_vault_and_no_table_mean_no_board(monkeypatch, tmp_path):
     assert board_paths("repo") is None
     write_vault(monkeypatch, tmp_path, TABLE)

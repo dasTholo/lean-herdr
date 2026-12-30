@@ -345,8 +345,10 @@ repository, by the name of its directory:
     todo = "Project/Todo.md"            # the board
     archive = "Project/Archive.md"      # read for its ids alone
     solo = "Project/Single orders.md"   # written whole by lean-herdr
+    tag = "#lh/<name>"                  # optional; without it `#lh`
 
-All three keys are required, and all three paths lie in the vault. Create the archive note before you
+The three paths are required, and all of them lie in the vault. `tag` is `#lh` or exactly one level
+below it, `#lh/<name>`: letters, digits, `-` and `_`, and not digits alone. Create the archive note before you
 enter the table; it may be empty. While it is missing, every pass warns (`ids_unreadable`) and `board
 add` refuses. A repository without a table has
 no board, and that is no error. A run names its tasks in the frontmatter of its spec, as `main`
@@ -385,8 +387,10 @@ A pass runs after each write into the order log, with `plan next`, `dispatch clo
 up`, and when a wait ends with `agent_gone`. A card you moved stays if its column asks for nothing
 more. Otherwise it comes back, and a line below it says what is missing. Below a task lean-herdr keeps
 at most four lines of its own: the run, a question, a trouble and that reason. Every other line is
-yours, and so are tasks without an id, subtasks and `ent-` tasks. It also sets the tag `#lh`, which
-the board filters on.
+yours, and so are tasks without an id, subtasks and `ent-` tasks. It also sets the board's
+`tag`, on `ent-` tasks too. A tag `#lh` or one below `#lh/` that stands there already is replaced in its
+place, and several of them become one; every other tag is yours, and so is what a code span quotes. The
+archive note is never rewritten.
 
     lean-herdr board sync                               # one pass by hand
     lean-herdr board show <id>                          # column, run and history
@@ -410,7 +414,9 @@ seconds. What the board remembers, `board.json` and `board-history.jsonl`, lies 
 under `lean-herdr/<repo>/` in lean-ctx's data directory.
 
 In Obsidian the plugin "Tasks Kanban" shows the board, on top of the Tasks plugin. Add `>`, `p` and
-`a` as custom statuses there, and filter the board on the two notes and on `tag includes #lh`.
+`a` as custom statuses there, and filter the board on the two notes and on the tag.
+`tag includes #lh/<name>` shows one project, `tag includes #lh` every project of the vault, whatever
+tag each one has: for a board of all of them, filter on the notes of all of them.
 
 ## Keeping the model current
 

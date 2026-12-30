@@ -105,6 +105,27 @@ def test_a_pass_moves_the_card_of_a_run_and_answers_what_it_did(root, todo):
     assert todo.stat().st_mtime_ns == before, "nothing new, nothing written"
 
 
+def test_a_board_with_a_tag_of_its_own_sets_it_everywhere(monkeypatch, tmp_path, root, todo, say):
+    archive, solo = todo.with_name("Archive.md"), todo.with_name("Solo.md")
+    archive.write_text("- [x] secret #lh  [id:: b-7]\n", encoding="utf-8")
+    order(state_dir(root), "o-1", None, plan=None)
+    say("sync")
+    before = todo.read_text(encoding="utf-8")
+    assert before.count("#lh  [") == 3 and " #lh  [id:: o-1]" in solo.read_text(encoding="utf-8")
+    write_vault(monkeypatch, tmp_path, f'{TABLE}tag = "#lh/repo"\n')
+    assert say("sync")["moved"] == []
+    text = todo.read_text(encoding="utf-8")
+    assert text == before.replace("#lh  [", "#lh/repo  [")
+    assert " #lh/repo  [id:: o-1]" in solo.read_text(encoding="utf-8")
+    written = todo.stat().st_mtime_ns
+    say("sync")
+    assert todo.stat().st_mtime_ns == written, "a second pass writes nothing"
+    assert archive.read_text(encoding="utf-8") == "- [x] secret #lh  [id:: b-7]\n"
+    added = say("add", "--section", "B Surface", "--title", "New", "--done-when", "it runs")
+    assert f"- [ ] New #lh/repo  [id:: {added['id']}]\n" in todo.read_text(encoding="utf-8")
+    assert say("show", added["id"])["title"] == "New"
+
+
 def test_only_an_answer_about_the_run_says_what_its_spec_lacks(root):
     order(state_dir(root), "o-1", "plan", spec=SPEC)
     merged = {f"main:{PLAN_FILE}": "clean"}

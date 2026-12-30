@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from lean_herdr.board.texts import texts
-from lean_herdr.board.todo import Card, Cards, Todo
+from lean_herdr.board.todo import TAG, Card, Cards, Todo
 
 OPEN, READY, WORKING, PREPUSH, ACCEPTANCE, DONE, DROPPED = " ", ">", "/", "p", "a", "x", "-"
 
@@ -233,6 +233,7 @@ def settle(
     *,
     unknown: Collection[str] = (),
     doubled: Mapping[str, Sequence[str]] | None = None,
+    tag: str = TAG,
     today: str,
 ) -> list[Change]:
     """One pass over every card: `todo` and `memory` are brought up to date in place.
@@ -241,10 +242,11 @@ def settle(
     they keep their column and their lines until it can. `doubled` are tasks whose id another
     task carries too, with the notes it stands in: nobody can tell which one a run or a move
     means, so they stay where they are, and what happened meanwhile is judged afterwards.
+    `tag` is the board's own: every card carries it.
     """
     changes: list[Change] = []
     for task_id in list(todo.cards):
-        todo.tag(task_id)
+        todo.tag(task_id, tag)
         decision = task_id.startswith(DECISION)
         others = (doubled or {}).get(task_id, ())
         if task_id in unknown and not decision:

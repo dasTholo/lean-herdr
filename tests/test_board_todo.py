@@ -76,9 +76,40 @@ def test_the_tag_goes_between_text_and_fields_once():
     for task_id in todo.cards:
         todo.tag(task_id)
     assert todo.text == once
-    other = Todo("- [ ] text #lh/sub  [id:: a-1]")
-    other.tag("a-1")
-    assert other.text == "- [ ] text #lh/sub #lh  [id:: a-1]"
+
+
+@pytest.mark.parametrize(
+    ("text", "tagged"),
+    [
+        ("t  [id:: a-1]", "t #lh/new  [id:: a-1]"),
+        ("t #lh  [id:: a-1]", "t #lh/new  [id:: a-1]"),
+        ("a #lh/old b  [id:: a-1]", "a #lh/new b  [id:: a-1]"),
+        ("a #lh/old/deep, b  [id:: a-1]", "a #lh/new, b  [id:: a-1]"),
+        ("(see #lh/old) b  [id:: a-1]", "(see #lh/new) b  [id:: a-1]"),
+        ('say "a #lh/old" b  [id:: a-1]', 'say "a #lh/new" b  [id:: a-1]'),
+        ("a #lh b #lh/old c  [id:: a-1] #lh", "a #lh/new b c  [id:: a-1]"),
+        ("t  [id:: a-1] #lh/old ^b1", "t  [id:: a-1] #lh/new ^b1"),
+        ("t #lhx #lh-x #own/lh  [id:: a-1]", "t #lhx #lh-x #own/lh #lh/new  [id:: a-1]"),
+        ("see `#lh`  [id:: a-1]", "see `#lh` #lh/new  [id:: a-1]"),
+        ("see ` #lh ` #lh  [id:: a-1]", "see ` #lh ` #lh/new  [id:: a-1]"),
+        ("``a ` #lh `` b  [id:: a-1]", "``a ` #lh `` b #lh/new  [id:: a-1]"),
+        ("one ` #lh tick  [id:: a-1]", "one ` #lh/new tick  [id:: a-1]"),
+    ],
+)
+def test_a_line_carries_one_tag_of_the_family(text, tagged):
+    todo = Todo(f"- [ ] {text}\n")
+    todo.tag("a-1", "#lh/new")
+    assert todo.text == f"- [ ] {tagged}\n"
+    todo.tag("a-1", "#lh/new")
+    assert todo.text == f"- [ ] {tagged}\n", "a second pass changes nothing"
+
+
+def test_a_title_carries_no_tag_of_the_family():
+    note = "- [ ] Fix `#lh` #lh/old, now #own #lh  [id:: a-1]\n"
+    assert Todo(note).cards["a-1"].title == "Fix `#lh`, now #own"
+    todo = Todo("## A\n")
+    todo.add("A", "a-1", "Fix #lh/old now", "it runs", "#lh/new")
+    assert "- [ ] Fix #lh/new now  [id:: a-1]\n" in todo.text
 
 
 def test_a_mark_changes_one_character():
