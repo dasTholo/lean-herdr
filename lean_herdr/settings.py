@@ -1,4 +1,4 @@
-"""`.lean-ctx/lean-herdr/config.toml` -> RoleSettings. Precedence: CLI > file > default.
+"""`.lean-ctx/lean-herdr/config.toml` -> RoleSettings. CLI > vault > file > default.
 
 `tomllib` is stdlib since 3.11 -- no new runtime dependency.
 
@@ -16,6 +16,7 @@ two copies of one comment stripper would drift (M3).
 from __future__ import annotations
 
 import json
+import os
 import re
 import tomllib
 from collections.abc import Callable
@@ -822,6 +823,114 @@ def await_settings(data: dict[str, Any] | None = None) -> AwaitSettings:
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise SettingsError(f"await.{key}: {value!r} is not a whole number >= 1")
     return AwaitSettings(**block)
+
+
+# -- roles from the vault ----------------------------------------------
+
+#: Below the user's config directory. Machine-wide on purpose: where the vault lies is
+#: true for this machine alone, so no repository can carry it.
+MACHINE_SETTINGS = Path("lean-herdr") / "config.toml"
+
+#: What a role may take from the vault. Everything else stays in the repository's file.
+VAULT_KEYS = ("kind", "model", "shares_reviewed_model")
+
+
+def machine_settings_path() -> Path:
+    """`$XDG_CONFIG_HOME/lean-herdr/config.toml`, by default under `~/.config`."""
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    return (Path(xdg) if xdg else Path.home() / ".config") / MACHINE_SETTINGS
+
+
+def _vault_dir() -> Path | None:
+    """The vault the machine file names. None: no file, or no `vault` in it."""
+    path = machine_settings_path()
+    if not path.is_file():
+        return None
+    data = read_settings(path)
+    unknown = sorted(set(data) - {"vault"})
+    if unknown:
+        raise SettingsError(f"{path}: unknown keys {unknown}; allowed: ['vault']")
+    if "vault" not in data:
+        return None
+    vault = data["vault"]
+    if not isinstance(vault, str) or not Path(vault).is_absolute():
+        raise SettingsError(f"{path}: vault={vault!r} is not an absolute path")
+    return Path(vault)
+
+
+def _check_vault_role(path: Path, role: str, block: Any) -> None:
+    if not ROLE_RE.fullmatch(role):
+        raise SettingsError(f"{path}: {role!r} is no role name ({ROLE_RE.pattern})")
+    if not isinstance(block, dict):
+        raise SettingsError(f"{path}: roles.{role} is not a table")
+    unknown = sorted(set(block) - set(VAULT_KEYS))
+    if unknown:
+        raise SettingsError(
+            f"{path}: roles.{role}: unknown keys {unknown}; allowed: {list(VAULT_KEYS)}"
+        )
+    try:
+        _overlay(RoleSettings(), block, role)
+    except SettingsError as exc:
+        raise SettingsError(f"{path}: {exc}") from exc
+
+
+def vault_roles() -> dict[str, dict[str, Any]]:
+    """`[roles.<role>]` of the vault's config.toml, checked. No vault: `{}`.
+
+    A vault that is named but cannot be read is an error, unlike a missing file in the
+    repository: whoever names a vault expects its models, and a run on other ones costs
+    money without a word.
+    """
+    vault = _vault_dir()
+    if vault is None:
+        return {}
+    path = vault / SETTINGS_PATH
+    if not path.is_file():
+        raise SettingsError(f"no vault settings at {path} (named in {machine_settings_path()})")
+    data = read_settings(path)
+    unknown = sorted(set(data) - {"roles"})
+    if unknown:
+        raise SettingsError(f"{path}: unknown top-level keys {unknown}; allowed: ['roles']")
+    roles = data.get("roles", {})
+    if not isinstance(roles, dict):
+        raise SettingsError(f"{path}: roles is not a table, but {type(roles).__name__}")
+    for role, block in roles.items():
+        _check_vault_role(path, role, block)
+    return roles
+
+
+def project_settings(root: str | Path) -> dict[str, Any]:
+    """The repository's config.toml with the vault's roles laid over it, key by key.
+
+    THE read for everything that asks for a role. The answer has the shape
+    `read_settings` gives, so `settings_for` and its neighbours take it as it is. A
+    `roles` that is no table passes through untouched: `_check_root` names it.
+    """
+    data = read_settings(Path(root) / SETTINGS_PATH)
+    vault = vault_roles()
+    own = data.get("roles", {})
+    if not vault or not isinstance(own, dict):
+        return data
+    merged = dict(own)
+    for role, block in vault.items():
+        below = own.get(role, {})
+        if isinstance(below, dict):
+            merged[role] = {**below, **block}
+    return {**data, "roles": merged}
+
+
+def vault_conflicts(root: str | Path) -> list[str]:
+    """One line per key that both the vault and the repository set for a role."""
+    own = read_settings(Path(root) / SETTINGS_PATH).get("roles", {})
+    if not isinstance(own, dict):
+        return []
+    return [
+        f"[roles.{role}].{key} stands in the vault and in {SETTINGS_PATH} -- "
+        "the vault wins; remove it from the repository's file"
+        for role, block in sorted(vault_roles().items())
+        for key in VAULT_KEYS
+        if key in block and isinstance(own.get(role), dict) and key in own[role]
+    ]
 
 
 # -- opencode.jsonc ----------------------------------------------------

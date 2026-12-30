@@ -68,6 +68,17 @@ def no_flatpak(monkeypatch):
     monkeypatch.delenv("FLATPAK_ID", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def no_user_vault(monkeypatch, tmp_path_factory):
+    """`project_settings` reads `~/.config/lean-herdr/config.toml` and the vault it names.
+
+    Never this machine's own in here: no test has a vault unless it calls
+    `tests.doubles.write_vault`.
+    """
+    missing = tmp_path_factory.mktemp("no-machine-config") / "config.toml"
+    monkeypatch.setattr("lean_herdr.settings.machine_settings_path", lambda: missing)
+
+
 @pytest.fixture
 def opencode_server(monkeypatch) -> Iterator[StubServer]:
     """opencode 2.0's server for one test: every port `opencode.free_port` draws leads to it.

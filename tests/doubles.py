@@ -19,7 +19,7 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any, NoReturn, cast
 
-from lean_herdr.settings import claude_settings_path, role_prompt_path
+from lean_herdr.settings import SETTINGS_PATH, claude_settings_path, role_prompt_path
 from lean_herdr.workers.layout import LABELS, MIDDLE, ORCH_LABEL, RIGHT
 from lean_herdr.workspace.templating import DEFAULT_VALUES, render
 
@@ -57,6 +57,23 @@ def write_role_fixture(root: Path, *roles: str) -> None:
         claude.parent.mkdir(parents=True, exist_ok=True)
         claude.write_text("{}\n", encoding="utf-8")
     write_opencode_config(root)
+
+
+def write_vault(monkeypatch: Any, base: Path, text: str | None) -> Path:
+    """A machine file under `base` that names a vault, and the vault's config.toml.
+
+    `text=None` leaves the vault's file out. Returns where that file belongs.
+    """
+    vault = base / "vault"
+    target = vault / SETTINGS_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if text is not None:
+        target.write_text(text, encoding="utf-8")
+    machine = base / "machine" / "config.toml"
+    machine.parent.mkdir(parents=True, exist_ok=True)
+    machine.write_text(f'vault = "{vault}"\n', encoding="utf-8")
+    monkeypatch.setattr("lean_herdr.settings.machine_settings_path", lambda: machine)
+    return target
 
 
 @dataclass
