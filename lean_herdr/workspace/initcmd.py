@@ -39,11 +39,10 @@ from typing import Any
 from lean_herdr.adapters.bus import BusError, GitUnusable, canonical_root
 from lean_herdr.adapters.dialogs import trust_root
 from lean_herdr.settings import (
-    SETTINGS_PATH,
     SettingsError,
     model_warnings,
     models_settings,
-    read_settings,
+    project_settings,
     settings_for,
     work_roles,
     workspace_settings,
@@ -457,7 +456,7 @@ def workspace_init(
     lean_md = _install_lean_md(base, refresh=update or force, runner=runner)
     warnings: list[str] = []
     try:
-        data = read_settings(base / SETTINGS_PATH)
+        data = project_settings(base)
         kind = settings_for("orchestrator", data).kind
         # `settings_for("orchestrator", ...)` reads two tables of four. The
         # other worker tables -- `[roles.builder]` and `[roles.reviewer]`,

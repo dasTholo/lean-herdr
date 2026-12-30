@@ -2,9 +2,10 @@
 
 from pathlib import Path
 
+from lean_herdr.settings import SETTINGS_PATH
 from lean_herdr.workspace.checkcmd import workspace_check
 from lean_herdr.workspace.envcheck import sandbox_warning
-from tests.doubles import which_stub
+from tests.doubles import which_stub, write_vault
 
 
 def test_a_native_environment_earns_no_line(tmp_path):
@@ -36,3 +37,23 @@ def test_check_reports_the_split_environment(monkeypatch, tmp_path):
     monkeypatch.setenv("FLATPAK_ID", "md.obsidian.Obsidian")
     warnings = workspace_check(root=tmp_path)["warnings"]
     assert sandbox_warning(tmp_path) in warnings, warnings
+
+
+def test_check_names_a_key_both_files_set(monkeypatch, tmp_path):
+    root = tmp_path / "repo"
+    (root / SETTINGS_PATH).parent.mkdir(parents=True)
+    (root / SETTINGS_PATH).write_text('[roles.builder]\nmodel = "haiku"\n', encoding="utf-8")
+    write_vault(monkeypatch, tmp_path, '[roles.builder]\nmodel = "sonnet"\n')
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    warnings = workspace_check(root=root)["warnings"]
+    assert any(w.startswith("[roles.builder].model stands in the vault") for w in warnings)
+
+
+def test_check_reports_a_broken_vault_as_an_error(monkeypatch, tmp_path):
+    root = tmp_path / "repo"
+    (root / SETTINGS_PATH).parent.mkdir(parents=True)
+    (root / SETTINGS_PATH).write_text("", encoding="utf-8")
+    target = write_vault(monkeypatch, tmp_path, "[routing]\n")
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    errors = workspace_check(root=root)["errors"]
+    assert any(e.startswith("config_error: ") and str(target) in e for e in errors), errors

@@ -43,6 +43,7 @@ from tests.doubles import (
     agent_started,
     which_stub,
     write_opencode_config,
+    write_vault,
 )
 
 #: A REAL directory, not the `/repo` literal this used to be. The core now
@@ -1288,3 +1289,18 @@ def test_a_failed_binding_leaves_the_start_ok(monkeypatch):
     bound_as(monkeypatch, False)
     answer = core(herdr)
     assert (answer["ok"], answer["bound"]) == (True, False)
+
+
+def test_up_takes_the_orchestrator_from_the_vault(monkeypatch, tmp_path):
+    root = tmp_path / "repo"
+    _write_config(root, '[roles.orchestrator]\nkind = "opencode"\nready_timeout_s = 1.5\n')
+    write_vault(monkeypatch, tmp_path, '[roles.orchestrator]\nkind = "claude"\nmodel = "opus"\n')
+    herdr, _ = herdr_with(monkeypatch, {})
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(
+        workspace,
+        "start_orchestrator",
+        lambda **kwargs: (seen.update(kwargs), {"ok": True})[1],
+    )
+    assert workspace.workspace_up(root=root, herdr=herdr)["ok"] is True
+    assert (seen["kind"], seen["model"], seen["ready_timeout_s"]) == ("claude", "opus", 1.5)

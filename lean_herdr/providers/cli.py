@@ -27,11 +27,10 @@ from lean_herdr.providers import hooks, observe, rank, store
 from lean_herdr.providers.hooks import Consumer
 from lean_herdr.providers.rank import Candidate, Ranking
 from lean_herdr.settings import (
-    SETTINGS_PATH,
     ProvidersSettings,
     SettingsError,
+    project_settings,
     providers_settings,
-    read_settings,
 )
 from lean_herdr.workers.dispatch import UsageError, _Parser
 
@@ -319,7 +318,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = build_parser().parse_args(argv)
         root = canonical_root()
-        data = read_settings(root / SETTINGS_PATH)
+        data = project_settings(root)
         result = run(args.command, root=root, data=data, cfg=providers_settings(data))
     except UsageError as exc:
         result = {"ok": False, "error": f"usage_error: {exc}"}

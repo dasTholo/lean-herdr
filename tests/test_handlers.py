@@ -15,6 +15,7 @@ from tests.doubles import (
     agent_started,
     which_stub,
     write_opencode_config,
+    write_vault,
 )
 
 #: `lean-ctx call` prints plain text -- as a str it goes through FakeProc to
@@ -613,3 +614,16 @@ def test_no_handler_uses_the_flag_herdr_does_not_know():
     source = Path(handlers.__file__).read_text(encoding="utf-8")
     assert "--message" not in source
     assert '"notification"' not in source, "every notification goes through Herdr.notify"
+
+
+def test_the_keystroke_takes_the_orchestrator_from_the_vault(world, monkeypatch):
+    _, _, tmp_path = world
+    write_vault(monkeypatch, tmp_path, '[roles.orchestrator]\nkind = "claude"\nmodel = "opus"\n')
+    seen = []
+    monkeypatch.setattr(
+        "lean_herdr.workspace.workspace.start_orchestrator",
+        lambda **kw: (seen.append((kw["kind"], kw["model"])), {"ok": True})[1],
+    )
+    event = json.dumps({"workspace_id": "w2", "workspace": {"cwd": "/repo"}})
+    handlers.handle_bootstrap(cfg(tmp_path, HERDR_PLUGIN_EVENT_JSON=event))
+    assert seen == [("claude", "opus")]

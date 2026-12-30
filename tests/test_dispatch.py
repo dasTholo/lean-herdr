@@ -69,6 +69,7 @@ from tests.doubles import (
     tui_argv,
     which_stub,
     write_role_fixture,
+    write_vault,
 )
 from tests.providers.helpers import consumer_row
 
@@ -593,13 +594,12 @@ def test_main_reads_config_toml_exactly_once_per_call(monkeypatch, tmp_path, cap
     _write_config(root, BUILDER_CONFIG)
     write_role_fixture(root, "builder")
     reads: list[str] = []
-    real = dispatch_module.read_settings
+    real = read_settings
 
     def counting(path, *args, **kwargs):
         reads.append(Path(path).name)
         return real(path, *args, **kwargs)
 
-    monkeypatch.setattr("lean_herdr.workers.dispatch.read_settings", counting)
     monkeypatch.setattr("lean_herdr.settings.read_settings", counting)
     _spy_dispatch(monkeypatch)
 
@@ -2339,3 +2339,34 @@ def test_a_broken_await_table_is_a_config_error(monkeypatch, tmp_path, capsys):
         "ok": False,
         "error": "config_error: await.note_max_age_min: 0 is not a whole number >= 1",
     }
+
+
+def test_the_vault_decides_the_model_of_a_worker(monkeypatch, tmp_path):
+    root = tmp_path / "repo"
+    _write_config(root, '[roles.builder]\nkind = "claude"\nmodel = "haiku"\n')
+    write_role_fixture(root, "builder")
+    write_vault(monkeypatch, tmp_path, '[roles.builder]\nmodel = "opus"\n')
+    monkeypatch.setattr("lean_herdr.workers.dispatch.canonical_root", lambda *a, **kw: root)
+    seen = []
+
+    def spy(request, **_kwargs):
+        seen.append((request.kind, request.model))
+        return {"ok": True}
+
+    monkeypatch.setattr("lean_herdr.workers.dispatch.dispatch", spy)
+    main(["builder"])
+    main(["builder", "--model", "sonnet"])
+    assert seen == [("claude", "opus"), ("claude", "sonnet")], "the call beats the vault"
+
+
+def test_a_vault_without_its_file_starts_nothing(monkeypatch, tmp_path, capsys):
+    root = tmp_path / "repo"
+    _write_config(root, '[roles.builder]\nkind = "claude"\nmodel = "haiku"\n')
+    write_role_fixture(root, "builder")
+    target = write_vault(monkeypatch, tmp_path, None)
+    monkeypatch.setattr("lean_herdr.workers.dispatch.canonical_root", lambda *a, **kw: root)
+    _no_launch(monkeypatch)
+    assert main(["builder"]) == 0
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["ok"] is False
+    assert answer["error"].startswith("config_error: ") and str(target) in answer["error"]

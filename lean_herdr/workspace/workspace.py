@@ -38,8 +38,8 @@ from lean_herdr.settings import (
     llm_settings,
     missing_agent_config,
     models_settings,
+    project_settings,
     providers_settings,
-    read_settings,
     settings_for,
     workspace_settings,
 )
@@ -316,7 +316,7 @@ def workspace_up(*, root: Path | None = None, herdr: Herdr | None = None) -> dic
     gesture rather than a call, takes the defaults instead.
 
     This one DOES raise, and it is the one place in this module that
-    does: an unreadable config leaves through `read_settings`,
+    does: an unreadable config leaves through `project_settings`,
     `settings_for`, `models_settings`, `llm_settings`,
     `providers_settings` or `workspace_settings`, and a root that is no
     repository through `canonical_root`. Every one of them runs BEFORE
@@ -336,7 +336,7 @@ def workspace_up(*, root: Path | None = None, herdr: Herdr | None = None) -> dic
             "ok": False,
             "error": "not_initialised: run `lean-herdr workspace init`",
         }
-    data = read_settings(path)
+    data = project_settings(base)
     role = settings_for("orchestrator", data)
     # Validated even when `auto` is off: a typo in [models] must not stay
     # silent, which is this module's whole promise. workspace.main() turns

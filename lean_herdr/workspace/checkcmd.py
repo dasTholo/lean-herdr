@@ -47,8 +47,8 @@ from lean_herdr.settings import (
     missing_agent_config,
     model_warnings,
     models_settings,
+    project_settings,
     providers_settings,
-    read_settings,
     role_problem,
     role_prompt_path,
     settings_for,
@@ -56,7 +56,7 @@ from lean_herdr.settings import (
     workspace_settings,
 )
 from lean_herdr.workers.dispatch import LOG_COMMANDS
-from lean_herdr.workspace.envcheck import sandbox_warning
+from lean_herdr.workspace.envcheck import sandbox_warning, vault_warnings
 from lean_herdr.workspace.templating import (
     LAYOUT,
     LOCK_PATH,
@@ -671,7 +671,7 @@ def _config_errors(root: Path) -> tuple[list[str], dict[str, Any], bool]:
         errors.append(f"not_initialised: {SETTINGS_PATH} is missing -- {INIT_HINT}")
     else:
         try:
-            data = read_settings(path)
+            data = project_settings(root)
             for role in (*ROLES, *work_roles(data).values()):
                 settings_for(role, data)
             workspace_settings(data)
@@ -1033,6 +1033,7 @@ def workspace_check(*, root: Path | None = None, runner: Any = subprocess.run) -
         "errors": errors,
         "warnings": warnings
         + ([] if sandbox is None else [sandbox])
+        + vault_warnings(base)
         + _role_warnings(base, data)
         + _claude_trust_warnings(base, data)
         + _layout_key_warnings(data)

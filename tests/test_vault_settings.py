@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+import lean_herdr
 from lean_herdr.settings import (
     SETTINGS_PATH,
     SettingsError,
@@ -221,3 +222,14 @@ def test_shares_reviewed_model_comes_from_the_vault(monkeypatch, tmp_path):
     root = repo_with(tmp_path)
     write_vault(monkeypatch, tmp_path, "[roles.reviewer]\nshares_reviewed_model = true\n")
     assert settings_for("reviewer", project_settings(root)).shares_reviewed_model is True
+
+
+def test_every_reader_of_a_role_goes_through_project_settings():
+    """These four read `[llm]`, `[models]` and `[providers]` alone, and no role."""
+    package = Path(lean_herdr.__file__).parent
+    direct = {
+        path.relative_to(package).as_posix()
+        for path in package.rglob("*.py")
+        if "read_settings(" in path.read_text(encoding="utf-8")
+    }
+    assert direct == {"settings.py", "llm/llm.py", "llm/catalog.py", "providers/hooks.py"}

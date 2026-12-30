@@ -34,9 +34,8 @@ from lean_herdr.orders.orderlog import (
 )
 from lean_herdr.orders.orders import NOTE_KIND, Order, fold, is_terminal, message_from, newest_open
 from lean_herdr.settings import (
-    SETTINGS_PATH,
     SettingsError,
-    read_settings,
+    project_settings,
     settings_for,
 )
 from lean_herdr.workers.dispatch import AGENT_ENV, ROLE_ENV, agent_name
@@ -139,7 +138,7 @@ def resolve_agent(
     role = (values.get(ROLE_ENV) or "").strip()
     if not role:
         raise ReportError("no_role")
-    settings = settings_for(role, read_settings(root / SETTINGS_PATH))
+    settings = settings_for(role, project_settings(root))
     return agent_name(role, current_branch(cwd) or None, settings=settings)
 
 

@@ -18,10 +18,9 @@ from lean_herdr.adapters.leanctx import LeanCtx, newest_handoff
 from lean_herdr.herdrplugin.config import Config
 from lean_herdr.herdrplugin.digest import render_digest, summary_token
 from lean_herdr.settings import (
-    SETTINGS_PATH,
     SettingsError,
+    project_settings,
     providers_settings,
-    read_settings,
     settings_for,
     workspace_settings,
 )
@@ -207,7 +206,7 @@ def handle_bootstrap(cfg: Config) -> None:
 
     Unlike `up`, a missing config is NOT a stop here. `up` is a call whose
     whole purpose is the config; this is a keystroke that must not fail
-    into nothing, so read_settings({}) and the built-in defaults carry it.
+    into nothing, so an empty config and the built-in defaults carry it.
     """
     herdr = Herdr(cfg.herdr_bin, timeout=cfg.timeout)
     event = cfg.event or {}
@@ -234,7 +233,7 @@ def handle_bootstrap(cfg: Config) -> None:
 
     try:
         root = canonical_root(cwd)
-        data = read_settings(root / SETTINGS_PATH)
+        data = project_settings(root)
         role = settings_for("orchestrator", data)
         result = start_orchestrator(
             herdr=herdr,

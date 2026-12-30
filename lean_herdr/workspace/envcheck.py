@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 
 from lean_herdr.orders.orderlog import lean_ctx_data_dir
+from lean_herdr.settings import SettingsError, vault_conflicts
 
 
 def sandbox_warning(root: Path) -> str | None:
@@ -28,3 +29,11 @@ def sandbox_warning(root: Path) -> str | None:
         f"lean-herdr runs in a separate environment ({cause}) -- its order log is {log}, "
         "and an agent started outside of it reads and writes another one"
     )
+
+
+def vault_warnings(root: Path) -> list[str]:
+    """Keys the vault and the repository both set. A broken file is `_config_errors`' line."""
+    try:
+        return vault_conflicts(root)
+    except SettingsError:
+        return []

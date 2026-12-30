@@ -68,7 +68,6 @@ from lean_herdr.settings import (
     KINDS,
     PROFILE_BY_ROLE,
     ROLE_RE,
-    SETTINGS_PATH,
     ProvidersSettings,
     RoleSettings,
     SettingsError,
@@ -78,8 +77,8 @@ from lean_herdr.settings import (
     llm_settings,
     llm_settings_layered,
     model_warnings,
+    project_settings,
     providers_settings,
-    read_settings,
     role_for_work,
     role_problem,
     role_prompt_path,
@@ -893,7 +892,7 @@ def main(argv: list[str] | None = None) -> int:
         # ALSO has a usage error. Of the two that is the bigger one, and the
         # one that would otherwise stay silent.
         root = canonical_root()
-        raw = read_settings(root / SETTINGS_PATH)
+        raw = project_settings(root)
         if args.work is not None and args.command is None:
             # From here on the resolved role IS the command: settings_for,
             # missing_flags(), both modes and the warning read one name.

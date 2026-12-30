@@ -37,10 +37,9 @@ from lean_herdr.plan.plan import (
 )
 from lean_herdr.plan.planrun import next_step, task_summary
 from lean_herdr.settings import (
-    SETTINGS_PATH,
     STAGES,
     SettingsError,
-    read_settings,
+    project_settings,
     settings_for,
     work_roles,
 )
@@ -394,7 +393,7 @@ def missing_flags(args: argparse.Namespace) -> str | None:
 
 def _settings(root: Path) -> dict[str, Any]:
     """config.toml with `[routing]` validated: a broken table is `config_error`, not `unknown_work`."""
-    data = read_settings(root / SETTINGS_PATH)
+    data = project_settings(root)
     work_roles(data)
     return data
 

@@ -661,9 +661,25 @@ determined one.
 ## Configuration
 
 `.lean-ctx/lean-herdr/config.toml` ships fully commented out: without an
-edit the project behaves exactly as it does without the file. Precedence is
-**CLI flag > file > built-in default**; `[default]` applies to every role,
-`[roles.<role>]` beats `[default]`.
+edit the project behaves exactly as it does without the file.
+Precedence is **CLI flag > vault > file > built-in default**, decided key by key;
+`[default]` applies to every role, `[roles.<role>]` beats `[default]`.
+
+The vault keeps runtime and model of every role in one place for all projects of
+this machine. Two files:
+
+    # ~/.config/lean-herdr/config.toml -- nothing but this one key
+    vault = "/absolute/path/to/the/vault"
+
+    # <vault>/.lean-ctx/lean-herdr/config.toml -- nothing but role tables
+    [roles.builder]
+    kind  = "claude"
+    model = "sonnet"
+
+A role takes `kind`, `model` and `shares_reviewed_model` from there; any other key is
+`config_error`. So is a vault that is named but whose file is missing or broken, and
+then nothing starts. Without `vault` only the repository's file counts.
+`lean-herdr workspace check` names every key that stands in both files.
 
 Seven sections: `[routing]` names the role behind each kind of work, `[default]` and
 `[roles.<role>]` describe how a role's worker is built (kind, model, profile, focus;

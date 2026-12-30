@@ -1,4 +1,7 @@
-# lean-herdr configuration. Precedence: CLI flag > this file > built-in default.
+# lean-herdr configuration. Precedence: CLI flag > vault > this file > built-in
+# default. The vault is a second config.toml, for `kind`, `model` and
+# `shares_reviewed_model` of a role alone; ~/.config/lean-herdr/config.toml
+# names it for every project of this machine (README, Configuration).
 # Everything here is commented out, so the project behaves exactly as it does
 # without this file. Uncomment what you want to change.
 #
