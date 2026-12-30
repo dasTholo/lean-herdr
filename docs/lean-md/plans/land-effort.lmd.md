@@ -52,6 +52,8 @@ Safety, for every implementer and every reviewer:
 - Nobody merges into `main` or `dev`, and nobody commits in the main checkout.
 - Nobody runs `plan land` or `release` on this repository. The planning session merges this run to
   `dev` itself: it changes protected files.
+- The hook for the reinstallation changes in this run, so worktrunk asks for a new
+  `wt config approvals`. That is the human's: nobody records an approval.
 - The installed lean-herdr still assumes `main`. That is known; do not work around it.
 
 From the spec:
@@ -105,6 +107,7 @@ Decisions that are easy to undo by accident:
 - The pane carries `LEAN_HERDR_MODEL` and `LEAN_HERDR_EFFORT`, and `report start` writes them into the
   log. So the log shows what the pane really runs with, also for a worker that was started earlier.
 - There is no flag on the command line.
+- `effort_unsupported` says whether the value comes from `[roles.<role>]` or from `[default]`.
 
 ### Step 1 — tests
 
@@ -178,13 +181,13 @@ New file `tests/test_effort.py`:
     @pytest.mark.parametrize("effort", CLAUDE_EFFORTS)
     def test_claude_gets_the_effort_on_its_command_line(effort):
         assert effort in ("low", "medium", "high", "xhigh", "max")
-        assert effort_problem("claude", effort, "builder") is None
+        assert effort_problem("claude", effort, "builder", {}) is None
         args = agent_args("claude", "sonnet", Path("/r.md"), "builder", root=Path("/"), effort=effort)
         assert args[:4] == ["--model", "sonnet", "--effort", effort]
 
 
     def test_without_an_effort_no_flag_appears():
-        assert effort_problem("opencode", "", "builder") is None
+        assert effort_problem("opencode", "", "builder", {}) is None
         args = agent_args("claude", "sonnet", Path("/r.md"), "builder", root=Path("/"))
         assert "--effort" not in args
 
@@ -200,7 +203,7 @@ New file `tests/test_effort.py`:
             (
                 "opencode",
                 "high",
-                "effort_unsupported: builder: effort='high', kind='opencode' takes none",
+                "effort_unsupported: builder: effort='high' from [roles.builder], kind='opencode' takes none",
             ),
         ],
     )
@@ -213,6 +216,14 @@ New file `tests/test_effort.py`:
         )
         assert main(["builder"]) == 0
         assert json.loads(capsys.readouterr().out) == {"ok": False, "error": error}
+
+
+    def test_an_unsupported_effort_names_where_it_comes_from():
+        default, role = {"effort": "high"}, {"kind": "opencode", "effort": "low"}
+        data = {"default": default, "roles": {"builder": role, "lite": {"kind": "opencode"}}}
+        assert "from [roles.builder]," in str(effort_problem("opencode", "low", "builder", data))
+        for other in ("lite", "orchestrator"):
+            assert "from [default]," in str(effort_problem("opencode", "high", other, data))
 
 
     def test_the_answer_names_model_and_effort(root, monkeypatch, capsys):
@@ -408,19 +419,23 @@ Run: `uv run pytest tests/test_effort.py` — Expected: FAIL (`ImportError`, `CL
 +    effort: str = ""
  
  
-@@ -191,5 +199,21 @@ def columns_of_agent(
+@@ -191,5 +199,25 @@ def columns_of_agent(
  
  
 -def agent_args(kind: str, model: str, role_file: Path, role: str, *, root: Path) -> list[str]:
-+def effort_problem(kind: str, effort: str, role: str) -> str | None:
++def effort_problem(kind: str, effort: str, role: str, data: dict[str, Any]) -> str | None:
 +    """Why this runtime cannot start with this effort. None: it can, or none is set.
 +
 +    The one place that knows what a runtime takes; `agent_args` hands the value over.
++    `data` are the settings it was read from: a value of [default] is changed elsewhere.
 +    """
 +    if not effort:
 +        return None
 +    if kind != "claude":
-+        return f"effort_unsupported: {role}: effort={effort!r}, kind={kind!r} takes none"
++        own = ((data.get("roles") or {}).get(role) or {}).get("effort")
++        source = f"[roles.{role}]" if own else "[default]"
++        why = f"effort={effort!r} from {source}, kind={kind!r} takes none"
++        return f"effort_unsupported: {role}: {why}"
 +    if effort not in CLAUDE_EFFORTS:
 +        return f"config_error: {role}: effort={effort!r}, allowed: {list(CLAUDE_EFFORTS)}"
 +    return None
@@ -431,20 +446,20 @@ Run: `uv run pytest tests/test_effort.py` — Expected: FAIL (`ImportError`, `CL
 +) -> list[str]:
      """Native arguments. Role prompts travel as a FILE, never as text (H2).
  
-@@ -205,4 +229,5 @@ def agent_args(kind: str, model: str, role_file: Path, role: str, *, root: Path)
+@@ -205,4 +233,5 @@ def agent_args(kind: str, model: str, role_file: Path, role: str, *, root: Path)
              # Only the orchestrator may come without a model: `dispatch` refuses a worker.
              *(["--model", model] if model else []),
 +            *(["--effort", effort] if effort else []),
              "--append-system-prompt-file",
              str(role_file),
-@@ -380,4 +405,6 @@ def dispatch(
+@@ -380,4 +409,6 @@ def dispatch(
                  # reaches nobody.
                  AGENT_ENV: name,
 +                **({MODEL_ENV: req.model} if req.model else {}),
 +                **({EFFORT_ENV: req.effort} if req.effort else {}),
                  **launch.env,
              },
-@@ -406,5 +433,7 @@ def dispatch(
+@@ -406,5 +437,7 @@ def dispatch(
              launch,
              pane=pane,
 -            agent_args=agent_args(req.kind, req.model, req.role_file, req.role, root=root),
@@ -453,21 +468,21 @@ Run: `uv run pytest tests/test_effort.py` — Expected: FAIL (`ImportError`, `CL
 +            ),
              role=req.role,
              model=req.model,
-@@ -867,4 +896,7 @@ def _build(
+@@ -867,4 +900,7 @@ def _build(
      if problem:
          return {"ok": False, "error": f"config_error: {problem}"}
-+    problem = effort_problem(args.kind, settings.effort, args.command)
++    problem = effort_problem(args.kind, settings.effort, args.command, raw)
 +    if problem:
 +        return {"ok": False, "error": problem}
      name = agent_name(args.command, args.worktree, settings=settings)
      if len(name) > HERDR_NAME_MAX:
-@@ -898,4 +930,5 @@ def _build(
+@@ -898,4 +934,5 @@ def _build(
              worktree=args.worktree,
              profile=args.profile,
 +            effort=settings.effort,
          ),
          herdr=Herdr(),
-@@ -908,5 +941,10 @@ def _build(
+@@ -908,5 +945,10 @@ def _build(
          templates=name_templates(raw),
      )
 -    result = {**result, "role": args.command}
@@ -592,7 +607,7 @@ Run: `uv run pytest tests/test_effort.py` — Expected: FAIL (`ImportError`, `CL
 @@ -156,4 +163,7 @@ def start_orchestrator(
      if problem:
          return {"ok": False, "error": f"no_agent_config: {problem} -- {INIT_HINT}"}
-+    problem = effort_problem(kind, effort, "orchestrator")
++    problem = effort_problem(kind, effort, "orchestrator", project_settings(root) if effort else {})
 +    if problem:
 +        return {"ok": False, "error": problem}
      if not herdr.is_available():
@@ -646,7 +661,7 @@ Run: `uv run pytest tests/test_effort.py` — Expected: FAIL (`ImportError`, `CL
 +            for role in dict.fromkeys((*ROLES, *work_roles(data).values())):
 +                cfg = settings_for(role, data)
 +                # Without a kind nothing is known yet: `--kind` names it on the call.
-+                problem = effort_problem(cfg.kind, cfg.effort, role) if cfg.kind else None
++                problem = effort_problem(cfg.kind, cfg.effort, role, data) if cfg.kind else None
 +                if problem:
 +                    errors.append(problem)
              workspace_settings(data)
@@ -726,13 +741,14 @@ The heading `## Model and runtime` of the role stays as it is: a test splits the
 +`[roles.<role>]` describe how a role's worker is built (kind, model, effort, profile, focus;
  `direction` and `ratio` no longer have any effect), `[llm]` the commit generator and the
  pre-review judge, and
-@@ -897,4 +897,13 @@ A suggested set, as of 2026-10-24: `openrouter/xiaomi/mimo-v2.6-flash` for the o
+@@ -897,4 +897,14 @@ A suggested set, as of 2026-10-24: `openrouter/xiaomi/mimo-v2.6-flash` for the o
  probe of plan opencode-v2 is what turns "suggested" into "tested".
  
 +`effort` is how hard a role's runtime thinks: `low`, `medium`, `high`, `xhigh` or `max` under
 +`kind = "claude"`, handed over as `claude --effort`. Without the key the runtime's own default holds.
 +Another value is a `config_error` that names the allowed ones, and under `kind = "opencode"` any value
-+is `effort_unsupported`: nothing starts, instead of a worker that quietly thinks less. An `effort` in
++is `effort_unsupported`: nothing starts, instead of a worker that quietly thinks less, and the
++error says whether the value comes from the role or from `[default]`. An `effort` in
 +`[default]` reaches the orchestrator as well, whose built-in runtime is opencode. `dispatch` answers
 +with the `model` and `effort` it read from the settings; `lean-herdr overview` prints the ones the
 +worker's agent was started with, which `report start` records. A reused worker keeps both.
@@ -1665,6 +1681,8 @@ Decisions that are easy to undo by accident:
   carries its plan, and its target is `work`.
 - A card without a branch tag names `work`. Beside a card with a tag that is a `branch_conflict`.
 - `no_target_branch` is an error, never a reason to create the branch.
+- `plan next` answers `done` once the target carries the run, here or as `origin/<target>`: a human may
+  have merged and pushed it from elsewhere.
 - `plan brief` writes a spec the target lacks into the worktree, and the worker commits it.
 - A single order's branch still starts from what the main checkout stands on; only its target is `work`.
 - Every template is byte for byte what the repository carries. The hook for the reinstallation
@@ -1976,6 +1994,22 @@ New file `tests/test_target.py`:
         )
         assert chosen.base == "dev" and "# Shop" in chosen.order
         assert PLAN_FILE.endswith("shop.lmd.md")
+
+
+    @pytest.mark.parametrize("ref", ["refs/heads/dev", "refs/remotes/origin/dev"])
+    def test_a_run_is_done_once_its_target_carries_it_here_or_on_origin(tmp_path, ref):
+        repo, log = GitRepo(tmp_path / "repo"), tmp_path / "orders"
+        repo.git("branch", "dev")
+        given = {"to_agent": "w", "plan": "shop", "step": "plan", "spec": SPEC, "target": "dev"}
+        append("o-1", "created", "orch", given, orders=log)
+
+        def answer():
+            return next_result(repo.root, "shop", {}, orders_dir=log, runner=repo)
+
+        repo.git("update-ref", "refs/remotes/origin/main", "plan/shop")
+        assert "done" not in answer(), "another branch of origin is not the target"
+        repo.git("update-ref", ref, "plan/shop")
+        assert answer() == {"ok": True, "target": "dev", "done": True}
 
 `tests/test_adopt.py`:
 
@@ -2760,35 +2794,37 @@ The plan and its orders:
 +            plan = load_plan(root, slug, data, ref=order.done_head, merged=merged, runner=runner)
          except PlanError as exc:
              if not str(exc).startswith("no_plan:"):
-@@ -325,8 +358,10 @@ def next_answer(
+@@ -325,8 +358,12 @@ def next_answer(
      The board asks here too: a card and the orchestrator see the same state of a run.
      """
 -    if show(root, "main", plan_path(slug), runner=runner) is not None:
 -        return {"ok": True, **next_step(None, orders, checks={}, merged=True)}, None
 +    target = of_run(orders, land_settings(root.name))
 +    head, merged = {"ok": True, "target": target.branch}, target.merged_in
-+    if any(show(root, ref, plan_path(slug), runner=runner) is not None for ref in merged):
++    # Origin counts as well: a human may have merged there, or pushed from another checkout.
++    carriers = (*merged, f"refs/remotes/origin/{target.branch}")
++    if any(show(root, ref, plan_path(slug), runner=runner) is not None for ref in carriers):
 +        return {**head, **next_step(None, orders, checks={}, merged=True)}, None
      try:
 -        checks = _checks(root, slug, data, orders, runner=runner)
 +        checks = _checks(root, slug, data, orders, merged=merged, runner=runner)
          changed = plan_changed(root, slug, orders, runner=runner)
      except PlanError as exc:
-@@ -334,5 +369,5 @@ def next_answer(
+@@ -334,5 +371,5 @@ def next_answer(
      plan: Plan | None
      try:
 -        plan = load_plan(root, slug, data, runner=runner)
 +        plan = load_plan(root, slug, data, merged=merged, runner=runner)
      except PlanError as exc:
          if not str(exc).startswith("no_plan:"):
-@@ -340,5 +375,5 @@ def next_answer(
+@@ -340,5 +377,5 @@ def next_answer(
          plan = None
      step = next_step(plan, orders, checks=checks, merged=False, changed=changed)
 -    return {"ok": True, **step}, plan
 +    return {**head, **step}, plan
  
  
-@@ -365,12 +400,14 @@ def show_result(
+@@ -365,12 +402,14 @@ def show_result(
  ) -> dict[str, Any]:
      """`plan show`: the plan's tasks with state, rounds and orders -- for the orchestrator and a human."""
 +    orders = plan_orders(slug, orders_dir=orders_dir)
@@ -2805,14 +2841,14 @@ The plan and its orders:
 +        "target": target.branch,
          "ref": plan.ref,
          "planning": [
-@@ -394,5 +431,5 @@ def build_parser() -> argparse.ArgumentParser:
+@@ -394,5 +433,5 @@ def build_parser() -> argparse.ArgumentParser:
      )
      p.add_argument("--task", default=None, help="brief: the order id")
 -    p.add_argument("--spec", default=None, help="adopt: the spec of the plan, as main carries it")
 +    p.add_argument("--spec", default=None, help="adopt: the spec of the plan")
      return p
  
-@@ -427,5 +464,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
+@@ -427,5 +466,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
      data = _settings(root)
      if args.command == "check":
 -        return check_result(root, args.slug, data)
@@ -2821,14 +2857,14 @@ The plan and its orders:
 +        return check_result(root, args.slug, data, merged=merged)
      if args.command == "next":
          result = next_result(root, args.slug, data, orders_dir=state_dir(root))
-@@ -478,5 +517,5 @@ class PrereviewInput:
+@@ -478,5 +519,5 @@ class PrereviewInput:
      #: The text the judge reads as the order.
      order: str = ""
 -    #: The commit the diff starts at; None diffs since branching.
 +    #: The commit or branch the diff starts at; None diffs since the default branch.
      base: str | None = None
      #: PLAN_PREREVIEW_PROMPT instead of PREREVIEW_PROMPT.
-@@ -506,6 +545,5 @@ def prereview_input(
+@@ -506,6 +547,5 @@ def prereview_input(
      """The judge's order, diff base and prompt for a plan order. Never raises.
  
 -    `plan`: the spec read from main, plus the plan rules; the diff since branching is the
@@ -2836,7 +2872,7 @@ The plan and its orders:
 +    `plan`: the spec of the run, plus the plan rules; the diff since its target is the plan. `implement` on a task: the rendered constraints and task, diffed from the order's
      own `report start` head. Every other step gets no pre-review.
      """
-@@ -513,8 +551,11 @@ def prereview_input(
+@@ -513,8 +553,11 @@ def prereview_input(
          return PrereviewInput(skip="no_plan_order")
      if order.step == "plan":
 -        spec = show(root, "main", order.spec, runner=runner) if order.spec else None
@@ -3115,14 +3151,14 @@ The workers:
 +    base: str = "@"
  
  
-@@ -345,5 +347,5 @@ def dispatch(
+@@ -349,5 +351,5 @@ def dispatch(
          # checkout, before any pane exists (spec B).
          try:
 -            target_cwd = ensure_worktree(req.worktree, herdr=herdr, cwd=root)
 +            target_cwd = ensure_worktree(req.worktree, herdr=herdr, cwd=root, base=req.base)
              provision(root, target_cwd, role_files(root, req.role))
          except WorktrunkMissing:
-@@ -677,5 +679,9 @@ def build_parser() -> argparse.ArgumentParser:
+@@ -681,5 +683,9 @@ def build_parser() -> argparse.ArgumentParser:
          "--plan-task", default=None, help="only with `order --plan`: the task number, or branch"
      )
 -    p.add_argument("--spec", default=None, help="only with `order --step plan`: the spec to plan")
@@ -3133,14 +3169,14 @@ The workers:
 +    )
      return p
  
-@@ -845,5 +851,5 @@ def missing_flags(args: argparse.Namespace) -> str | None:
+@@ -849,5 +855,5 @@ def missing_flags(args: argparse.Namespace) -> str | None:
          ("--step", args.step),
          ("--plan-task", args.plan_task),
 -        ("--spec", args.spec),
 +        ("--spec", args.spec if args.waiting else None),
      )
      if stray:
-@@ -899,4 +905,8 @@ def _build(
+@@ -903,4 +909,8 @@ def _build(
      if problem:
          return {"ok": False, "error": problem}
 +    # On the call: the target reads the board, and the board's modules reach this one.
@@ -3149,7 +3185,7 @@ The workers:
 +
      name = agent_name(args.command, args.worktree, settings=settings)
      if len(name) > HERDR_NAME_MAX:
-@@ -917,4 +927,8 @@ def _build(
+@@ -921,4 +931,8 @@ def _build(
      # them. Only then can a broken routed table stop the call while no pane
      # exists yet, instead of costing the answer of a worker already started.
 +    try:
@@ -3158,13 +3194,13 @@ The workers:
 +        return {"ok": False, "error": str(exc)}
      checkers = {role_for_work("review", raw), role_for_work("plan-review", raw)}
      marker = f"[roles.{args.command}]"
-@@ -931,4 +945,5 @@ def _build(
+@@ -935,4 +949,5 @@ def _build(
              profile=args.profile,
              effort=settings.effort,
 +            base=base,
          ),
          herdr=Herdr(),
-@@ -946,4 +961,5 @@ def _build(
+@@ -950,4 +965,5 @@ def _build(
          "model": args.model,
          "effort": settings.effort or None,
 +        "target": target,
@@ -3776,7 +3812,9 @@ on stdin; `safety/shellwords.py` `programs(line)`; `safety/guard.py` `refusal(li
   one, and behind `^`, `-` or `@`, `wt` may pick `main`. `main` itself is refused while `work` is
   another branch. When `[land.<repo>]` cannot be read, the merge is refused, too.
 - `release` is locked here already; task 6 builds it.
-- The hook fails closed: without `lean-herdr` on the PATH it exits 2 and says to repeat the call.
+- The hook fails closed: without `lean-herdr` on the PATH it exits 2. Its text says that lean-herdr is
+  missing, that this does not make the command a forbidden one, and that the same call works after the
+  reinstallation.
 - `lite.json` is this repository's own file; `init` does not ship it. Edit it by hand.
 - Your own session keeps the settings it started with. Do not try the new lock out with a real push:
   the tests hand the command lines to the hook as text.
@@ -4045,7 +4083,13 @@ New file `tests/test_guard.py`:
             text=True,
             check=False,
         )
-        assert done.returncode == 2 and "repeat" in done.stderr
+        assert done.returncode == 2
+        for said in (
+            "lean-herdr is missing",
+            "not mean the command is forbidden",
+            "repeat the same call",
+        ):
+            assert said in done.stderr
 
 
     def test_check_names_a_claude_role_without_the_hook(tmp_path):
@@ -4761,7 +4805,7 @@ New file `lean_herdr/safety/guard.py`:
 +        "hooks": [
 +          {
 +            "type": "command",
-+            "command": "lean-herdr guard || { echo 'lean-herdr guard did not run, so nothing starts. After a merge lean-herdr is reinstalled: wait a minute, then repeat the call.' >&2; exit 2; }",
++            "command": "lean-herdr guard || { echo 'lean-herdr is missing or cannot start, so its guard could not look at this call. That does not mean the command is forbidden. After a merge lean-herdr is being reinstalled: wait a minute, then repeat the same call.' >&2; exit 2; }",
 +            "timeout": 30
 +          }
 +        ]
@@ -4785,7 +4829,7 @@ New file `lean_herdr/safety/guard.py`:
 +        "hooks": [
 +          {
 +            "type": "command",
-+            "command": "lean-herdr guard orchestrator || { echo 'lean-herdr guard did not run, so nothing starts. After a merge lean-herdr is reinstalled: wait a minute, then repeat the call.' >&2; exit 2; }",
++            "command": "lean-herdr guard orchestrator || { echo 'lean-herdr is missing or cannot start, so its guard could not look at this call. That does not mean the command is forbidden. After a merge lean-herdr is being reinstalled: wait a minute, then repeat the same call.' >&2; exit 2; }",
 +            "timeout": 30
 +          }
 +        ]
@@ -4878,7 +4922,7 @@ Beside the recipe's gate the spec asks for two more, both clean:
 @phase-end
 
 @phase "task-5"
-@call route(implement, core, ".lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/board/columns.py lean_herdr/board/runs.py lean_herdr/board/todo.py lean_herdr/orders/orders.py lean_herdr/plan/land.py lean_herdr/plan/landcfg.py lean_herdr/plan/landcopy.py lean_herdr/plan/plancmd.py lean_herdr/plan/planrun.py lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/notes/de.toml lean_herdr/templates/opencode.jsonc lean_herdr/templates/roles/orchestrator.md opencode.jsonc tests/landworld.py tests/test_board_columns.py tests/test_land.py tests/test_plancmd.py tests/test_role_prohibitions.py tests/test_worker_permissions.py")
+@call route(implement, core, ".lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/board/columns.py lean_herdr/board/runs.py lean_herdr/board/todo.py lean_herdr/orders/orders.py lean_herdr/plan/land.py lean_herdr/plan/landcfg.py lean_herdr/plan/landcopy.py lean_herdr/plan/plancmd.py lean_herdr/plan/planrun.py lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/config.toml lean_herdr/templates/notes/de.toml lean_herdr/templates/opencode.jsonc lean_herdr/templates/roles/orchestrator.md opencode.jsonc tests/landworld.py tests/test_board_columns.py tests/test_land.py tests/test_plancmd.py tests/test_role_prohibitions.py tests/test_worker_permissions.py")
 ## Task 5: `plan land` (spec section 2)
 
 **Interfaces — Consumes:** `safety/scan.py` (`git`, `commit_of`, `is_ancestor`, `scan_range`),
@@ -4904,7 +4948,10 @@ Decisions that are easy to undo by accident:
 - `needs_release` also holds an agent's landing with `push` when `main` is the work branch itself: the
   hook of task 2 refuses that push, and the merge would already have happened.
 - A target that origin lacks is measured against `origin/<main>`.
-- A run the human merged by hand has no landing, and `plan next` answers `done`.
+- With `push = false` an agent merges into `main` as before.
+- A run the human merged by hand has no landing, and `plan next` answers `done`. So does one that broke
+  off here and that a human pushed.
+- Nothing exempts the first landing on a new work branch from `unchecked_commits`.
 
 **What was not run while this plan was written:** a real `git push` and a real `wt merge`; the planning
 role is not allowed either. The code ran with a stand-in for `git push` and with the scripted `wt` of
@@ -5354,6 +5401,14 @@ New file `tests/test_land.py`:
         assert world.on_origin("main") == tip
 
 
+    def test_an_agent_merges_into_main_without_a_push(clean_git, tmp_path, monkeypatch):
+        world = World(tmp_path, monkeypatch, target="main")
+        monkeypatch.setenv("LEAN_HERDR_ROLE", "orchestrator")
+        answer = world.land(LandSettings(merge=True))
+        assert answer["ok"] is True and answer["pushed"] is False
+        assert world.tip("main") == answer["tip"] != world.on_origin("main")
+
+
     def test_a_target_origin_lacks_is_measured_against_main(world):
         world.git("-C", str(world.origin), "branch", "-q", "-D", "dev")
         unchecked(world)
@@ -5607,6 +5662,15 @@ New file `tests/test_land.py`:
 
     def test_next_is_done_for_a_run_the_human_merged(world):
         world.git("merge", "-q", "--ff-only", "plan/shop")
+        answer = next_result(world.root, "shop", {}, orders_dir=world.orders, runner=world, cfg=BOTH)
+        assert answer == {"ok": True, "target": "dev", "done": True}
+
+
+    def test_next_is_done_once_a_human_pushed_a_landing_that_broke_off(world):
+        (world.bin / "break-remove").touch()
+        world.land()
+        world.to_origin("dev")
+        world.git("fetch", "-q", "origin")
         answer = next_result(world.root, "shop", {}, orders_dir=world.orders, runner=world, cfg=BOTH)
         assert answer == {"ok": True, "target": "dev", "done": True}
 
@@ -6094,12 +6158,15 @@ New file `lean_herdr/plan/land.py`:
 
 
     def pending(root: Path, slug: str, cfg: LandSettings, orders_dir: str | Path) -> bool:
-        """Whether a run `plan land` merged still has a step ahead of it. One merged by hand has none."""
+        """Whether a run `plan land` merged still has a step ahead of it.
+
+        One merged by hand has none, and neither has one that origin carries, whoever pushed it.
+        """
         landing = _merged(root, slug, orders_dir) if cfg.merge else None
         if landing is None:
             return False
         pushed = any(show(root, ORIGIN + name, plan_path(slug)) for name in (landing.target, cfg.main))
-        return landing.state != "completed" or (cfg.push and not pushed)
+        return not pushed and (cfg.push or landing.state != "completed")
 
 
     def matches(path: str, patterns: tuple[str, ...]) -> bool:
@@ -6692,7 +6759,7 @@ New file `lean_herdr/plan/land.py`:
 +SUBCOMMANDS = ("check", "next", "show", "adopt", "land", "brief")
  
  #: One brief per step, rendered whole in the worker's worktree (spec section 4).
-@@ -385,8 +386,19 @@ def next_result(
+@@ -387,8 +388,19 @@ def next_result(
      orders_dir: str | Path,
      runner: Any = subprocess.run,
 +    cfg: LandSettings | None = None,
@@ -6714,20 +6781,20 @@ New file `lean_herdr/plan/land.py`:
 +    return answer
  
  
-@@ -431,4 +443,5 @@ def build_parser() -> argparse.ArgumentParser:
+@@ -433,4 +445,5 @@ def build_parser() -> argparse.ArgumentParser:
      )
      p.add_argument("--task", default=None, help="brief: the order id")
 +    p.add_argument("--approve", default=None, help="land, the human alone: the approved commit")
      p.add_argument("--spec", default=None, help="adopt: the spec of the plan")
      return p
-@@ -438,4 +451,6 @@ def missing_flags(args: argparse.Namespace) -> str | None:
+@@ -440,4 +453,6 @@ def missing_flags(args: argparse.Namespace) -> str | None:
      if args.spec is not None and args.command != "adopt":
          return f"{args.command} does not take --spec"
 +    if args.approve is not None and args.command != "land":
 +        return f"{args.command} does not take --approve"
      if args.command == "brief":
          if args.slug is not None:
-@@ -468,5 +483,12 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
+@@ -470,5 +485,12 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
          return check_result(root, args.slug, data, merged=merged)
      if args.command == "next":
 -        result = next_result(root, args.slug, data, orders_dir=state_dir(root))
@@ -6741,14 +6808,14 @@ New file `lean_herdr/plan/land.py`:
 +        result = land(root, args.slug, cfg, data, approve=args.approve, orders_dir=orders_dir)
          return refreshed(result, root=root, only=args.slug)
      if args.command == "adopt":
-@@ -479,5 +501,5 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
+@@ -481,5 +503,5 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
  
  def main(argv: list[str] | None = None) -> int:
 -    """`check`, `next`, `show`, `adopt`: one JSON line on stdout, exit ALWAYS 0. `brief`: see brief_main."""
 +    """`check`, `next`, `show`, `adopt`, `land`: one JSON line on stdout, exit ALWAYS 0. `brief`: see brief_main."""
      arguments = list(sys.argv[1:] if argv is None else argv)
      if arguments[:1] == ["brief"]:
-@@ -489,4 +511,6 @@ def main(argv: list[str] | None = None) -> int:
+@@ -491,4 +513,6 @@ def main(argv: list[str] | None = None) -> int:
              raise UsageError("brief comes first: lean-herdr plan brief --task o-…")
          complaint = missing_flags(args)
 +        if args.command == "land" and not complaint and landcopy.BIN is None:
@@ -6863,7 +6930,12 @@ Every push in these tests goes to `origin.git` inside pytest's temporary directo
 
 Run: `uv run pytest tests/test_land.py` — Expected: PASS, about 20 s.
 
-### Step 4 — measure the reinstallation with the real worktrunk
+### Step 4 — measure the reinstallation with the real worktrunk (required)
+
+This step is not optional, and its result goes into your report: the command, passed or failed, and
+what the real run did. It stays inside pytest's temporary directory, with a bare repository as `origin`.
+If it, or step 3, needs a command your role may not run, say so in your report and leave the
+measurement to the planning session. Do not work around the denial.
 
 `test_it_outlives_the_installation_under_the_real_wt` starts `plan land` from an installation of its
 own. The project hook after the merge, run by the real `wt`, deletes that installation while the
@@ -6995,6 +7067,21 @@ The role must not contain the words `Bash`, `300000` or `600000`; tests hold it 
        ]
 ```
 
+`lean_herdr/templates/config.toml`:
+
+```diff
+@@ -107,4 +107,9 @@
+ # label = "{repo}"     # herdr workspace label; {repo} = directory name, optional
+ 
++# What `lean-herdr plan land` may do stands in the vault's config.toml alone, under
++# [land.<repo>] (README, Landing a plan). No agent pushes `main`, even where it is
++# the work branch: with push = true its landing then stops before the merge with
++# needs_release, with push = false it merges as usual.
++
+ # [await] decides when `lean-herdr dispatch --await` without `--timeout-ms`
+ # stops waiting; the limit reached first ends it. The answer is then `no_reply`
+```
+
 `README.md`:
 
 ```diff
@@ -7009,7 +7096,7 @@ The role must not contain the words `Bash`, `300000` or `600000`; tests hold it 
 +   worktree and the push, as far as you allow it. See [Landing a plan](#landing-a-plan).
  
  `lean-herdr plan next <slug>` names each step from the order log, so the orchestrator counts
-@@ -119,4 +119,47 @@ Every order names the branch, the target and the worktree to its worker. `dispat
+@@ -119,4 +119,50 @@ Every order names the branch, the target and the worktree to its worker. `dispat
  `overview` and `board list` answer the target, too. An order without a plan has the target `work`.
  
 +### Landing a plan
@@ -7022,6 +7109,9 @@ The role must not contain the words `Bash`, `300000` or `600000`; tests hold it 
 +    merge = true
 +    push = true                  # needs merge = true
 +    protect = ["deploy/**"]      # beside the built-in protected paths
++
++No agent pushes `main`, even where `work` is `main`, too: with `push = true` its landing then stops before
++the merge with `needs_release`, with `push = false` it merges as usual.
 +
 +Without the table, or without `merge = true`, the answer is `land_off` and the plan waits for your merge.
 +
@@ -7057,13 +7147,13 @@ The role must not contain the words `Bash`, `300000` or `600000`; tests hold it 
 +
  ### Dialogs in worker panes
  
-@@ -270,4 +313,5 @@ report still succeeds. A plan run reads them:
+@@ -270,4 +316,5 @@ report still succeeds. A plan run reads them:
      lean-herdr plan show <slug>           # every task with its state, rounds and orders
      lean-herdr plan adopt <slug> --spec <path>   # yours alone: approve a finished plan
 +    lean-herdr plan land <slug>           # merge, close, remove, push; --approve is yours alone
      lean-herdr plan brief --task o-…      # plain text: what a worker works from
  
-@@ -414,4 +458,7 @@ which `board move` takes as well (`[columns]`), and how the done-when line and t
+@@ -414,4 +461,7 @@ which `board move` takes as well (`[columns]`), and how the done-when line and t
  reason start (`[todo]`).
  
 +A task with the line `[todo].by_hand` below it, as an item of its list, stays in `acceptance` after the
@@ -7071,7 +7161,7 @@ The role must not contain the words `Bash`, `300000` or `600000`; tests hold it 
 +
  `origin/main` is read as this machine knows it, without the network. `main` is here the
  branch `[land.<repo>]` names. Your push is the acceptance: the next pass moves the card to `done` and dates it. In a repository without an `origin/main` you move it
-@@ -697,7 +744,7 @@ runs the done-bar itself, `plan-reviewer.json` takes them back too;
+@@ -697,7 +747,7 @@ runs the done-bar itself, `plan-reviewer.json` takes them back too;
  `orchestrator.json` takes back the editors, lean-ctx's three write tools and
  its `ctx_execute`, which runs arbitrary code, and denies `herdr agent`,
 -`herdr pane` and `git push` -- the orchestrator sends no key into a worker's
@@ -7082,7 +7172,7 @@ The role must not contain the words `Bash`, `300000` or `600000`; tests hold it 
 +`lean-herdr dispatch`, `lean-herdr plan next`, `show`, `check` and `land`, `lean-herdr overview`,
  `lean-herdr board list`, `show`, `move` and `add`,
  `herdr worktree list`, `herdr workspace report-metadata`, `wt`, `git status`,
-@@ -896,5 +943,6 @@ this machine. Two files:
+@@ -896,5 +946,6 @@ this machine. Two files:
      model = "sonnet"
  
 -`[board.<repo>]` is described under [The board in the vault](#the-board-in-the-vault). A role takes
@@ -7113,9 +7203,9 @@ Run: `uv run lean-herdr workspace init --update` — Expected: it writes
 Beside the recipe's gate the spec asks for two more, both clean:
 `uv run ruff format --check` and `uv run ty check`.
 
-@call verify(.lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/board/columns.py lean_herdr/board/runs.py lean_herdr/board/todo.py lean_herdr/orders/orders.py lean_herdr/plan/land.py lean_herdr/plan/landcfg.py lean_herdr/plan/landcopy.py lean_herdr/plan/plancmd.py lean_herdr/plan/planrun.py lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/notes/de.toml lean_herdr/templates/opencode.jsonc lean_herdr/templates/roles/orchestrator.md opencode.jsonc tests/landworld.py tests/test_board_columns.py tests/test_land.py tests/test_plancmd.py tests/test_role_prohibitions.py tests/test_worker_permissions.py)
-@call gate(.lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/board/columns.py lean_herdr/board/runs.py lean_herdr/board/todo.py lean_herdr/orders/orders.py lean_herdr/plan/land.py lean_herdr/plan/landcfg.py lean_herdr/plan/landcopy.py lean_herdr/plan/plancmd.py lean_herdr/plan/planrun.py lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/notes/de.toml lean_herdr/templates/opencode.jsonc lean_herdr/templates/roles/orchestrator.md opencode.jsonc tests/landworld.py tests/test_board_columns.py tests/test_land.py tests/test_plancmd.py tests/test_role_prohibitions.py tests/test_worker_permissions.py)
-@call commit(".lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/board/columns.py lean_herdr/board/runs.py lean_herdr/board/todo.py lean_herdr/orders/orders.py lean_herdr/plan/land.py lean_herdr/plan/landcfg.py lean_herdr/plan/landcopy.py lean_herdr/plan/plancmd.py lean_herdr/plan/planrun.py lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/notes/de.toml lean_herdr/templates/opencode.jsonc lean_herdr/templates/roles/orchestrator.md opencode.jsonc tests/landworld.py tests/test_board_columns.py tests/test_land.py tests/test_plancmd.py tests/test_role_prohibitions.py tests/test_worker_permissions.py", "feat: land a finished plan on its target and origin")
+@call verify(.lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/board/columns.py lean_herdr/board/runs.py lean_herdr/board/todo.py lean_herdr/orders/orders.py lean_herdr/plan/land.py lean_herdr/plan/landcfg.py lean_herdr/plan/landcopy.py lean_herdr/plan/plancmd.py lean_herdr/plan/planrun.py lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/config.toml lean_herdr/templates/notes/de.toml lean_herdr/templates/opencode.jsonc lean_herdr/templates/roles/orchestrator.md opencode.jsonc tests/landworld.py tests/test_board_columns.py tests/test_land.py tests/test_plancmd.py tests/test_role_prohibitions.py tests/test_worker_permissions.py)
+@call gate(.lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/board/columns.py lean_herdr/board/runs.py lean_herdr/board/todo.py lean_herdr/orders/orders.py lean_herdr/plan/land.py lean_herdr/plan/landcfg.py lean_herdr/plan/landcopy.py lean_herdr/plan/plancmd.py lean_herdr/plan/planrun.py lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/config.toml lean_herdr/templates/notes/de.toml lean_herdr/templates/opencode.jsonc lean_herdr/templates/roles/orchestrator.md opencode.jsonc tests/landworld.py tests/test_board_columns.py tests/test_land.py tests/test_plancmd.py tests/test_role_prohibitions.py tests/test_worker_permissions.py)
+@call commit(".lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json INSTALL.md README.md lean_herdr/board/columns.py lean_herdr/board/runs.py lean_herdr/board/todo.py lean_herdr/orders/orders.py lean_herdr/plan/land.py lean_herdr/plan/landcfg.py lean_herdr/plan/landcopy.py lean_herdr/plan/plancmd.py lean_herdr/plan/planrun.py lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/config.toml lean_herdr/templates/notes/de.toml lean_herdr/templates/opencode.jsonc lean_herdr/templates/roles/orchestrator.md opencode.jsonc tests/landworld.py tests/test_board_columns.py tests/test_land.py tests/test_plancmd.py tests/test_role_prohibitions.py tests/test_worker_permissions.py", "feat: land a finished plan on its target and origin")
 @phase-end
 
 @phase "task-6"
@@ -7136,10 +7226,12 @@ Decisions that are easy to undo by accident:
 - The way back is computed with `git merge-tree`, beside every checkout: a conflict leaves nothing to
   abort. `plan land` finds these merges in the log, so they are no `unchecked_commits`.
 - An earlier release's commits do not count as new, although `main..dev` still lists them.
-- `main` alone is pushed. The panes and the worktree of a released run stay.
+- `main` alone is pushed; what was merged back goes to origin with the next landing. The panes and the
+  worktree of a released run stay, and the answer names the two commands for them in `cleanup`.
 
 **Not run while this plan was written:** a real `git push`, as in task 5. Step 2 is the first one,
-against a bare repository in pytest's temporary directory.
+against a bare repository in pytest's temporary directory. If your role may not run it, say so in your
+report and do not work around it.
 
 ### Step 1 — tests
 
@@ -7357,6 +7449,10 @@ New file `tests/test_release.py`:
         tip = urgent.tip()
         answer = call(urgent, "plan/shop", tip)
         assert answer["ok"] is True and answer["merged_back"] == ["dev"], answer
+        assert answer["cleanup"] == [
+            "lean-herdr dispatch close --worktree plan/shop",
+            "wt remove plan/shop",
+        ]
         assert urgent.git("status", "--porcelain") == "", "main is checked out and moved along"
         assert urgent.on_origin("main") == urgent.tip("main") != tip
         assert urgent.tip() == tip and urgent.worktree.exists(), "its branch stays as it is"
@@ -7510,7 +7606,21 @@ New file `tests/test_release.py`:
 `tests/test_worker_permissions.py`:
 
 ```diff
-@@ -709,4 +709,5 @@ CLAUDE_ORCHESTRATOR_ALLOW = [
+@@ -568,4 +568,13 @@ def test_every_opencode_role_names_the_approval_as_denied(role, gate_root):
+ 
+ 
++@pytest.mark.parametrize(
++    "command", ["lean-herdr plan land shop", "lean-herdr release dev --title x"]
++)
++def test_the_opencode_orchestrator_lands_and_looks_but_never_approves(command, gate_root):
++    assert may("orchestrator", command, gate_root)
++    assert not may("orchestrator", f"{command} --approve abc1234", gate_root)
++    assert not may("orchestrator", f"{command} --approve=abc1234", gate_root)
++
++
+ @pytest.mark.parametrize("role", WORKERS)
+ def test_no_claude_worker_may_push_or_merge(role):
+@@ -709,4 +718,5 @@ CLAUDE_ORCHESTRATOR_ALLOW = [
      "Bash(lean-herdr plan check:*)",
      "Bash(lean-herdr plan land:*)",
 +    "Bash(lean-herdr release:*)",
@@ -7836,6 +7946,12 @@ New file `lean_herdr/plan/release.py`:
                 return {"ok": False, "error": "; ".join(errors), **answer}
             if one.state != "completed":
                 append(one.id, "completed", LANDER, {"message": "released"}, orders=self.orders_dir)
+            if self.run:
+                # Its panes and its worktree stay; whoever approved the release ends them.
+                answer["cleanup"] = [
+                    f"lean-herdr dispatch close --worktree {self.branch}",
+                    f"wt remove {self.branch}",
+                ]
             return {"ok": True, **answer}
 
         def report(self) -> dict[str, Any]:
@@ -7959,7 +8075,7 @@ New file `lean_herdr/plan/release.py`:
 +
  def _merged(root: Path, slug: str, orders_dir: str | Path) -> Landing | None:
      """The landing whose merge its target carries."""
-@@ -416,5 +427,6 @@ class Lander:
+@@ -419,5 +430,6 @@ class Lander:
              why = f"origin/{self.target} has commits that {self.target} lacks"
              return [problem("remote_ahead", why)]
 -        there = there or commit_of(self.root, ORIGIN + self.cfg.main)
@@ -7967,7 +8083,7 @@ New file `lean_herdr/plan/release.py`:
 +        there = there or main
          if there is None:
              why = f"origin has neither {self.target} nor {self.cfg.main}"
-@@ -426,8 +438,11 @@ class Lander:
+@@ -429,8 +441,11 @@ class Lander:
              for commit in one.commits
          }
 +        landed |= merged_back(self.orders_dir)
@@ -8081,14 +8197,14 @@ Run: `uv run pytest tests/test_release.py tests/test_land.py` — Expected: PASS
 `README.md`:
 
 ```diff
-@@ -150,5 +150,5 @@ the run's:
+@@ -153,5 +153,5 @@ the run's:
  Protected are `.config/wt.toml`, `.pre-commit-config.yaml`, `pyproject.toml`, `.claude/**`,
  `.opencode/**`, `opencode.jsonc`, `.lean-ctx/**`, `.github/**`, `lean_herdr/templates/**`, the code of
 -`plan land`, the scan and the guard, and `protect`.
 +`plan land` and `release`, the scan and the guard, and `protect`.
  
  `--approve <commit>` is yours alone. It lifts `protected_paths` and `unchecked_commits`, for the branch
-@@ -162,4 +162,39 @@ the first open step and never merges twice; until then `plan next` answers `land
+@@ -165,4 +165,39 @@ the first open step and never merges twice; until then `plan next` answers `land
  reinstall lean-herdr itself, so the command works from a copy of its own package.
  
 +### Releasing to main
@@ -8123,12 +8239,12 @@ Run: `uv run pytest tests/test_release.py tests/test_land.py` — Expected: PASS
 +`work` and into the feature's branch. A conflict there is a `merge_back_conflict`: that branch stays as
 +it was, and you merge it. The same call goes on at the first open step.
 +
-+It pushes neither `work` nor the feature's branch, and it leaves the panes and the worktree of a run:
-+`lean-herdr dispatch close --worktree plan/<slug>`, then `wt remove plan/<slug>`.
++It pushes neither `work` nor the feature's branch, and it leaves the panes and the worktree of a run.
++Its answer names the two commands that end them in `cleanup`.
 +
  ### Dialogs in worker panes
  
-@@ -314,4 +349,5 @@ report still succeeds. A plan run reads them:
+@@ -317,4 +352,5 @@ report still succeeds. A plan run reads them:
      lean-herdr plan adopt <slug> --spec <path>   # yours alone: approve a finished plan
      lean-herdr plan land <slug>           # merge, close, remove, push; --approve is yours alone
 +    lean-herdr release <branch> --title … # what a release to main would bring; --approve is yours alone
