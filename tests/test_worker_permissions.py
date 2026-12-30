@@ -241,19 +241,17 @@ def test_no_worker_gate_ever_names_the_dispatch_verb(gate_root):
         assert not offenders, f"claude/{role}.json: {offenders}"
 
 
-def test_no_gate_names_the_providers_verb(gate_root):
-    """`lean-herdr providers` is the operator's alone (spec 6.6): no agent ranks or applies."""
+@pytest.mark.parametrize("verb", ["providers", "mirror"])
+def test_no_gate_names_an_operators_verb(gate_root, verb):
+    """The operator's alone: no agent ranks providers (spec 6.6) or rewrites the vault's notes."""
+    call = f"lean-herdr {verb}"
     for role, block in opencode(gate_root)["agents"].items():
-        named = [p for p in shell_patterns(block["permissions"]) if "lean-herdr providers" in p]
-        assert not named, f"{role} may run the providers verb: {named}"
-    named = [rule for rule in claude_allow(gate_root) if "lean-herdr providers" in rule]
+        named = [p for p in shell_patterns(block["permissions"]) if call in p]
+        assert not named, f"{role} may run {call}: {named}"
+    named = [rule for rule in claude_allow(gate_root) if call in rule]
     assert not named, f".claude/settings.json: {named}"
     for role in CLAUDE_ROLES:
-        named = [
-            rule
-            for rule in claude_rules(role, "allow", gate_root)
-            if "lean-herdr providers" in rule
-        ]
+        named = [rule for rule in claude_rules(role, "allow", gate_root) if call in rule]
         assert not named, f"claude/{role}.json: {named}"
 
 
@@ -669,6 +667,7 @@ CLAUDE_ORCHESTRATOR_ALLOW = [
     "Bash(lean-herdr plan next:*)",
     "Bash(lean-herdr plan show:*)",
     "Bash(lean-herdr plan check:*)",
+    "Bash(lean-herdr overview:*)",
     "Bash(herdr worktree list:*)",
     "Bash(herdr workspace report-metadata:*)",
     "Bash(wt:*)",

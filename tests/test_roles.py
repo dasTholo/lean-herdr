@@ -230,3 +230,14 @@ def test_every_worker_reports_an_unloadable_ctx_shell_as_tool_unavailable(name):
     text = _text(name)
     assert "tool_unavailable: ctx_shell nicht ladbar; <details>" in text
     assert "you run no review" in text
+
+
+#: This repository's own cheap role; `init` does not ship it.
+LITE = ROLES.parents[2] / ".lean-ctx" / "lean-herdr" / "roles" / "lite.md"
+
+
+@pytest.mark.parametrize("path", [*(ROLES / f"{name}.md" for name in ALL_ROLES), LITE], ids=str)
+def test_no_role_reads_the_archive_of_finished_orders(path):
+    text = " ".join(path.read_text(encoding="utf-8").split())
+    assert "Do not open a note named `* Erledigt.md`, and do not follow a link or an embed" in text
+    assert "unless the human explicitly asks for it" in text

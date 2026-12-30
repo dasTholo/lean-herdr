@@ -550,7 +550,7 @@ runs the done-bar itself, `plan-reviewer.json` takes them back too;
 its `ctx_execute`, which runs arbitrary code, and denies `herdr agent`,
 `herdr pane` and `git push` -- the orchestrator sends no key into a worker's
 pane, and pushing stays with you. It grants the commands of its job:
-`lean-herdr dispatch`, `lean-herdr plan next`, `show` and `check`,
+`lean-herdr dispatch`, `lean-herdr plan next`, `show` and `check`, `lean-herdr overview`,
 `herdr worktree list`, `herdr workspace report-metadata`, `wt`, `git status`,
 `git log` and lean-ctx's other tools.
 

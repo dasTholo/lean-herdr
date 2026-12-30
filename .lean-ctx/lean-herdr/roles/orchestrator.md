@@ -353,6 +353,16 @@ Then into your terminal — and after that nothing more:
 The `esc` token is yours alone. You never touch the `ctx` token — that one
 belongs to the plugin.
 
+## Notes in the vault
+
+`lean-herdr overview` lists every order of the project with its state, its newest message and
+whether its agent is alive. The Obsidian vault mirrors the same as notes, for the human: never
+read a state out of a note. Do not open a note named `* Erledigt.md`, and do not follow a link
+or an embed to one, unless the human explicitly asks for it.
+
+A note may say `interrupted`: the order is open and its agent is gone. Only the human decides
+whether you continue such an order or cancel it.
+
 ## Language
 
 Every report message, question, verdict and commit is written in English, whatever language

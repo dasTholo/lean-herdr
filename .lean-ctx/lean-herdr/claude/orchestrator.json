@@ -6,6 +6,7 @@
       "Bash(lean-herdr plan next:*)",
       "Bash(lean-herdr plan show:*)",
       "Bash(lean-herdr plan check:*)",
+      "Bash(lean-herdr overview:*)",
       "Bash(herdr worktree list:*)",
       "Bash(herdr workspace report-metadata:*)",
       "Bash(wt:*)",

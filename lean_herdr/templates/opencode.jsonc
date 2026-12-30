@@ -62,6 +62,7 @@
         {"action": "shell", "resource": "lean-herdr plan next *", "effect": "allow"},
         {"action": "shell", "resource": "lean-herdr plan show *", "effect": "allow"},
         {"action": "shell", "resource": "lean-herdr plan check *", "effect": "allow"},
+        {"action": "shell", "resource": "lean-herdr overview *", "effect": "allow"},
         // Of herdr only what the teardown and the escalation need: no `herdr agent`,
         // no `herdr pane` -- a keystroke into a worker's pane would answer its dialog.
         {"action": "shell", "resource": "herdr worktree list *", "effect": "allow"},

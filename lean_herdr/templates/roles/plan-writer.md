@@ -101,6 +101,12 @@ During long work, write a note at least every 10 minutes:
 A note changes nothing about the order. It tells the orchestrator's wait that you are
 still at it -- without one, a long turn comes back as `no_reply`.
 
+## Notes in the vault
+
+The Obsidian vault mirrors the orders as notes, for the human. Read an order through
+`lean-herdr report`, never out of a note. Do not open a note named `* Erledigt.md`, and do
+not follow a link or an embed to one, unless the human explicitly asks for it.
+
 ## Language
 
 Every report message, question, verdict and commit is written in English, whatever language
