@@ -51,9 +51,9 @@ Der Befehl liest nur. Er ändert weder Todo noch Gedächtnis noch Verlauf. Die A
 2. Ist eine Aufgabe selbst erledigt, sind `waits_for` und `waits_for_all` leer, und sie hält niemanden auf. Die Kette endet an ihr.
 3. Eine verworfene Aufgabe, an der noch andere hängen, gilt nicht als erledigt. Sie bleibt in deren `waits_for` sichtbar.
 4. Eine offene Unteraufgabe mit ID kann eine Abhängigkeit sein, ist aber keine Karte. Sie steht in `waits_for`, hat aber keinen eigenen Eintrag. Die Kette endet an ihr.
-5. **Kreise:** Hängen Aufgaben im Kreis voneinander ab, meldet eine Warnung `dependency_cycle: b-1 -> b-2 -> b-1`, jeder Kreis einmal. Die Listen bleiben endlich und nennen die Aufgabe selbst nicht.
+5. **Kreise:** Hängen Aufgaben im Kreis voneinander ab, meldet eine Warnung `dependency_cycle: b-1 -> b-2 -> b-1`. Es gibt eine je Gruppe von Aufgaben, die alle voneinander abhängen, mit einem kürzesten Kreis dieser Gruppe. Die Listen bleiben endlich und nennen die Aufgabe selbst nicht.
 6. **Tippfehler:** Eine Abhängigkeit, deren ID in keiner Todo- und Archivnotiz des Vaults vorkommt, meldet `unknown_dependency: b-14 -> x-9`. Sind Notizen nicht lesbar, entfällt diese Prüfung und die vorhandene Warnung `ids_unreadable` erscheint.
-7. Die Reihenfolge ist die des Todos, in den Ketten die nächste Stufe zuerst, jede ID einmal.
+7. Die Reihenfolge ist die des Todos. In den Ketten folgt auf jede Aufgabe zuerst ihre eigene Kette, jede ID einmal.
 8. `--column` nimmt dieselben Namen wie `board move`. `--section` vergleicht wie `board add` und schließt tiefere Überschriften ein. Unbekannte Namen geben `unknown_column` und `unknown_section`.
 9. Die Filter wählen nur aus, welche Aufgaben in `tasks` stehen. `counts` und die Ketten rechnen immer mit dem ganzen Todo.
 10. Aufgaben mit `ent-` stehen mit in der Liste. Doppelte und falsch gesetzte IDs melden dieselben Warnungen wie ein Abgleich, höchstens fünf und die Zahl der übrigen. Ein Zyklus steht dabei vor allen anderen.
