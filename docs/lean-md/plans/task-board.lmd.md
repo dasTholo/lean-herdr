@@ -10,6 +10,9 @@ crp: compact
 
 Spec: `docs/specs/2026-12-30-aufgaben-board-design.md`
 
+The valid text is that of commit `90fba85` on `main`. The copy in this worktree is older and lacks
+section 5.5: read `git show 90fba85:docs/specs/2026-12-30-aufgaben-board-design.md`.
+
 ## Goal
 
 The tasks of the vault's todo are the cards of a kanban board. lean-herdr moves a card along with the
@@ -24,6 +27,7 @@ The new package `lean_herdr/board/` replaces `lean_herdr/mirror/`:
 - `vaultfs.py` and `overview.py` move there from `mirror/` (task 1).
 - `texts.py` reads `de.toml` and makes agents' texts harmless, `config.py` reads `[board.<repo>]`,
   `todo.py` parses and edits the note (task 1).
+- `ids.py` reads the ids of every todo and archive in the vault, so that none is used twice (task 1).
 - `columns.py` holds the conditions and the rules of a pass and is pure, `runs.py` reads the runs out of
   the log and git, `memory.py` keeps the last pass and the history (task 2).
 - `board.py` is one pass from the lock to the history, and the verb `lean-herdr board` (task 3).
@@ -34,13 +38,22 @@ The new package `lean_herdr/board/` replaces `lean_herdr/mirror/`:
 disagree. Task 4 removes `lean_herdr/mirror/`; until then both exist and the tree is green after each task.
 
 The code of all tasks ran in a throwaway clone of `0b62a13`: `pytest`, `ruff`, `ruff format --check` and
-`ty` were clean after each task. The expected results below come from there. The parser also read the
+`ty` were clean after each task, each commit holding only the files its task names. The expected results below come from there. The parser also read the
 real todo, read-only: 36 cards, and the text came back byte for byte.
 
 The phase `acceptance` belongs to the human, after the merge. No worker gets it.
 
 @phase "constraints"
 ## Global Constraints
+
+The spec that counts is the text of commit `90fba85`. The copy in this worktree is older: it lacks section
+5.5 (one id, one task in the whole vault) and `--prefix` in 5.2a, and its line on the archive in 5.4 is
+outdated. Read it through `ctx_shell` with `raw=true`:
+
+    git show 90fba85:docs/specs/2026-12-30-aufgaben-board-design.md
+
+Do not judge against the copy, and do not edit it: the merge brings the new text. A diff against the tip
+of `main` that seems to take section 5.5 out only shows the older base of this branch.
 
 Limits of the human, for every task and every review:
 
@@ -66,7 +79,11 @@ Invariants of the spec:
 - Without `[board.<repo>]` lean-herdr acts as without a vault: no error, no note, no notice.
 - A pass uses no network. `origin/main` is what this machine knows of it.
 - Only top-level tasks with an id are touched. `ent-` tasks get their tag and never move.
-- No command prints anything of the archive. Only `board add` reads it, and only its ids.
+- An archive is read for its ids alone. No command prints anything else of it, no warning either.
+- An id belongs to one task in the whole vault: the todos and archives of all `[board.…]` tables count.
+  lean-herdr never gives a task another id. It writes no other project's note.
+- While an id is used twice, lean-herdr does not move that task and `board move` refuses it.
+- Looking for a free id and writing it happen under one lock for all projects.
 - A run never takes a card to dropped, nor out of done or dropped. It takes a card to done only from
   acceptance.
 - The note is written under the lock, through a temporary file, and only if it did not change since it
@@ -83,6 +100,15 @@ Where the spec leaves a choice, the plan decided:
 - Leaving done removes the completion date.
 - `no_tasks` and `unknown_task` are named only for runs that are not merged yet, and in the answer about
   one run only for that run.
+- An id counts as used twice when two tasks carry it, subtasks included, because the Tasks plugin sees
+  those too. A text that only names an id does not count there, but `board add` avoids its number.
+- A pass warns of the ids in the own todo. A double between two other notes is their project's to tell.
+- The notes are named by their path in the vault without `.md`, as plain text and never as a link.
+- The next number is counted per letters: `b-12` says nothing about `c-`.
+- The one line `Störung` carries the run's trouble and the doubled id together.
+- An `ent-` task with a doubled id gets that line too; it is the only one it ever gets.
+- An archive that cannot be read, the own one included, is treated like a todo that cannot be read: a
+  warning in a pass, a refusal in `board add`.
 - A failed single order stands in done with its trouble below it.
 - The orchestrator may run `board show`, `move` and `add`; no worker may run `board`.
 
@@ -129,18 +155,22 @@ ignores it, and it stays there for the later tasks and the reviews:
 @phase-end
 
 @phase "task-1"
-@call route(implement, core, "lean_herdr/board/__init__.py lean_herdr/board/config.py lean_herdr/mirror/overview.py lean_herdr/board/overview.py lean_herdr/board/texts.py lean_herdr/board/todo.py lean_herdr/mirror/vaultfs.py lean_herdr/board/vaultfs.py lean_herdr/cli.py lean_herdr/mirror/mirror.py lean_herdr/mirror/notes.py lean_herdr/settings.py lean_herdr/templates/notes/de.toml tests/test_board_config.py tests/test_board_todo.py tests/test_manifest.py tests/test_mirror.py tests/test_mirror_notes.py tests/test_overview.py tests/test_vaultfs.py")
+@call route(implement, core, "lean_herdr/board/__init__.py lean_herdr/board/config.py lean_herdr/board/ids.py lean_herdr/mirror/overview.py lean_herdr/board/overview.py lean_herdr/board/texts.py lean_herdr/board/todo.py lean_herdr/mirror/vaultfs.py lean_herdr/board/vaultfs.py lean_herdr/cli.py lean_herdr/mirror/mirror.py lean_herdr/mirror/notes.py lean_herdr/settings.py lean_herdr/templates/notes/de.toml tests/test_board_config.py tests/test_board_ids.py tests/test_board_todo.py tests/test_manifest.py tests/test_mirror.py tests/test_mirror_notes.py tests/test_overview.py tests/test_vaultfs.py")
 ## Task 1: Read and write the todo
 
-**Files:** move `vaultfs.py` and `overview.py`, create `texts.py`, `config.py`, `todo.py` and their two test
-files, modify the rest of the route line.
+**Files:** move `vaultfs.py` and `overview.py`, create `texts.py`, `config.py`, `todo.py`, `ids.py` and three
+test files, modify the rest of the route line.
 
 **Interfaces — Produces:**
 - `texts() -> dict[str, dict[str, str]]`, `clean(text: str, limit: int = 200) -> str` in `board/texts.py`
-- `board_paths(repo: str) -> BoardPaths | None` with `todo`, `archive`, `solo` in `board/config.py`
+- `board_paths(repo: str) -> BoardPaths | None` with `todo`, `archive`, `solo`, and
+  `other_boards(repo) -> tuple[Path, list[BoardPaths], list[str]]` in `board/config.py`
+- `vault_ids(repo, paths) -> VaultIds` in `board/ids.py`: `.own`, `.notes`, `.taken`, `.problems`,
+  `.doubled(todo) -> dict[str, list[str]]`
 - `Todo(text)` in `board/todo.py`: `.text`, `.cards: dict[str, Card]`, `.duplicates`, `set_mark`, `tag`,
-  `set_field`, `drop_field`, `put_lines(id, old, new)`, `add_line`, `next_id(section, taken)`,
-  `add(section, id, title, done_when)`; `ids_in(text) -> list[str]`; `TodoError`; `TAG`
+  `set_field`, `drop_field`, `put_lines(id, old, new)`, `add_line`,
+  `next_id(section, taken, prefix=None)`, `add(section, id, title, done_when)`; `ids_in(text)` and
+  `task_ids(text)`, both `-> list[str]`; `TodoError`; `TAG`
 - `vault_lock`, `VaultError`, `inside`, `write_note` in `board/vaultfs.py`; `vault_tables()` in `settings.py`
 
 Blocks marked "diff" show `-` lines to replace, `+` lines to write and unmarked lines as context.
@@ -421,9 +451,20 @@ Create the empty file `lean_herdr/board/__init__.py`, then run:
         assert todo.text == NOTE
 
 
-    def test_an_id_on_two_tasks_is_no_card():
-        todo = Todo("- [ ] one  [id:: a-1]\n- [ ] two  [id:: a-1]\n- [ ] three  [id:: a-2]\n")
-        assert list(todo.cards) == ["a-2"] and todo.duplicates == {"a-1"}
+    def test_an_id_on_two_tasks_is_told_and_both_get_our_lines():
+        todo = Todo("- [ ] one  [id:: a-1]\n- [x] two  [id:: a-1]\n- [ ] three  [id:: a-2]\n")
+        assert todo.duplicates == {"a-1"} and todo.cards["a-1"].title == "one"
+        todo.tag("a-1")
+        todo.put_lines("a-1", [], ["Trouble"])
+        told = (
+            "- [ ] one #lh  [id:: a-1]\n\t- Trouble\n- [x] two #lh  [id:: a-1]\n\t- Trouble\n"
+            "- [ ] three  [id:: a-2]\n"
+        )
+        assert todo.text == told
+        todo.put_lines("a-1", ["Trouble"], [])
+        assert "Trouble" not in todo.text
+        below = Todo("- [ ] one  [id:: a-1]\n\t- [ ] below  [id:: a-1]\n")
+        assert below.duplicates == {"a-1"}, "the Tasks plugin does not tell a subtask apart"
 
 
     def test_the_tag_goes_between_text_and_fields_once():
@@ -512,11 +553,18 @@ Create the empty file `lean_herdr/board/__init__.py`, then run:
         todo = Todo(NOTE)
         assert todo.next_id("A Runtime", ()) == "a-61", "ids below a task count as well"
         assert todo.next_id("a runtime", ("a-70", "b-99")) == "a-71"
-        assert todo.next_id("G Later", ()) == "g-1", "the heading's letter without a task"
         with pytest.raises(TodoError, match="^unknown_section"):
-            todo.next_id("Z", ())
-        with pytest.raises(TodoError, match="^no_id_prefix"):
-            Todo("## Later\n").next_id("Later", ())
+            todo.next_id("Z", (), "z")
+
+
+    def test_a_section_without_one_clear_prefix_asks_for_it():
+        mixed = "## Mixed\n\n- [ ] one  [id:: a-1]\n- [ ] two  [id:: b-4]\n\n## Empty\n"
+        todo = Todo(mixed + "\n## Odd\n\n- [ ] t  [id:: abc]\n")
+        for section in ("Mixed", "Empty", "Odd"):
+            with pytest.raises(TodoError, match="^no_id_prefix"):
+                todo.next_id(section, ())
+            assert todo.next_id(section, ("b-6",), "b") == "b-7"
+        assert todo.next_id("Empty", (), "g") == "g-1"
 
 
     def test_a_new_card_goes_to_the_end_of_its_section():
@@ -607,8 +655,94 @@ Create the empty file `lean_herdr/board/__init__.py`, then run:
         with pytest.raises(VaultError, match="outside_vault"):
             board_paths("repo")
 
-Run: `uv run pytest -q tests/test_board_todo.py tests/test_board_config.py` — Expected: FAIL, 2 errors
-(`ModuleNotFoundError`: `lean_herdr.board.texts` and `lean_herdr.board.config`).
+`tests/test_board_ids.py`, new:
+
+    """One id, one task in the whole vault: what counts, and what is told of it."""
+
+    import pytest
+
+    from lean_herdr.board.config import board_paths
+    from lean_herdr.board.ids import vault_ids
+    from lean_herdr.board.todo import Todo, task_ids
+    from tests.doubles import write_vault
+
+
+    def table(repo, folder, archive=None):
+        archive = archive or f"{folder}/Archive.md"
+        return (
+            f'[board.{repo}]\ntodo = "{folder}/Todo.md"\n'
+            f'archive = "{archive}"\nsolo = "{folder}/Solo.md"\n'
+        )
+
+
+    BOTH = table("repo", "Lean") + table("other", "Noo")
+
+
+    @pytest.fixture
+    def vault(monkeypatch, tmp_path):
+        root = write_vault(monkeypatch, tmp_path, BOTH).parents[2]
+        for name, text in (
+            ("Lean/Todo", "- [ ] mine  [id:: b-1]\n- [ ] mine  [id:: b-2]\n"),
+            ("Lean/Archive", "- [x] secret  [id:: b-3]\n"),
+            ("Noo/Todo", "Not like `[id:: b-2]`\n\n- [ ] theirs  [id:: b-1]\n"),
+            ("Noo/Archive", "- [x] secret  [id:: b-1]\n\t- [x] below  [id:: b-9]\n"),
+        ):
+            path = root / f"{name}.md"
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        return root
+
+
+    def read():
+        paths = board_paths("repo")
+        assert paths is not None
+        return vault_ids("repo", paths)
+
+
+    def test_a_task_carries_an_id_and_a_text_only_names_one():
+        text = "`[id:: a-1]`\n```\n- [ ] code  [id:: a-2]\n```\n- [ ] t  [id:: a-3]\n"
+        assert task_ids(text + "  - [x] below  [id:: a-4]\n> - [ ] quoted  [id:: a-5]\n") == [
+            "a-3",
+            "a-4",
+            "a-5",
+        ]
+
+
+    def test_every_todo_and_archive_of_the_vault_counts(vault):
+        found = read()
+        assert found.taken == {"b-1", "b-2", "b-3", "b-9"} and found.problems == []
+        todo = Todo((vault / "Lean" / "Todo.md").read_text(encoding="utf-8"))
+        assert found.doubled(todo) == {"b-1": ["Noo/Todo", "Noo/Archive"]}
+        assert "secret" not in repr(found)
+
+
+    def test_an_id_twice_in_the_own_todo_names_that_todo(vault):
+        todo = Todo("- [ ] one  [id:: b-3]\n- [ ] two  [id:: b-3]\n- [ ] three  [id:: b-4]\n")
+        assert read().doubled(todo) == {"b-3": ["Lean/Todo", "Lean/Archive"]}
+
+
+    def test_a_shared_archive_is_read_once(monkeypatch, tmp_path, vault):
+        text = table("repo", "Lean") + table("other", "Noo", archive="Lean/Archive.md")
+        write_vault(monkeypatch, tmp_path, text)
+        assert read().notes["b-3"] == ["Lean/Archive"]
+
+
+    def test_what_cannot_be_read_is_named_and_the_rest_still_counts(monkeypatch, tmp_path, vault):
+        (vault / "Noo" / "Todo.md").unlink()
+        (vault / "Noo" / "Archive.md").write_bytes(b"- [x] \xff  [id:: b-1]\n")
+        found = read()
+        assert found.problems == [
+            "ids_unreadable: Noo/Todo: FileNotFoundError",
+            "ids_unreadable: Noo/Archive: UnicodeDecodeError",
+        ]
+        assert found.taken == {"b-3"}
+        broken = BOTH.replace("Noo/Archive.md", "../x.md") + "[board.third]\ntodo = 1\n"
+        write_vault(monkeypatch, tmp_path, broken)
+        first, second = read().problems
+        assert "bad_note_name" in first and "board.third needs exactly the keys" in second
+
+Run: `uv run pytest -q tests/test_board_todo.py tests/test_board_config.py tests/test_board_ids.py` —
+Expected: FAIL, 3 errors (`ModuleNotFoundError`: `lean_herdr.board.texts` and `lean_herdr.board.config`).
 
 ### Step 3 — texts and settings
 
@@ -715,8 +849,9 @@ Run: `uv run pytest -q tests/test_board_todo.py tests/test_board_config.py` — 
 
     from dataclasses import dataclass, fields
     from pathlib import Path
+    from typing import Any
 
-    from lean_herdr.board.vaultfs import inside
+    from lean_herdr.board.vaultfs import VaultError, inside
     from lean_herdr.settings import SettingsError, vault_dir, vault_tables
 
 
@@ -732,12 +867,8 @@ Run: `uv run pytest -q tests/test_board_todo.py tests/test_board_config.py` — 
     KEYS = tuple(f.name for f in fields(BoardPaths))
 
 
-    def board_paths(repo: str) -> BoardPaths | None:
-        """The board of `repo`. None: no vault, or no table for this repository.
-
-        A table that is there and wrong is a SettingsError. Only the board's own callers read it,
-        so it costs a warning and never a dispatch.
-        """
+    def _boards() -> tuple[Path, Path, dict[str, Any]] | None:
+        """The vault, its config.toml and every `[board.<repo>]` as it stands. None: no vault."""
         vault, tables = vault_dir(), vault_tables()
         if vault is None or tables is None:
             return None
@@ -745,9 +876,10 @@ Run: `uv run pytest -q tests/test_board_todo.py tests/test_board_config.py` — 
         boards = data.get("board", {})
         if not isinstance(boards, dict):
             raise SettingsError(f"{path}: board is not a table, but {type(boards).__name__}")
-        if repo not in boards:
-            return None
-        table = boards[repo]
+        return vault, path, boards
+
+
+    def _paths(vault: Path, path: Path, repo: str, table: object) -> BoardPaths:
         if not isinstance(table, dict) or set(table) != set(KEYS):
             raise SettingsError(f"{path}: board.{repo} needs exactly the keys {list(KEYS)}")
         for key, value in table.items():
@@ -758,7 +890,40 @@ Run: `uv run pytest -q tests/test_board_todo.py tests/test_board_config.py` — 
             raise SettingsError(f"{path}: board.{repo}: {list(KEYS)} must name different notes")
         return BoardPaths(**{key: inside(vault, "", value.split("/")) for key, value in table.items()})
 
-### Step 4 — the todo
+
+    def board_paths(repo: str) -> BoardPaths | None:
+        """The board of `repo`. None: no vault, or no table for this repository.
+
+        A table that is there and wrong is a SettingsError. Only the board's own callers read it,
+        so it costs a warning and never a dispatch.
+        """
+        found = _boards()
+        if found is None or repo not in found[2]:
+            return None
+        vault, path, boards = found
+        return _paths(vault, path, repo, boards[repo])
+
+
+    def other_boards(repo: str) -> tuple[Path, list[BoardPaths], list[str]]:
+        """The vault, the boards of all other repositories, and what is wrong with their tables.
+
+        Only for a `repo` that has a board itself.
+        """
+        found = _boards()
+        if found is None:
+            raise SettingsError("this machine names no vault")
+        vault, path, boards = found
+        others, broken = [], []
+        for name, table in boards.items():
+            if name == repo:
+                continue
+            try:
+                others.append(_paths(vault, path, name, table))
+            except (SettingsError, VaultError) as exc:
+                broken.append(str(exc))
+        return vault.resolve(), others, broken
+
+### Step 4 — the todo, and the ids of the vault
 
 `lean_herdr/board/todo.py`, new:
 
@@ -771,7 +936,8 @@ Run: `uv run pytest -q tests/test_board_todo.py tests/test_board_config.py` — 
     from __future__ import annotations
 
     import re
-    from collections.abc import Sequence
+    from collections import Counter
+    from collections.abc import Iterable, Iterator, Sequence
     from dataclasses import dataclass
 
     from lean_herdr.board.texts import texts
@@ -780,13 +946,14 @@ Run: `uv run pytest -q tests/test_board_todo.py tests/test_board_config.py` — 
     TAG = "#lh"
 
     _TASK = re.compile(r"([-*+] \[)(.)(\] )(.*)")
+    #: A task wherever the Tasks plugin sees one: below another one and in a quote as well.
+    _ANY_TASK = re.compile(r"[\s>]*(?:[-*+]|\d+[.)]) \[.\] .*")
     _ID = re.compile(r"\[id:: *([A-Za-z0-9-]+) *\]")
     _DEPENDS = re.compile(r"\[dependsOn:: *([^\]]*)\]")
     _FIELD = re.compile(r"\s*\[[A-Za-z][\w-]*:: *[^\[\]]*\]")
     _TAGGED = re.compile(rf"(?<!\S){TAG}(?!\S)")
     _HEADING = re.compile(r"(#{1,6}) +(.*?)\s*")
     _FENCE = re.compile(r"(`{3,}|~{3,})")
-    _LETTER = re.compile(r"([A-Za-z])\b")
 
 
     class TodoError(ValueError):
@@ -827,33 +994,23 @@ Run: `uv run pytest -q tests/test_board_todo.py tests/test_board_config.py` — 
             return self._newline.join(self._lines)
 
         def _parse(self) -> None:
-            self.cards: dict[str, Card] = {}
-            #: Ids that stand on more than one task: nobody can tell which one is meant.
-            self.duplicates: set[str] = set()
+            #: Every card of an id, in the note's order. More than one is a mistake of the human's.
+            self._twins: dict[str, list[Card]] = {}
             self._sections: list[tuple[int, str, int]] = []
-            fence = ""
-            for number, line in enumerate(self._lines):
-                opened = _FENCE.match(line)
-                if fence:
-                    closes = opened is not None and opened[1].startswith(fence)
-                    fence = "" if closes and not line.strip(fence[0] + " \t") else fence
-                    continue
-                if opened is not None:
-                    fence = opened[1]
-                    continue
+            for number, line in _outside_code(self._lines):
                 heading = _HEADING.fullmatch(line)
                 if heading is not None:
                     self._sections.append((len(heading[1]), heading[2], number))
                     continue
                 task = _TASK.fullmatch(line)
                 hit = _ID.search(task[4]) if task is not None else None
-                if task is None or hit is None:
-                    continue
-                if hit[1] in self.cards:
-                    self.duplicates.add(hit[1])
-                self.cards[hit[1]] = self._card(hit[1], task[2], task[4], number)
-            for task_id in self.duplicates:
-                del self.cards[task_id]
+                if task is not None and hit is not None:
+                    card = self._card(hit[1], task[2], task[4], number)
+                    self._twins.setdefault(hit[1], []).append(card)
+            self.cards: dict[str, Card] = {i: twins[0] for i, twins in self._twins.items()}
+            used = Counter(task_ids(self.text))
+            #: Cards whose id another task of this note carries too: nobody can tell which is meant.
+            self.duplicates: set[str] = {task_id for task_id in self.cards if used[task_id] > 1}
 
         def _card(self, task_id: str, mark: str, body: str, start: int) -> Card:
             end = start + 1
@@ -894,15 +1051,17 @@ Run: `uv run pytest -q tests/test_board_todo.py tests/test_board_config.py` — 
             self._parse()
 
         def tag(self, task_id: str) -> None:
-            """Set the tag behind the text and before the fields, unless the line carries it."""
-            line = self._line(task_id)
-            if _TAGGED.search(line):
-                return
-            first = _FIELD.search(line)
-            at = first.start() if first is not None else len(line)
-            self._lines[self.cards[task_id].start] = (
-                f"{line[:at].rstrip()} {TAG}  {line[at:].lstrip()}".rstrip()
-            )
+            """Set the tag behind the text and before the fields, unless the line carries it.
+
+            On every task with this id, like `put_lines`."""
+            for card in self._twins[task_id]:
+                line = self._lines[card.start]
+                if _TAGGED.search(line):
+                    continue
+                first = _FIELD.search(line)
+                at = first.start() if first is not None else len(line)
+                tagged = f"{line[:at].rstrip()} {TAG}  {line[at:].lstrip()}".rstrip()
+                self._lines[card.start] = tagged
             self._parse()
 
         def set_field(self, task_id: str, name: str, value: str) -> None:
@@ -923,7 +1082,10 @@ Run: `uv run pytest -q tests/test_board_todo.py tests/test_board_config.py` — 
             A line is ours when its text is exactly one we wrote. Whatever else stands there,
             a line that merely starts like ours included, belongs to the human.
             """
-            card = self.cards[task_id]
+            for twin in range(len(self._twins[task_id])):
+                self._put(self._twins[task_id][twin], old, new)
+
+        def _put(self, card: Card, old: Sequence[str], new: Sequence[str]) -> None:
             block = self._lines[card.start + 1 : card.end]
             ours = {f"- {text}" for text in (*old, *new)}
             wanted = [f"- {text}" for text in new]
@@ -950,18 +1112,18 @@ Run: `uv run pytest -q tests/test_board_todo.py tests/test_board_config.py` — 
                     return _Section(name, start, end)
             raise TodoError(f"unknown_section: {title!r} is no heading of the todo")
 
-        def next_id(self, section: str, taken: Sequence[str]) -> str:
+        def next_id(self, section: str, taken: Iterable[str], prefix: str | None = None) -> str:
             """The next free id of a section. `taken`: every id in use outside this note.
 
-            The section's own tasks name the prefix; without one the letter its heading starts
-            with does.
+            The section's own tasks name the prefix, unless the caller does.
             """
             found = self._section(section)
-            inside = [c.id for c in self.cards.values() if found.start < c.start < found.end]
-            letter = _LETTER.match(found.title)
-            prefix = inside[0].rpartition("-")[0] if inside else letter[1].lower() if letter else ""
-            if not prefix:
-                raise TodoError(f"no_id_prefix: no task of {section!r} carries an id")
+            if prefix is None:
+                inside = (c.id for c in self.cards.values() if found.start < c.start < found.end)
+                named = {task_id.rpartition("-")[0] for task_id in inside}
+                if len(named) != 1 or "" in named:
+                    raise TodoError(f"no_id_prefix: the ids of {section!r} name no single one")
+                (prefix,) = named
             numbers = [
                 int(number)
                 for name, _, number in (i.rpartition("-") for i in (*ids_in(self.text), *taken))
@@ -984,26 +1146,111 @@ Run: `uv run pytest -q tests/test_board_todo.py tests/test_board_config.py` — 
             return bool(self._lines[number].strip())
 
 
+    def _outside_code(lines: Iterable[str]) -> Iterator[tuple[int, str]]:
+        """The lines outside of code blocks, with their numbers."""
+        fence = ""
+        for number, line in enumerate(lines):
+            opened = _FENCE.match(line)
+            if fence:
+                closes = opened is not None and opened[1].startswith(fence)
+                fence = "" if closes and not line.strip(fence[0] + " \t") else fence
+            elif opened is not None:
+                fence = opened[1]
+            else:
+                yield number, line
+
+
+    def task_ids(text: str) -> list[str]:
+        """The id of every task of a note that carries one, subtasks included."""
+        rows = (line for _, line in _outside_code(text.splitlines()) if _ANY_TASK.fullmatch(line))
+        return [hit[1] for hit in map(_ID.search, rows) if hit is not None]
+
+
     def ids_in(text: str) -> list[str]:
         """Every id a note gives away, wherever it stands. Nothing else of the note leaves here."""
         return _ID.findall(text)
 
-Run: `uv run pytest -q tests/test_board_todo.py tests/test_board_config.py tests/test_vaultfs.py tests/test_overview.py tests/test_mirror.py tests/test_mirror_notes.py tests/test_vault_settings.py tests/test_manifest.py` —
+`lean_herdr/board/ids.py`, new:
+
+    """Which ids the vault has given away, over every board in it (spec 5.5).
+
+    The Tasks plugin knows no projects: an id on two tasks anywhere in the vault is one too many.
+    Ids and names of notes are all that leaves here, never a text out of an archive.
+    """
+
+    from __future__ import annotations
+
+    from dataclasses import dataclass, field
+    from pathlib import Path
+
+    from lean_herdr.board.config import BoardPaths, other_boards
+    from lean_herdr.board.todo import Todo, ids_in, task_ids
+
+
+    @dataclass
+    class VaultIds:
+        """The ids outside the todo at hand. That one is read again on every attempt to write."""
+
+        #: The todo at hand, as a note is named to the human.
+        own: str
+        #: An id, and the notes with a task that carries it.
+        notes: dict[str, list[str]] = field(default_factory=dict)
+        #: Every id that stands anywhere in them: a new one must not repeat any.
+        taken: set[str] = field(default_factory=set)
+        #: What could not be read. While there is one, no id is sure to be free.
+        problems: list[str] = field(default_factory=list)
+
+        def doubled(self, todo: Todo) -> dict[str, list[str]]:
+            """The todo's tasks whose id is not theirs alone, and the notes of the other ones."""
+            found = {}
+            for task_id in todo.cards:
+                own = [self.own] if task_id in todo.duplicates else []
+                if own or task_id in self.notes:
+                    found[task_id] = own + self.notes.get(task_id, [])
+            return found
+
+
+    def _name(path: Path, vault: Path) -> str:
+        return path.relative_to(vault).with_suffix("").as_posix()
+
+
+    def vault_ids(repo: str, paths: BoardPaths) -> VaultIds:
+        """Every todo and archive of the vault but the todo of `repo` itself."""
+        vault, others, broken = other_boards(repo)
+        found = VaultIds(own=_name(paths.todo, vault))
+        found.problems += [f"ids_unreadable: {text}" for text in broken]
+        notes = [paths.archive, *(note for other in others for note in (other.todo, other.archive))]
+        # Two boards may share an archive: once is enough, or each id in it would be double.
+        for note in dict.fromkeys(notes):
+            if note == paths.todo:
+                continue
+            name = _name(note, vault)
+            try:
+                text = note.read_text(encoding="utf-8")
+            except (OSError, UnicodeError) as exc:
+                found.problems.append(f"ids_unreadable: {name}: {type(exc).__name__}")
+                continue
+            found.taken.update(ids_in(text))
+            for task_id in dict.fromkeys(task_ids(text)):
+                found.notes.setdefault(task_id, []).append(name)
+        return found
+
+Run: `uv run pytest -q tests/test_board_todo.py tests/test_board_config.py tests/test_board_ids.py tests/test_vaultfs.py tests/test_overview.py tests/test_mirror.py tests/test_mirror_notes.py tests/test_vault_settings.py tests/test_manifest.py` —
 Expected: PASS.
 
-@call verify(lean_herdr/board/__init__.py lean_herdr/board/config.py lean_herdr/board/overview.py lean_herdr/board/texts.py lean_herdr/board/todo.py lean_herdr/board/vaultfs.py lean_herdr/cli.py lean_herdr/mirror/mirror.py lean_herdr/mirror/notes.py lean_herdr/settings.py lean_herdr/templates/notes/de.toml tests/test_board_config.py tests/test_board_todo.py tests/test_manifest.py tests/test_mirror.py tests/test_mirror_notes.py tests/test_overview.py tests/test_vaultfs.py)
-@call gate(lean_herdr/board/__init__.py lean_herdr/board/config.py lean_herdr/board/overview.py lean_herdr/board/texts.py lean_herdr/board/todo.py lean_herdr/board/vaultfs.py lean_herdr/cli.py lean_herdr/mirror/mirror.py lean_herdr/mirror/notes.py lean_herdr/settings.py tests/test_board_config.py tests/test_board_todo.py tests/test_manifest.py tests/test_mirror.py tests/test_mirror_notes.py tests/test_overview.py tests/test_vaultfs.py)
+@call verify(lean_herdr/board/__init__.py lean_herdr/board/config.py lean_herdr/board/ids.py lean_herdr/board/overview.py lean_herdr/board/texts.py lean_herdr/board/todo.py lean_herdr/board/vaultfs.py lean_herdr/cli.py lean_herdr/mirror/mirror.py lean_herdr/mirror/notes.py lean_herdr/settings.py lean_herdr/templates/notes/de.toml tests/test_board_config.py tests/test_board_ids.py tests/test_board_todo.py tests/test_manifest.py tests/test_mirror.py tests/test_mirror_notes.py tests/test_overview.py tests/test_vaultfs.py)
+@call gate(lean_herdr/board/__init__.py lean_herdr/board/config.py lean_herdr/board/ids.py lean_herdr/board/overview.py lean_herdr/board/texts.py lean_herdr/board/todo.py lean_herdr/board/vaultfs.py lean_herdr/cli.py lean_herdr/mirror/mirror.py lean_herdr/mirror/notes.py lean_herdr/settings.py tests/test_board_config.py tests/test_board_ids.py tests/test_board_todo.py tests/test_manifest.py tests/test_mirror.py tests/test_mirror_notes.py tests/test_overview.py tests/test_vaultfs.py)
 4. Run: `uv run ruff format --check` — Expected: clean.
 5. Run: `uv run ty check` — Expected: `All checks passed!`
 6. Stage the paths of the commit below, then run `uv run pytest -q tests/test_language.py` — Expected:
    PASS. It reads only files git knows, so a new file counts only once it is staged.
 7. Run: `uv run python .lean-ctx/lean-herdr/.tmp-loc.py` (from the constraints; create it if it is not
    there) — Expected: no number above 800.
-@call commit("lean_herdr/board/__init__.py lean_herdr/board/config.py lean_herdr/board/overview.py lean_herdr/board/texts.py lean_herdr/board/todo.py lean_herdr/board/vaultfs.py lean_herdr/cli.py lean_herdr/mirror/mirror.py lean_herdr/mirror/notes.py lean_herdr/settings.py lean_herdr/templates/notes/de.toml tests/test_board_config.py tests/test_board_todo.py tests/test_manifest.py tests/test_mirror.py tests/test_mirror_notes.py tests/test_overview.py tests/test_vaultfs.py", "feat(board): read and write the todo as cards")
+@call commit("lean_herdr/board/__init__.py lean_herdr/board/config.py lean_herdr/board/ids.py lean_herdr/board/overview.py lean_herdr/board/texts.py lean_herdr/board/todo.py lean_herdr/board/vaultfs.py lean_herdr/cli.py lean_herdr/mirror/mirror.py lean_herdr/mirror/notes.py lean_herdr/settings.py lean_herdr/templates/notes/de.toml tests/test_board_config.py tests/test_board_ids.py tests/test_board_todo.py tests/test_manifest.py tests/test_mirror.py tests/test_mirror_notes.py tests/test_overview.py tests/test_vaultfs.py", "feat(board): read and write the todo as cards")
 @phase-end
 
 @phase "task-2"
-@call route(implement, core, "lean_herdr/board/board.py lean_herdr/board/columns.py lean_herdr/board/memory.py lean_herdr/board/runs.py lean_herdr/plan/plancmd.py lean_herdr/templates/notes/de.toml tests/test_board.py tests/test_board_columns.py tests/test_board_runs.py")
+@call route(implement, core, "lean_herdr/board/columns.py lean_herdr/board/memory.py lean_herdr/board/runs.py lean_herdr/plan/plancmd.py lean_herdr/templates/notes/de.toml tests/test_board_columns.py tests/test_board_runs.py")
 ## Task 2: Columns, conditions, state and history
 
 **Files:** create `columns.py`, `runs.py`, `memory.py` and two test files, modify `plancmd.py` and `de.toml`.
@@ -1015,7 +1262,8 @@ Expected: PASS.
 - `board/columns.py`: the marks `OPEN` … `DROPPED`, `COLUMNS`, `DECISION`, `title(mark)`, `mark_of(name)`,
   `Run(slug, target, phase, question, trouble, remote)`, `Change(task, old, new, trigger, reason)`,
   `missing(card, mark, cards, run) -> str | None`, `move(todo, id, mark, *, today)`, `entry_of(mark)`,
-  `settle(todo, memory, runs, *, unknown=(), today) -> list[Change]`
+  `settle(todo, memory, runs, *, unknown=(), doubled=None, today) -> list[Change]`; `doubled` maps an id
+  to the notes of its other tasks, as `VaultIds.doubled` answers it
 - `board/runs.py`: `read_runs(views, data, *, root, runner) -> Runs` with `by_task`, `unknown`, `warnings`,
   `open_tasks`; `question_of(view)`, `trouble_of(view)`
 - `board/memory.py`: `load(home)`, `save(home, memory)`, `record(home, changes)`, `history(home, id)`
@@ -1044,6 +1292,7 @@ Blocks marked "new" are the whole file, indented by four spaces here.
         WORKING,
         Run,
         mark_of,
+        move,
         settle,
         title,
     )
@@ -1239,6 +1488,14 @@ Blocks marked "new" are the whole file, indented by four spaces here.
             assert board.mark() == mark
 
 
+    def test_the_date_goes_with_the_column():
+        todo = Todo(card(OPEN))
+        move(todo, "b-1", DONE, today=DAY)
+        assert todo.text == card(DONE, fields=f"  [completion:: {DAY}]")
+        move(todo, "b-1", OPEN, today=DAY)
+        assert todo.text == card(OPEN)
+
+
     def test_question_and_trouble_come_and_go_and_the_humans_lines_stay():
         mine = ("Lauf by hand", "mine")
         board = Board(card(WORKING, "b-1", *mine))
@@ -1257,6 +1514,42 @@ Blocks marked "new" are the whole file, indented by four spaces here.
         board.drag(PREPUSH, "ent-4")
         assert board.settle({"ent-4": run(WORKING)}) == []
         assert board.text == "- [p] Hooks #lh  [id:: ent-4]\n" and board.memory == {}
+
+
+    def double(*notes, trouble=""):
+        text = trouble + WORDS["trouble"]["double"].format(notes=", ".join(notes))
+        return WORDS["line"]["trouble"].format(text=text)
+
+
+    def test_a_doubled_id_stops_every_move_until_it_is_single_again():
+        board = Board(card(OPEN))
+        board.settle()
+        both = {"b-1": ["Noo/Todo", "Noo/Archive"]}
+        assert board.settle({"b-1": run(WORKING, trouble="gone")}, doubled=both) == []
+        told = double("Noo/Todo", "Noo/Archive", trouble="gone; ")
+        assert board.text == card(OPEN, "b-1", ran(), told)
+        board.drag(PREPUSH)
+        assert board.settle(doubled=both) == [] and board.mark() == PREPUSH, "not sent back either"
+        assert board.settle({"b-1": run(PREPUSH)}) == [("b-1", OPEN, PREPUSH, HAND)]
+        assert board.text == card(PREPUSH, "b-1", ran())
+
+
+    def test_a_card_first_seen_with_a_doubled_id_is_taken_over_as_it_is_afterwards():
+        """Two tasks of one note: whichever keeps the id, its column is no move by hand."""
+        board = Board(card(OPEN) + card(PREPUSH))
+        assert board.settle(doubled={"b-1": ["Lean/Todo"]}) == []
+        line = double("Lean/Todo")
+        assert board.text == card(OPEN, "b-1", line) + card(PREPUSH, "b-1", line)
+        board.text = card(PREPUSH, "b-1", line)
+        assert board.settle() == [] and board.text == card(PREPUSH)
+
+
+    def test_a_decision_with_a_doubled_id_says_so_and_nothing_more():
+        board = Board(card(OPEN, "ent-4"))
+        board.settle({"ent-4": run(WORKING)}, doubled={"ent-4": ["Noo/Todo"]})
+        assert board.text == card(OPEN, "ent-4", double("Noo/Todo"))
+        board.settle()
+        assert board.text == card(OPEN, "ent-4") and board.memory == {}
 
 
     def test_a_run_that_gives_no_answer_leaves_its_cards_alone():
@@ -1500,6 +1793,7 @@ Run: `uv run pytest -q tests/test_board_columns.py tests/test_board_runs.py` —
     +gone = "Agent {agent} ist verschwunden"
     +failed = "Auftrag fehlgeschlagen: {text}"
     +escalate = "Eskalation: {reason}"
+    +double = "ID doppelt, auch in {notes}"
     +
     +# What a column still asks of a card.
     +[missing]
@@ -1536,7 +1830,7 @@ Run: `uv run pytest -q tests/test_board_columns.py tests/test_board_runs.py` —
 
     from __future__ import annotations
 
-    from collections.abc import Collection, Mapping
+    from collections.abc import Collection, Mapping, Sequence
     from dataclasses import dataclass
     from typing import Any
 
@@ -1647,19 +1941,25 @@ Run: `uv run pytest -q tests/test_board_columns.py tests/test_board_runs.py` —
 
 
     def move(todo: Todo, task_id: str, mark: str, *, today: str) -> None:
-        """Set the mark. On done the date comes with it, unless the task has one."""
+        """Set the mark. The date of completion comes with done, unless the task has one, and
+        goes with it."""
+        left = todo.cards[task_id].mark
         todo.set_mark(task_id, mark)
         if mark == DONE:
             todo.set_field(task_id, "completion", today)
+        elif left == DONE:
+            todo.drop_field(task_id, "completion")
 
 
-    def entry_of(mark: str) -> dict[str, Any]:
+    def entry_of(mark: str | None) -> dict[str, Any]:
         """What the memory keeps of a card: its column, its run's last state, the lines we wrote
-        below it, and the column it was sent back from."""
+        below it, and the column it was sent back from. No column: nobody has judged it yet."""
         return {"mark": mark, "run": None, "lines": [], "back": None}
 
 
-    def _by_hand(todo: Todo, card: Card, entry: dict[str, Any], run: Run | None) -> list[Change]:
+    def _by_hand(
+        todo: Todo, card: Card, entry: dict[str, Any], run: Run | None, *, today: str
+    ) -> list[Change]:
         """Rule 1: somebody moved the card. It stays, or it comes back with the reason."""
         trigger, before = texts()["trigger"], entry["mark"]
         lack = missing(card, card.mark, todo.cards, run)
@@ -1667,23 +1967,27 @@ Run: `uv run pytest -q tests/test_board_columns.py tests/test_board_runs.py` —
         if lack is None:
             entry.update(mark=card.mark, back=None)
             return [moved]
-        todo.set_mark(card.id, before)
-        if card.mark == DONE:
-            # The Tasks plugin dates a card it moves to done. The move is undone, date and all.
-            todo.drop_field(card.id, "completion")
+        # The Tasks plugin dates a card dragged to done: the move is undone, date and all.
+        move(todo, card.id, before, today=today)
         entry["back"] = card.mark
         return [moved, Change(card.id, card.mark, before, trigger["self"], lack)]
 
 
-    def _lines(todo: Todo, card: Card, entry: dict[str, Any], run: Run | None) -> list[str]:
+    def _lines(
+        todo: Todo, card: Card, entry: dict[str, Any], run: Run | None, others: Sequence[str]
+    ) -> list[str]:
         """What we have to say below the card, at most these four lines (spec 5.3)."""
         words, lines = texts()["line"], []
+        # One line of trouble for both kinds of it.
+        troubles = [] if run is None or run.trouble is None else [run.trouble]
+        if others:
+            troubles.append(texts()["trouble"]["double"].format(notes=", ".join(others)))
         if run is not None:
             lines.append(words["run"].format(run=run.slug, phase=run.phase))
             if run.question is not None:
                 lines.append(words["question"].format(text=run.question))
-            if run.trouble is not None:
-                lines.append(words["trouble"].format(text=run.trouble))
+        if troubles:
+            lines.append(words["trouble"].format(text="; ".join(troubles)))
         if entry["back"] is not None:
             lack = missing(card, entry["back"], todo.cards, run)
             if lack is None:
@@ -1693,47 +1997,63 @@ Run: `uv run pytest -q tests/test_board_columns.py tests/test_board_runs.py` —
         return lines
 
 
+    def _moves(
+        todo: Todo, card: Card, entry: dict[str, Any], run: Run | None, *, today: str
+    ) -> list[Change]:
+        """The rules of spec 5.2 in their order, for one card."""
+        changes: list[Change] = []
+        state = None if run is None else [run.slug, run.target]
+        if entry["mark"] is None:
+            # Taken over as it stands. An open run is news all the same, or a task written right
+            # before its run's first order would never leave its column.
+            entry["mark"] = card.mark
+            if run is not None and run.target in (ACCEPTANCE, DONE):
+                entry["run"] = state
+        elif card.mark != entry["mark"]:
+            changes += _by_hand(todo, card, entry, run, today=today)
+        # A run that cannot be found this time keeps its last state: found again, it is no news.
+        if run is not None and state != entry["run"]:
+            for mark in _follow(entry["mark"], entry["run"], run):
+                reason = texts()["reason"]["run"].format(run=run.slug, phase=run.phase)
+                changes.append(Change(card.id, entry["mark"], mark, texts()["trigger"]["self"], reason))
+                move(todo, card.id, mark, today=today)
+                entry.update(mark=mark, back=None)
+            entry["run"] = state
+        return changes
+
+
     def settle(
         todo: Todo,
         memory: dict[str, dict[str, Any]],
         runs: Mapping[str, Run],
         *,
         unknown: Collection[str] = (),
+        doubled: Mapping[str, Sequence[str]] | None = None,
         today: str,
     ) -> list[Change]:
         """One pass over every card: `todo` and `memory` are brought up to date in place.
 
         `runs` maps a task to its newest run. `unknown` are tasks whose run could not be read:
-        they keep their column and their lines until it can.
+        they keep their column and their lines until it can. `doubled` are tasks whose id another
+        task carries too, with the notes it stands in: nobody can tell which one a run or a move
+        means, so they stay where they are, and what happened meanwhile is judged afterwards.
         """
         changes: list[Change] = []
-        trigger = texts()["trigger"]
         for task_id in list(todo.cards):
             todo.tag(task_id)
-            if task_id.startswith(DECISION) or task_id in unknown:
+            if task_id in unknown:
                 continue
-            card, run = todo.cards[task_id], runs.get(task_id)
-            state = None if run is None else [run.slug, run.target]
-            entry = memory.get(task_id)
-            if entry is None:
-                # Taken over as it stands. An open run is news all the same, or a task written
-                # right before its run's first order would never leave its column.
-                entry = memory[task_id] = entry_of(card.mark)
-                if run is not None and run.target in (ACCEPTANCE, DONE):
-                    entry["run"] = state
-            elif card.mark != entry["mark"]:
-                changes += _by_hand(todo, card, entry, run)
-            # A run that cannot be found this time keeps its last state: found again, it is no news.
-            if run is not None and state != entry["run"]:
-                for mark in _follow(entry["mark"], entry["run"], run):
-                    reason = texts()["reason"]["run"].format(run=run.slug, phase=run.phase)
-                    changes.append(Change(task_id, entry["mark"], mark, trigger["self"], reason))
-                    move(todo, task_id, mark, today=today)
-                    entry.update(mark=mark, back=None)
-                entry["run"] = state
-            lines = _lines(todo, todo.cards[task_id], entry, run)
+            decision = task_id.startswith(DECISION)
+            run = None if decision else runs.get(task_id)
+            others = (doubled or {}).get(task_id, ())
+            entry = memory.setdefault(task_id, entry_of(None))
+            if not decision and not others:
+                changes += _moves(todo, todo.cards[task_id], entry, run, today=today)
+            lines = _lines(todo, todo.cards[task_id], entry, run, others)
             todo.put_lines(task_id, entry["lines"], lines)
             entry["lines"] = lines
+            if decision and not lines:
+                del memory[task_id]
         return changes
 
 `lean_herdr/board/memory.py`, new:
@@ -2055,29 +2375,30 @@ Run: `uv run pytest -q tests/test_board_columns.py tests/test_board_runs.py` —
 Run: `uv run pytest -q tests/test_board_columns.py tests/test_board_runs.py tests/test_plancmd.py` —
 Expected: PASS.
 
-@call verify(lean_herdr/board/board.py lean_herdr/board/columns.py lean_herdr/board/memory.py lean_herdr/board/runs.py lean_herdr/plan/plancmd.py lean_herdr/templates/notes/de.toml tests/test_board.py tests/test_board_columns.py tests/test_board_runs.py)
-@call gate(lean_herdr/board/board.py lean_herdr/board/columns.py lean_herdr/board/memory.py lean_herdr/board/runs.py lean_herdr/plan/plancmd.py tests/test_board.py tests/test_board_columns.py tests/test_board_runs.py)
+@call verify(lean_herdr/board/columns.py lean_herdr/board/memory.py lean_herdr/board/runs.py lean_herdr/plan/plancmd.py lean_herdr/templates/notes/de.toml tests/test_board_columns.py tests/test_board_runs.py)
+@call gate(lean_herdr/board/columns.py lean_herdr/board/memory.py lean_herdr/board/runs.py lean_herdr/plan/plancmd.py tests/test_board_columns.py tests/test_board_runs.py)
 4. Run: `uv run ruff format --check` — Expected: clean.
 5. Run: `uv run ty check` — Expected: `All checks passed!`
 6. Stage the paths of the commit below, then run `uv run pytest -q tests/test_language.py` — Expected:
    PASS. It reads only files git knows, so a new file counts only once it is staged.
 7. Run: `uv run python .lean-ctx/lean-herdr/.tmp-loc.py` (from the constraints; create it if it is not
    there) — Expected: no number above 800.
-@call commit("lean_herdr/board/board.py lean_herdr/board/columns.py lean_herdr/board/memory.py lean_herdr/board/runs.py lean_herdr/plan/plancmd.py lean_herdr/templates/notes/de.toml tests/test_board.py tests/test_board_columns.py tests/test_board_runs.py", "feat(board): settle the cards by their runs")
+@call commit("lean_herdr/board/columns.py lean_herdr/board/memory.py lean_herdr/board/runs.py lean_herdr/plan/plancmd.py lean_herdr/templates/notes/de.toml tests/test_board_columns.py tests/test_board_runs.py", "feat(board): settle the cards by their runs")
 @phase-end
 
 @phase "task-3"
-@call route(implement, core, "INSTALL.md lean_herdr/board/board.py lean_herdr/board/columns.py lean_herdr/board/hooks.py lean_herdr/board/solo.py lean_herdr/cli.py lean_herdr/templates/notes/de.toml tests/test_board.py tests/test_board_hooks.py")
+@call route(implement, core, "INSTALL.md lean_herdr/board/board.py lean_herdr/cli.py lean_herdr/templates/notes/de.toml tests/test_board.py")
 ## Task 3: The commands board sync, show, move and add
 
-**Files:** create `board.py` and its test file, modify `columns.py`, `de.toml`, `cli.py`, `INSTALL.md`.
+**Files:** create `board.py` and its test file, modify `de.toml`, `cli.py`, `INSTALL.md`.
 
 **Interfaces — Consumes:** everything tasks 1 and 2 produce.
 
 **Interfaces — Produces:** in `board/board.py`
 `run_board(act=None, *, root, herdr=None, only=None, runner) -> dict | None` (None: no board; `only`: the
 slug whose run warnings the answer carries), `main(argv) -> int`. `lean-herdr board` takes the place of
-`lean-herdr mirror` among the ten verbs; the mirror itself keeps running until task 4.
+`lean-herdr mirror` among the ten verbs; the mirror itself keeps running until task 4. The lock lies in
+`<data>/lean-herdr/`, above the projects' own directories, so one lock serves them all.
 
 Blocks marked "diff" show `-` lines to replace, `+` lines to write and unmarked lines as context.
 A `~~` line only says where the next change sits; neither it nor the first column goes into the file.
@@ -2304,11 +2625,71 @@ Blocks marked "new" are the whole file, indented by four spaces here.
         assert answer["ok"] is False and answer["error"].startswith(error)
 
 
-    def test_add_needs_the_archive_and_creates_none(todo, say):
-        archive = todo.with_name("Archive.md")
-        archive.unlink()
-        answer = say("add", "--section", "B Surface", "--title", "t", "--done-when", "d")
-        assert answer["error"].startswith("archive_unreadable: ") and not archive.exists()
+    OTHER = TABLE.replace("repo", "other").replace("Lean/", "Noo/")
+    NEW = ("add", "--section", "B Surface", "--title", "t", "--done-when", "d")
+
+
+    @pytest.fixture
+    def other(monkeypatch, tmp_path, root):
+        """A second project's todo in the same vault."""
+        write_vault(monkeypatch, tmp_path, TABLE + OTHER)
+        folder = tmp_path / "vault" / "Noo"
+        folder.mkdir()
+        (folder / "Todo.md").write_text("- [ ] theirs  [id:: b-11]\n", encoding="utf-8")
+        (folder / "Archive.md").write_text("- [x] secret  [id:: b-12]\n", encoding="utf-8")
+        return folder / "Todo.md"
+
+
+    @pytest.mark.parametrize("note", ["Lean/Archive", "Noo/Todo", "Noo/Archive"])
+    def test_a_note_that_cannot_be_read_warns_a_pass_and_stops_add(tmp_path, todo, other, say, note):
+        path = tmp_path / "vault" / f"{note}.md"
+        path.unlink()
+        problem = f"ids_unreadable: {note}: FileNotFoundError"
+        synced = say("sync")
+        assert synced["ok"] is True and synced["warnings"] == [problem]
+        before = todo.read_text(encoding="utf-8")
+        answer = say(*NEW)
+        assert (answer["ok"], answer["error"]) == (False, problem)
+        assert todo.read_text(encoding="utf-8") == before and not path.exists()
+
+
+    def test_add_counts_every_board_of_the_vault_and_takes_a_prefix(todo, other, say):
+        assert say(*NEW)["id"] == "b-13"
+        text = todo.read_text(encoding="utf-8")
+        todo.write_text(text + "\n## Later\n", encoding="utf-8")
+        later = ("add", "--section", "Later", *NEW[3:])
+        assert say(*later)["error"].startswith("no_id_prefix: ")
+        assert say(*later, "--prefix", "b")["id"] == "b-14"
+        assert say(*later)["id"] == "b-15", "now the section tells"
+        assert say(*later, "--prefix", "b-1")["error"].startswith("usage_error: --prefix ")
+
+
+    def test_a_doubled_id_is_told_and_moved_by_nobody(root, todo, other, say):
+        theirs = other.read_text(encoding="utf-8") + "- [ ] same  [id:: b-1]\n"
+        other.write_text(theirs, encoding="utf-8")
+        order(state_dir(root), "o-1", "plan", spec=SPEC)
+        answer = run_board(root=root, only="other", runner=git())
+        double = "duplicate_id: b-1: Lean/Todo, Noo/Todo"
+        assert answer == {"ok": True, "moved": [], "warnings": [double]}
+        text = WORDS["trouble"]["double"].format(notes="Noo/Todo")
+        line = WORDS["line"]["trouble"].format(text=text)
+        assert line in todo.read_text(encoding="utf-8") and cards(todo)["b-1"].mark == OPEN
+        assert say("move", "b-1", "working", "--reason", "x")["error"] == double
+        assert other.read_text(encoding="utf-8") == theirs, "only the own todo is written"
+        other.write_text(theirs.replace("b-1]", "b-10]"), encoding="utf-8")
+        answer = run_board(root=root, only="other", runner=git())
+        assert answer is not None and [m["to"] for m in answer["moved"]] == [title(WORKING)]
+        assert line not in todo.read_text(encoding="utf-8")
+
+
+    def test_two_projects_wait_for_the_same_lock(monkeypatch, root, other):
+        second = root.with_name("other")
+        second.mkdir()
+        seen, real = [], module.vault_lock
+        monkeypatch.setattr(module, "vault_lock", lambda path: (seen.append(path), real(path))[1])
+        for repo in (root, second):
+            run_board(root=repo, runner=git())
+        assert len(seen) == 2 and seen[0] == seen[1]
 
 
     def test_what_the_human_types_meanwhile_survives(monkeypatch, root, todo):
@@ -2329,55 +2710,11 @@ Blocks marked "new" are the whole file, indented by four spaces here.
 
 Run: `uv run pytest -q tests/test_board.py` — Expected: FAIL, 1 error (`ImportError`: `board`).
 
-### Step 2 — the date goes with the column
-
-`lean_herdr/board/columns.py`, diff:
-
-    ~~ line 117 before this task
-
-     def move(todo: Todo, task_id: str, mark: str, *, today: str) -> None:
-    -    """Set the mark. On done the date comes with it, unless the task has one."""
-    +    """Set the mark. The date of completion comes with done, unless the task has one, and
-    +    goes with it."""
-    +    left = todo.cards[task_id].mark
-         todo.set_mark(task_id, mark)
-         if mark == DONE:
-             todo.set_field(task_id, "completion", today)
-    +    elif left == DONE:
-    +        todo.drop_field(task_id, "completion")
-
-
-    ~~ line 129 before this task
-
-
-    -def _by_hand(todo: Todo, card: Card, entry: dict[str, Any], run: Run | None) -> list[Change]:
-    +def _by_hand(
-    +    todo: Todo, card: Card, entry: dict[str, Any], run: Run | None, *, today: str
-    +) -> list[Change]:
-         """Rule 1: somebody moved the card. It stays, or it comes back with the reason."""
-         trigger, before = texts()["trigger"], entry["mark"]
-    ~~ line 137 before this task
-             entry.update(mark=card.mark, back=None)
-             return [moved]
-    -    todo.set_mark(card.id, before)
-    -    if card.mark == DONE:
-    -        # The Tasks plugin dates a card it moves to done. The move is undone, date and all.
-    -        todo.drop_field(card.id, "completion")
-    +    # The Tasks plugin dates a card dragged to done: the move is undone, date and all.
-    +    move(todo, card.id, before, today=today)
-         entry["back"] = card.mark
-         return [moved, Change(card.id, card.mark, before, trigger["self"], lack)]
-    ~~ line 192 before this task
-                     entry["run"] = state
-             elif card.mark != entry["mark"]:
-    -            changes += _by_hand(todo, card, entry, run)
-    +            changes += _by_hand(todo, card, entry, run, today=today)
-             # A run that cannot be found this time keeps its last state: found again, it is no news.
-             if run is not None and state != entry["run"]:
+### Step 2 — the word for a new task
 
 `lean_herdr/templates/notes/de.toml`, diff:
 
-    ~~ line 61 before this task
+    ~~ line 62 before this task
      [reason]
      run = "Lauf {run}: {phase}"
     +added = "angelegt"
@@ -2398,6 +2735,7 @@ Run: `uv run pytest -q tests/test_board.py` — Expected: FAIL, 1 error (`Import
 
     import argparse
     import json
+    import re
     import subprocess
     import sys
     from collections.abc import Callable
@@ -2423,10 +2761,11 @@ Run: `uv run pytest -q tests/test_board.py` — Expected: FAIL, 1 error (`Import
         title,
     )
     from lean_herdr.board.config import BoardPaths, board_paths
+    from lean_herdr.board.ids import VaultIds, vault_ids
     from lean_herdr.board.overview import OrderView, all_views
     from lean_herdr.board.runs import Runs, read_runs
     from lean_herdr.board.texts import clean, texts
-    from lean_herdr.board.todo import Todo, TodoError, ids_in
+    from lean_herdr.board.todo import Todo, TodoError
     from lean_herdr.board.vaultfs import VaultError, vault_lock, write_note
     from lean_herdr.orders.orderlog import OrderLogError, state_dir
     from lean_herdr.settings import SettingsError, project_settings
@@ -2445,11 +2784,12 @@ Run: `uv run pytest -q tests/test_board.py` — Expected: FAIL, 1 error (`Import
     class Pass:
         """One pass while it runs. `todo` and `memory` are fresh on every attempt to write."""
 
-        paths: BoardPaths
+        ids: VaultIds
         runs: Runs
         today: str
         todo: Todo = field(default_factory=lambda: Todo(""))
         memory: dict[str, dict[str, Any]] = field(default_factory=dict)
+        doubled: dict[str, list[str]] = field(default_factory=dict)
         changes: list[Change] = field(default_factory=list)
 
 
@@ -2468,9 +2808,16 @@ Run: `uv run pytest -q tests/test_board.py` — Expected: FAIL, 1 error (`Import
         found = [text for slug, text in state.runs.warnings if only in (None, slug)]
         for slug, tasks in state.runs.open_tasks.items():
             if only in (None, slug):
-                known = state.todo.cards.keys() | state.todo.duplicates
-                found += [f"unknown_task: {slug}: {t}" for t in tasks if t not in known]
-        return found + [f"duplicate_id: {task}" for task in sorted(state.todo.duplicates)]
+                found += [f"unknown_task: {slug}: {t}" for t in tasks if t not in state.todo.cards]
+        # First of all what no run is to blame for: nothing else tells the human.
+        twice = [_double(state, task_id) for task_id in state.doubled]
+        return [*twice, *state.ids.problems, *found]
+
+
+    def _double(state: Pass, task_id: str) -> str:
+        """The warning, and the refusal of a move: the id and every note it stands in."""
+        notes = dict.fromkeys([state.ids.own, *state.doubled[task_id]])
+        return f"duplicate_id: {task_id}: {', '.join(notes)}"
 
 
     def update_todo(
@@ -2489,7 +2836,7 @@ Run: `uv run pytest -q tests/test_board.py` — Expected: FAIL, 1 error (`Import
         the note says, and the next pass takes it for a move by hand that lacks nothing.
         """
         state = Pass(
-            paths=paths,
+            ids=vault_ids(root.name, paths),
             runs=read_runs(views, project_settings(root), root=root, runner=runner),
             today=datetime.now().astimezone().date().isoformat(),
         )
@@ -2500,11 +2847,13 @@ Run: `uv run pytest -q tests/test_board.py` — Expected: FAIL, 1 error (`Import
             if old is None:
                 raise VaultError(f"todo_missing: {paths.todo}")
             state.todo, state.memory = Todo(old), memory.load(home)
+            state.doubled = state.ids.doubled(state.todo)
             state.changes = settle(
                 state.todo,
                 state.memory,
                 state.runs.by_task,
                 unknown=state.runs.unknown,
+                doubled=state.doubled,
                 today=state.today,
             )
             answer = act(state) if act is not None else {"ok": True}
@@ -2536,7 +2885,8 @@ Run: `uv run pytest -q tests/test_board.py` — Expected: FAIL, 1 error (`Import
             return None
         orders_dir = state_dir(root)
         home = orders_dir.parent
-        with vault_lock(home):
+        # One lock for all projects: no other one gives out an id between our look and our write.
+        with vault_lock(home.parent):
             # Read under the lock: whoever writes last writes the newest state.
             views = all_views(orders_dir=orders_dir, herdr=herdr)
             return update_todo(paths, views, act, root=root, home=home, only=only, runner=runner)
@@ -2556,6 +2906,8 @@ Run: `uv run pytest -q tests/test_board.py` — Expected: FAIL, 1 error (`Import
             if card is None or task_id in state.runs.unknown:
                 code = "unknown_task" if card is None else "run_unknown"
                 return {"ok": False, "error": f"{code}: {task_id}"}
+            if task_id in state.doubled:
+                return {"ok": False, "error": _double(state, task_id)}
             run = state.runs.by_task.get(task_id)
             lack = None if mark == DROPPED else missing(card, mark, state.todo.cards, run)
             if lack is not None:
@@ -2582,17 +2934,15 @@ Run: `uv run pytest -q tests/test_board.py` — Expected: FAIL, 1 error (`Import
         return act
 
 
-    def add_card(section: str, name: str, done_when: str) -> Act:
-        """`board add`: an open task with the next free id of its section."""
+    def add_card(section: str, name: str, done_when: str, prefix: str | None = None) -> Act:
+        """`board add`: an open task with the next id that is free in the whole vault."""
 
         def act(state: Pass) -> dict[str, Any]:
+            if state.ids.problems:
+                # An id in there could be given out twice.
+                return {"ok": False, "error": "; ".join(state.ids.problems)}
             try:
-                archive = state.paths.archive.read_text(encoding="utf-8")
-            except OSError as exc:
-                # Without it an id could be given out twice.
-                return {"ok": False, "error": f"archive_unreadable: {exc}"}
-            try:
-                task_id = state.todo.next_id(section, (*ids_in(archive), *state.memory))
+                task_id = state.todo.next_id(section, (*state.ids.taken, *state.memory), prefix)
                 state.todo.add(section, task_id, name, done_when)
             except TodoError as exc:
                 return {"ok": False, "error": str(exc)}
@@ -2615,8 +2965,8 @@ Run: `uv run pytest -q tests/test_board.py` — Expected: FAIL, 1 error (`Import
         except OSError as exc:
             return {"ok": False, "error": f"todo_unreadable: {exc}"}
         card = todo.cards.get(task_id)
-        if card is None:
-            code = "duplicate_id" if task_id in todo.duplicates else "unknown_task"
+        if card is None or task_id in todo.duplicates:
+            code = "unknown_task" if card is None else "duplicate_id"
             return {"ok": False, "error": f"{code}: {task_id}"}
         orders_dir = state_dir(root)
         runs = read_runs(
@@ -2654,6 +3004,7 @@ Run: `uv run pytest -q tests/test_board.py` — Expected: FAIL, 1 error (`Import
         add.add_argument("--section", required=True, help="the heading it goes under, as it stands")
         add.add_argument("--title", required=True)
         add.add_argument("--done-when", required=True)
+        add.add_argument("--prefix", help="the letters of the id, if the section's tasks do not tell")
         return p
 
 
@@ -2677,7 +3028,9 @@ Run: `uv run pytest -q tests/test_board.py` — Expected: FAIL, 1 error (`Import
             act = move_card(args.id, args.column, args.reason)
         elif args.command == "add":
             name, done_when = _plain("--title", args.title), _plain("--done-when", args.done_when)
-            act = add_card(args.section, name, done_when)
+            if args.prefix is not None and not re.fullmatch(r"[A-Za-z]+", args.prefix):
+                raise UsageError("--prefix takes letters alone")
+            act = add_card(args.section, name, done_when, args.prefix)
         answer = run_board(act, root=root)
         if answer is not None:
             return answer
@@ -2742,25 +3095,26 @@ Run: `uv run pytest -q tests/test_board.py` — Expected: FAIL, 1 error (`Import
 Run: `uv run pytest -q tests/test_board.py tests/test_board_columns.py tests/test_cli.py tests/test_config_files.py` —
 Expected: PASS.
 
-@call verify(INSTALL.md lean_herdr/board/board.py lean_herdr/board/columns.py lean_herdr/board/hooks.py lean_herdr/board/solo.py lean_herdr/cli.py lean_herdr/templates/notes/de.toml tests/test_board.py tests/test_board_hooks.py)
-@call gate(lean_herdr/board/board.py lean_herdr/board/columns.py lean_herdr/board/hooks.py lean_herdr/board/solo.py lean_herdr/cli.py tests/test_board.py tests/test_board_hooks.py)
+@call verify(INSTALL.md lean_herdr/board/board.py lean_herdr/cli.py lean_herdr/templates/notes/de.toml tests/test_board.py)
+@call gate(lean_herdr/board/board.py lean_herdr/cli.py tests/test_board.py)
 4. Run: `uv run ruff format --check` — Expected: clean.
 5. Run: `uv run ty check` — Expected: `All checks passed!`
 6. Stage the paths of the commit below, then run `uv run pytest -q tests/test_language.py` — Expected:
    PASS. It reads only files git knows, so a new file counts only once it is staged.
 7. Run: `uv run python .lean-ctx/lean-herdr/.tmp-loc.py` (from the constraints; create it if it is not
    there) — Expected: no number above 800.
-@call commit("INSTALL.md lean_herdr/board/board.py lean_herdr/board/columns.py lean_herdr/board/hooks.py lean_herdr/board/solo.py lean_herdr/cli.py lean_herdr/templates/notes/de.toml tests/test_board.py tests/test_board_hooks.py", "feat(board): add the commands sync, show, move and add")
+@call commit("INSTALL.md lean_herdr/board/board.py lean_herdr/cli.py lean_herdr/templates/notes/de.toml tests/test_board.py", "feat(board): add the commands sync, show, move and add")
 @phase-end
 
 @phase "task-4"
-@call route(implement, core, "lean_herdr/board/board.py lean_herdr/board/overview.py lean_herdr/board/vaultfs.py lean_herdr/mirror/__init__.py lean_herdr/mirror/mirror.py lean_herdr/mirror/notes.py lean_herdr/orders/ordercmd.py lean_herdr/orders/report.py lean_herdr/plan/plancmd.py lean_herdr/templates/notes/de.toml lean_herdr/workers/dispatch.py lean_herdr/workspace/workspace.py tests/test_manifest.py tests/test_mirror.py tests/test_mirror_hooks.py tests/test_mirror_notes.py tests/test_vaultfs.py tests/test_workspace.py")
+@call route(implement, core, "lean_herdr/board/board.py lean_herdr/board/hooks.py lean_herdr/board/overview.py lean_herdr/board/solo.py lean_herdr/board/vaultfs.py lean_herdr/mirror/__init__.py lean_herdr/mirror/mirror.py lean_herdr/mirror/notes.py lean_herdr/orders/ordercmd.py lean_herdr/orders/report.py lean_herdr/plan/plancmd.py lean_herdr/templates/notes/de.toml lean_herdr/workers/dispatch.py lean_herdr/workspace/workspace.py tests/test_board_hooks.py tests/test_manifest.py tests/test_mirror.py tests/test_mirror_hooks.py tests/test_mirror_notes.py tests/test_vaultfs.py tests/test_workspace.py")
 ## Task 4: Call sites and single orders, the mirror goes
 
 **Files:** create `solo.py`, `hooks.py` and a test file, delete `lean_herdr/mirror/` and its three test
 files, modify the rest of the route line.
 
-**Interfaces — Consumes:** `run_board` of task 3, `board_paths`, `question_of`, `trouble_of`.
+**Interfaces — Consumes:** `run_board` of task 3, `board_paths`, `question_of`, `trouble_of`. The warnings
+`duplicate_id` and `ids_unreadable` come with `run_board` and pass through unchanged.
 
 **Interfaces — Produces:**
 - `board/hooks.py`: `after_write(task_id, *, root, herdr, runner) -> list[str]`,
@@ -2833,6 +3187,7 @@ These six are staged now. Leave them out of `git add` below: it fails on a path 
         folder = write_vault(monkeypatch, tmp_path, TABLE).parents[2] / "Lean"
         folder.mkdir()
         (folder / "Todo.md").write_text("- [ ] Build it  [id:: b-1]\n", encoding="utf-8")
+        (folder / "Archive.md").write_text("", encoding="utf-8")
         return folder
 
 
@@ -2931,6 +3286,13 @@ These six are staged now. Leave them out of `git add` below: it fails on a path 
         assert warning.startswith("solo_failed: not_our_note: ")
         assert (lean / "Solo.md").read_text(encoding="utf-8") == "my note\n"
         assert "#lh" in (lean / "Todo.md").read_text(encoding="utf-8")
+
+
+    def test_an_order_that_was_written_warns_of_a_doubled_id(root, lean, notices):
+        (lean / "Archive.md").write_text("- [x] old  [id:: b-1]\n", encoding="utf-8")
+        answer = written(create_order(OrderRequest(to_agent=ME, message="x"), root=root), root=root)
+        assert answer["ok"] is True
+        assert answer["warnings"] == ["duplicate_id: b-1: Lean/Todo, Lean/Archive"]
 
 
     def test_whatever_fails_is_a_warning_beside_the_others(monkeypatch, root, lean, notices):
@@ -3089,7 +3451,7 @@ Run: `uv run pytest -q tests/test_board_hooks.py tests/test_workspace.py` — Ex
     +# tests/test_language.py exempts. `{...}` is filled in by lean_herdr/board/.
 
      # What the todo itself says. A line below a task starts with these words.
-    ~~ line 63 before this task
+    ~~ line 64 before this task
      added = "angelegt"
 
     -[names]
@@ -3229,13 +3591,13 @@ Run: `uv run pytest -q tests/test_board_hooks.py tests/test_workspace.py` — Ex
     +"""`lean-herdr board sync | show | move | add`: the vault's todo as a kanban board.
 
      One JSON line with `ok`, exit ALWAYS 0. Every command but `show` is one pass over the whole
-    ~~ line 36 before this task
+    ~~ line 38 before this task
      from lean_herdr.board.overview import OrderView, all_views
      from lean_herdr.board.runs import Runs, read_runs
     +from lean_herdr.board.solo import write_solo
      from lean_herdr.board.texts import clean, texts
-     from lean_herdr.board.todo import Todo, TodoError, ids_in
-    ~~ line 150 before this task
+     from lean_herdr.board.todo import Todo, TodoError
+    ~~ line 163 before this task
              # Read under the lock: whoever writes last writes the newest state.
              views = all_views(orders_dir=orders_dir, herdr=herdr)
     -        return update_todo(paths, views, act, root=root, home=home, only=only, runner=runner)
@@ -3486,6 +3848,13 @@ Run: `uv run pytest -q tests/test_board_hooks.py tests/test_workspace.py` — Ex
 
 `lean_herdr/board/vaultfs.py`, diff:
 
+    ~~ line 32 before this task
+         now: Callable[[], float] = time.monotonic,
+     ) -> Generator[None]:
+    -    """One writer per project: the log is read and the notes are written under this lock."""
+    +    """One writer at a time: the log is read and the notes are written under this lock."""
+         with (directory / LOCK_FILE).open("a") as handle:
+             deadline = now() + LOCK_TIMEOUT_S
     ~~ line 92 before this task
                  tmp.unlink(missing_ok=True)
          raise VaultError(f"note_busy: {path.name} changed twice while it was written")
@@ -3523,15 +3892,15 @@ Run: `uv run pytest -q tests/test_board_hooks.py tests/test_workspace.py` — Ex
 Run: `uv run pytest -q tests/test_board_hooks.py tests/test_board.py tests/test_vaultfs.py tests/test_manifest.py tests/test_workspace.py tests/test_plancmd.py tests/test_dispatch.py tests/test_dispatch_await.py tests/test_report.py tests/test_ordercmd.py` —
 Expected: PASS.
 
-@call verify(lean_herdr/board/board.py lean_herdr/board/overview.py lean_herdr/board/vaultfs.py lean_herdr/orders/ordercmd.py lean_herdr/orders/report.py lean_herdr/plan/plancmd.py lean_herdr/templates/notes/de.toml lean_herdr/workers/dispatch.py lean_herdr/workspace/workspace.py tests/test_manifest.py tests/test_vaultfs.py tests/test_workspace.py)
-@call gate(lean_herdr/board/board.py lean_herdr/board/overview.py lean_herdr/board/vaultfs.py lean_herdr/orders/ordercmd.py lean_herdr/orders/report.py lean_herdr/plan/plancmd.py lean_herdr/workers/dispatch.py lean_herdr/workspace/workspace.py tests/test_manifest.py tests/test_vaultfs.py tests/test_workspace.py)
+@call verify(lean_herdr/board/board.py lean_herdr/board/hooks.py lean_herdr/board/overview.py lean_herdr/board/solo.py lean_herdr/board/vaultfs.py lean_herdr/orders/ordercmd.py lean_herdr/orders/report.py lean_herdr/plan/plancmd.py lean_herdr/templates/notes/de.toml lean_herdr/workers/dispatch.py lean_herdr/workspace/workspace.py tests/test_board_hooks.py tests/test_manifest.py tests/test_vaultfs.py tests/test_workspace.py)
+@call gate(lean_herdr/board/board.py lean_herdr/board/hooks.py lean_herdr/board/overview.py lean_herdr/board/solo.py lean_herdr/board/vaultfs.py lean_herdr/orders/ordercmd.py lean_herdr/orders/report.py lean_herdr/plan/plancmd.py lean_herdr/workers/dispatch.py lean_herdr/workspace/workspace.py tests/test_board_hooks.py tests/test_manifest.py tests/test_vaultfs.py tests/test_workspace.py)
 4. Run: `uv run ruff format --check` — Expected: clean.
 5. Run: `uv run ty check` — Expected: `All checks passed!`
 6. Stage the paths of the commit below, then run `uv run pytest -q tests/test_language.py` — Expected:
    PASS. It reads only files git knows, so a new file counts only once it is staged.
 7. Run: `uv run python .lean-ctx/lean-herdr/.tmp-loc.py` (from the constraints; create it if it is not
    there) — Expected: no number above 800.
-@call commit("lean_herdr/board/board.py lean_herdr/board/overview.py lean_herdr/board/vaultfs.py lean_herdr/orders/ordercmd.py lean_herdr/orders/report.py lean_herdr/plan/plancmd.py lean_herdr/templates/notes/de.toml lean_herdr/workers/dispatch.py lean_herdr/workspace/workspace.py tests/test_manifest.py tests/test_vaultfs.py tests/test_workspace.py", "feat(board)!: replace the order notes by the board")
+@call commit("lean_herdr/board/board.py lean_herdr/board/hooks.py lean_herdr/board/overview.py lean_herdr/board/solo.py lean_herdr/board/vaultfs.py lean_herdr/orders/ordercmd.py lean_herdr/orders/report.py lean_herdr/plan/plancmd.py lean_herdr/templates/notes/de.toml lean_herdr/workers/dispatch.py lean_herdr/workspace/workspace.py tests/test_board_hooks.py tests/test_manifest.py tests/test_vaultfs.py tests/test_workspace.py", "feat(board)!: replace the order notes by the board")
 @phase-end
 
 @phase "task-5"
@@ -3566,6 +3935,7 @@ Blocks marked "new" are the whole file, indented by four spaces here.
     +            'lean-herdr board move <id> <column> --reason "<why>"',
     +            "Move a task to `done` only when the human says so in as many words.",
     +            "A moved card approves nothing:",
+    +            "Never give a task another id.",
     +            "`tasks: [b-12, e-5]`",
     +        ):
     +            assert part in text, part
@@ -3643,7 +4013,11 @@ Run: `uv run pytest -q tests/test_roles.py tests/test_worker_permissions.py` —
     +
     +    lean-herdr board show <id>
     +    lean-herdr board move <id> <column> --reason "<why>"
-    +    lean-herdr board add --section "<heading>" --title "<text>" --done-when "<text>"
+    +    lean-herdr board add --section "<heading>" --title "<text>" --done-when "<text>" [--prefix <letters>]
+    +
+    +`add` finds the id itself. It asks for `--prefix` when the section's tasks do not tell the letters: take
+    +them from the human. Never give a task another id. On `duplicate_id` the human decides which of the two
+    +tasks gets a new one.
     +
     +The columns are `open`, `ready`, `working`, `prepush`, `acceptance`, `done` and `dropped`. Move a
     +task to `done` only when the human says so in as many words. `ent-` tasks are the human's
@@ -3746,7 +4120,7 @@ heading `## Keeping the model current` by this text, written without the four sp
         # <vault>/.lean-ctx/lean-herdr/config.toml
         [board.<repo>]
         todo = "Project/Todo.md"            # the board
-        archive = "Project/Archive.md"      # read by `board add` alone, and only its ids
+        archive = "Project/Archive.md"      # read for its ids alone
         solo = "Project/Single orders.md"   # written whole by lean-herdr
 
     All three keys are required, and all three paths lie in the vault. A repository without a table has
@@ -3781,7 +4155,14 @@ heading `## Keeping the model current` by this text, written without the four sp
         lean-herdr board sync                               # one pass by hand
         lean-herdr board show <id>                          # column, run and history
         lean-herdr board move <id> <column> --reason "…"    # refused when something is missing
-        lean-herdr board add --section "<heading>" --title "…" --done-when "…"
+        lean-herdr board add --section "<heading>" --title "…" --done-when "…" [--prefix <letters>]
+
+    An id belongs to one task in the whole vault, because the Tasks plugin knows no projects: the todos and
+    archives of all `[board.…]` tables count. `board add` takes the letters from the section's tasks and the
+    next number that is free everywhere. A section without tasks, or with mixed letters, needs `--prefix`. It
+    refuses while one of those notes cannot be read (`ids_unreadable`). A pass warns of an id that is used
+    twice (`duplicate_id`) and says so below the task. Until you give one of the two another id, nobody moves
+    that task; lean-herdr never changes an id itself.
 
     Orders without a plan stand in the note `solo`, all open ones and the last 20 finished. That note
     comes whole from the log, so a change by hand is overwritten.
@@ -3828,5 +4209,7 @@ Expected: PASS.
    and on `tag includes #lh`.
 3. Points 1 to 6 of the spec's section 11 on the real vault. `task-board` itself will be merged by then:
    its cards stay in the column they are found in, so watch the next run.
-4. Change the rules on state, ticking off, changing and new tasks in the todo (section 9).
+4. Look at the warnings of the first `board sync`: `duplicate_id` names ids to be settled by you, and
+   `ids_unreadable` a note that is missing.
+5. Change the rules on state, ticking off, changing and new tasks in the todo (section 9).
 @phase-end
