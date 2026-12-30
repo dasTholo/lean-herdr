@@ -19,30 +19,7 @@
 
 [roles.orchestrator]
 profile = "minimal"
-kind  = "opencode"   # claude | opencode -- built-in for THIS role only
-# model = ""           # empty: the first session takes the server's default model;
-#                      # `dispatch orchestrator` still needs --model or this key
-model = "openrouter/xiaomi/mimo-v2.6-flash"  # instead of "": suggested, see README
-
-[roles.builder]
-kind  = "claude"     # workers have no built-in kind -- say it here or
-model = "sonnet"     # pass --kind/--model on every dispatch
-
-[roles.reviewer]
-kind  = "claude"
-model = "opus"       # a DIFFERENT model than the builder: different
-#                      # blind spots is the whole point of the second pass
-# shares_reviewed_model = false  # true: a role it reviews shares its model, meant
-
-[roles.plan-writer]
-kind  = "claude"
-model = "opus"       # writes the plan every task follows
-
-[roles.plan-reviewer]
-kind  = "claude"
-model = "opus"           # a DIFFERENT model than the plan writer
-# model = "openrouter/xiaomi/mimo-v2.6-pro"  # instead of "": suggested, see README
-# shares_reviewed_model = false  # true: the plan writer shares its model, meant
+# `kind`, `model` and `shares_reviewed_model` of every role stand in the vault.
 
 # [routing] names the role behind each kind of work: `lean-herdr dispatch
 # --work <work>` builds that role, with its prompt under roles/ and its
@@ -61,12 +38,6 @@ setup     = "lite"         # mechanical steps (uv init, cp) on a cheaper
 #                            # model: a reused worker keeps its model, so
 #                            # that is a role of its own -- README, "A
 #                            # cheaper role for mechanical work"
-
-[roles.lite]
-kind  = "claude"
-model = "haiku"     # needs roles/lite.md and claude/lite.json: copies
-#                      # of the builder's, the two gate lines of its
-#                      # `allow` included
 
 # [llm]
 # Read by lean_herdr/llm/llm.py alone: the commit generator worktrunk calls
