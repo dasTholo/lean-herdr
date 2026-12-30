@@ -7,7 +7,7 @@
     ".lean-ctx/lean-herdr/briefs/plan.lmd.md": "7b54e3b07a67cd35750b19ec49b2a80e10c3deb7da66cacee617819749c541aa",
     ".lean-ctx/lean-herdr/briefs/review.lmd.md": "7258375e7ad9e5c2ef7cd7953d2b74425a7a0f958c72c0ff4725658f5fc1ca8b",
     ".lean-ctx/lean-herdr/claude/builder.json": "c0e0074309fc29918562dd5fea80cb58ca442a8fcf122faf3d90dc126a3eea9f",
-    ".lean-ctx/lean-herdr/claude/orchestrator.json": "26e6832e3334d6c583b503808e843d1532448149745d04c8be6f2acbf006695e",
+    ".lean-ctx/lean-herdr/claude/orchestrator.json": "b56053a8d91108d9c38d7c09c3cb7b3657a648960754a97d25d02be85d57b6e8",
     ".lean-ctx/lean-herdr/claude/plan-reviewer.json": "fd2d9255928067fb7d5dd9da681895c49d316c0d881f6fd847821cc8ddabdf17",
     ".lean-ctx/lean-herdr/claude/plan-writer.json": "fbee8361c129376582f4382328c2b739713d7aaab7bfb5263ea02b1ca4da2d6e",
     ".lean-ctx/lean-herdr/claude/reviewer.json": "2c09a02cfd67d2c554ebe152525b7c1e394f8a3f3db8b29602e80837d63a34e2",

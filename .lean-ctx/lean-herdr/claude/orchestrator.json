@@ -1,6 +1,18 @@
 {
   "language": "English",
   "permissions": {
+    "allow": [
+      "Bash(lean-herdr dispatch:*)",
+      "Bash(lean-herdr plan next:*)",
+      "Bash(lean-herdr plan show:*)",
+      "Bash(lean-herdr plan check:*)",
+      "Bash(herdr worktree list:*)",
+      "Bash(herdr workspace report-metadata:*)",
+      "Bash(wt:*)",
+      "Bash(git status:*)",
+      "Bash(git log:*)",
+      "mcp__lean-ctx__*"
+    ],
     "deny": [
       "Edit",
       "Write",
@@ -9,7 +21,8 @@
       "mcp__lean-ctx__ctx_edit",
       "mcp__lean-ctx__ctx_refactor",
       "Bash(herdr agent:*)",
-      "Bash(herdr pane:*)"
+      "Bash(herdr pane:*)",
+      "Bash(git push:*)"
     ]
   }
 }

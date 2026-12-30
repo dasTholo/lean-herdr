@@ -236,7 +236,7 @@ def test_no_worker_gate_ever_names_the_dispatch_verb(gate_root):
         assert not offenders, f"{role} may run the dispatch verb: {offenders}"
     offenders = [key for key in claude_allow(gate_root) if "dispatch" in key]
     assert not offenders, f".claude/settings.json: {offenders}"
-    for role in CLAUDE_ROLES:
+    for role in WORKERS:
         offenders = [rule for rule in claude_rules(role, "allow", gate_root) if "dispatch" in rule]
         assert not offenders, f"claude/{role}.json: {offenders}"
 
@@ -660,3 +660,40 @@ def test_no_v1_key_and_no_ask_is_left(gate_root):
 @pytest.mark.parametrize("role", WORKERS)
 def test_every_claude_worker_may_call_lean_ctx_without_a_prompt(role, gate_root):
     assert LEAN_CTX_ALL in claude_rules(role, "allow", gate_root), f"claude/{role}.json"
+
+
+#: opencode's grants for the orchestrator in Claude Code's spelling, plus lean-ctx's tools.
+CLAUDE_ORCHESTRATOR_ALLOW = [
+    "Bash(lean-herdr dispatch:*)",
+    "Bash(lean-herdr plan next:*)",
+    "Bash(lean-herdr plan show:*)",
+    "Bash(lean-herdr plan check:*)",
+    "Bash(herdr worktree list:*)",
+    "Bash(herdr workspace report-metadata:*)",
+    "Bash(wt:*)",
+    "Bash(git status:*)",
+    "Bash(git log:*)",
+    LEAN_CTX_ALL,
+]
+
+
+def test_the_claude_orchestrator_may_do_its_job_and_no_more(gate_root):
+    assert claude_rules("orchestrator", "allow", gate_root) == CLAUDE_ORCHESTRATOR_ALLOW
+
+
+def test_both_runtimes_grant_the_orchestrator_the_same_commands(gate_root):
+    opencode_side = {
+        pattern.rstrip("*").rstrip()
+        for pattern in shell_patterns(rules("orchestrator", gate_root))
+        if pattern != "*"
+    }
+    claude_side = {
+        rule.removeprefix("Bash(").removesuffix(":*)")
+        for rule in claude_rules("orchestrator", "allow", gate_root)
+        if rule.startswith("Bash(")
+    }
+    assert claude_side == opencode_side
+
+
+def test_the_claude_orchestrator_never_pushes(gate_root):
+    assert "Bash(git push:*)" in claude_rules("orchestrator", "deny", gate_root)
