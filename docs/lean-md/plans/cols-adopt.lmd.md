@@ -8,7 +8,9 @@ crp: compact
 
 # Missing column, adopted plan, board leftovers — lean-herdr plan
 
-Spec: `docs/specs/2026-12-30-spalten-plan-board-design.md` (German; tasks b-13, e-5, b-18)
+Spec: `docs/specs/2026-12-30-spalten-plan-board-design.md` (German; tasks b-13, e-5, b-18), as commit
+`8685d79` carries it. Your worktree may hold an older text; the valid one is
+`git show 8685d79:docs/specs/2026-12-30-spalten-plan-board-design.md`.
 
 ## Goal
 
@@ -19,10 +21,11 @@ tells what it left out.
 ## Architecture
 
 - Task 1 (spec 2): `workers/layout.py` reopens the one missing column under the lock `place_worker`
-  already holds. `workers/dispatch.py` tells it which column a running agent's name belongs to.
+  already holds, and gives the focus back. `workers/dispatch.py` tells it which column a running
+  agent's name belongs to.
 - Task 2 (spec 3): the new `plan/adopt.py` checks and records the approval, `plan/plancmd.py` gets the
   subcommand, `plan/planrun.py` stays pure and takes the approval for a passed review.
-  `adapters/worktree.py` opens a worktree on a branch that is there. Prompts and permissions forbid
+  `adapters/worktree.py` opens a worktree on a plan's branch that is there. Prompts and permissions forbid
   the command to every agent.
 - Task 3 (spec 4): `board/runs.py` shares 4 s among all its calls, `board/board.py` tells the rest.
 
@@ -51,7 +54,8 @@ Invariants of the spec:
 
 - Not part of this: merging or pushing by itself, working off a board, new settings in `config.toml`.
 - No pane with a running agent is closed, renamed or restarted by a repair of the layout.
-- Without an approval a run behaves as before. A branch is never made anew.
+- Without an approval a run behaves as before. A branch is never made anew, and only `plan/<slug>` is
+  opened when it is there already; every other branch stays refused.
 - `plan next` keeps its own timeouts.
 
 How to read the code blocks:
@@ -71,13 +75,14 @@ How to read the code blocks:
 @phase-end
 
 @phase "task-1"
-@call route(implement, core, "README.md lean_herdr/workers/dispatch.py lean_herdr/workers/layout.py tests/test_dispatch.py tests/test_layout.py")
+@call route(implement, core, "README.md lean_herdr/adapters/herdr.py lean_herdr/workers/dispatch.py lean_herdr/workers/layout.py tests/doubles.py tests/test_dispatch.py tests/test_herdr.py tests/test_layout.py")
 ## Task 1: a missing column comes back
 
-Spec section 2.
+Spec section 2, commit `8685d79` (`git show 8685d79:docs/specs/2026-12-30-spalten-plan-board-design.md`); the file in your worktree may be older.
 
 **Files:** Modify `lean_herdr/workers/layout.py`, `lean_herdr/workers/dispatch.py`,
-`tests/test_layout.py`, `tests/test_dispatch.py`, `README.md`.
+`lean_herdr/adapters/herdr.py`, `tests/doubles.py`, `tests/test_layout.py`, `tests/test_dispatch.py`,
+`tests/test_herdr.py`, `README.md`.
 
 **Interfaces — Produces:**
 
@@ -87,18 +92,102 @@ Spec section 2.
   `dispatch.columns_of_agent(name, *, works, templates) -> set[layout.Column]`; `dispatch()` takes
   `templates: Mapping[str, str] | None = None`.
 
+- `Herdr.pane_focus(beside, direction) -> bool`, `Herdr.agent_focus(target) -> bool`;
+  `FakeLayout.focused`, the one pane of the session that has the focus.
+
 `layout` cannot import the names from `dispatch` (a cycle), hence the callable.
 
 Two facts about herdr decide the order of the steps in `_reopen`: `pane move` does nothing within a
 tab, and `pane swap` moves the focus onto its first pane. So the new, empty pane is always the first.
 
+How the focus comes back (`_refocus`), when a pane of this tab had it before the rebuild:
+
+- `pane list` marks one pane in the whole session, `pane layout` one in every tab (measured on
+  2026-12-30, herdr 0.9.5). Only the first tells where the human types; with the second a dispatch
+  could pull them out of another tab.
+- The CLI has no focus by pane id. A pane with an agent gets it through `agent focus <pane>`, a slot
+  or a shell through `pane focus --direction … --pane <neighbour>`. That the direction counts from
+  `--pane` is read from the API schema, not measured. So `pane list` is asked again afterwards; when
+  the focus is elsewhere in the tab, the answer carries a note and stays without `degraded`.
+
 ### Step 1 — failing tests
+
+`tests/doubles.py`:
+
+    --- a/tests/doubles.py
+    +++ b/tests/doubles.py
+    @@ -158,6 +158,6 @@ class FakeLayout:
+
+         Hung into a FakeProc (`FakeProc(layout=...)`) it answers `pane layout | list | split |
+    -    close | swap | rename`, `workspace list | create` and -- with `agents` set -- `agent
+    -    list`; `FakeProc.replies` still win over it. The geometry is herdr 0.9.1's as measured
+    +    close | swap | rename | focus`, `workspace list | create` and -- with `agents` set --
+    +    `agent list | focus`; `FakeProc.replies` still win over it. The geometry is herdr 0.9.1's as measured
+         (spec A 7): `--ratio` is the share the split pane keeps, rounded half up; a closed
+         pane's space goes to its sibling; a swap trades places, and each pane keeps its id,
+    @@ -174,4 +174,6 @@ class FakeLayout:
+         panes: dict[str, dict[str, Any]] = field(default_factory=dict)
+         counter: int = 0
+    +    #: The one pane of the session `pane list` marks. A swap in its tab moves it to the source.
+    +    focused: str | None = None
+
+         def _new_pane(self, workspace: str, tab: str, cwd: str, env: dict[str, str]) -> str:
+    @@ -238,4 +240,8 @@ class FakeLayout:
+             else:
+                 self.tabs[info["tab_id"]] = (workspace, rest)
+    +            if self.focused == pane:
+    +                self.focused = next(
+    +                    p for p, i in self.panes.items() if i["tab_id"] == info["tab_id"]
+    +                )
+             return True
+
+    @@ -246,6 +252,23 @@ class FakeLayout:
+             workspace, tree = self.tabs[first["tab_id"]]
+             self.tabs[first["tab_id"]] = (workspace, _renamed(tree, {source: target, target: source}))
+    +        if self.focused is not None and self.panes[self.focused]["tab_id"] == first["tab_id"]:
+    +            self.focused = source
+             return True
+
+    +    def focus(self, pane: str | None) -> bool:
+    +        if pane not in self.panes:
+    +            return False
+    +        self.focused = pane
+    +        return True
+    +
+    +    def neighbour(self, pane: str, direction: str) -> str | None:
+    +        """The pane across the edge of `pane` in this direction, at its upper left corner."""
+    +        rects = self.rects_of(pane)
+    +        x, y, w, h = rects[pane]
+    +        across = {"left": (x - 1, y), "right": (x + w, y), "up": (x, y - 1), "down": (x, y + h)}
+    +        cx, cy = across[direction]
+    +        hit = (p for p, (a, b, c, d) in rects.items() if a <= cx < a + c and b <= cy < b + d)
+    +        return next(hit, None)
+    +
+         def rename(self, pane: str, label: str) -> bool:
+             if pane not in self.panes:
+    @@ -282,4 +305,5 @@ class FakeLayout:
+                         "label": info["label"] or None,
+                         "cwd": info["cwd"],
+    +                    "focused": pane == self.focused,
+                     }
+                     for pane, info in self.panes.items()
+    @@ -305,4 +329,10 @@ class FakeLayout:
+             elif verb == ("pane", "rename"):
+                 done = self.rename(args[2], " ".join(args[3:]))
+    +        elif verb == ("pane", "focus"):
+    +            source, direction = _flag(args, "--pane") or "", _flag(args, "--direction") or ""
+    +            done = source in self.panes and self.focus(self.neighbour(source, direction))
+    +        elif verb == ("agent", "focus") and self.agents is not None:
+    +            hosts = {a.get("pane_id") for a in self.agents}
+    +            done = args[2] in hosts and self.focus(args[2])
+             else:
+                 return None
 
 `tests/test_layout.py`:
 
     --- a/tests/test_layout.py
     +++ b/tests/test_layout.py
-    @@ -224,4 +224,137 @@ def test_a_tab_herdr_gives_no_layout_for_is_no_anchor_pane(monkeypatch):
+    @@ -224,4 +224,198 @@ def test_a_tab_herdr_gives_no_layout_for_is_no_anchor_pane(monkeypatch):
 
 
     +# -- one column missing ---------------------------------------------------------------
@@ -234,8 +323,92 @@ tab, and `pane swap` moves the focus onto its first pane. So the new, empty pane
     +    assert (left, middle_column) == ([orch], agents) and placed.pane in right_column
     +
     +
+    +@pytest.mark.parametrize("name", ["orch", "slot", "builder-a", "shell"])
+    +def test_the_focus_stays_where_the_human_types(monkeypatch, name):
+    +    """`pane swap` moves it. Two of these panes run an agent, a slot and a shell do not."""
+    +    herdr, proc, fake = world(monkeypatch)
+    +    run, orch, middle, right = run_of(fake)
+    +    agent, shell = with_agents(fake, middle, "builder-a", "shell")
+    +    fake.agents = [{"name": "builder-a", "pane_id": agent}]
+    +    if name == "orch":
+    +        fake.agents.append({"name": "orch", "pane_id": orch})
+    +    fake.close(right)
+    +    fake.focused = {"builder-a": agent, "shell": shell}.get(name, orch)
+    +    before = fake.focused
+    +    placed = place(herdr, run, RIGHT, cwd="/wt", env={}, columns_of=columns_of)
+    +    assert placed == PlaceResult(placed.pane) and fake.focused == before
+    +    verb = "agent" if name in ("orch", "builder-a") else "pane"
+    +    assert [c[1] for c in proc.calls if c[2] == "focus"] == [verb]
+    +
+    +
+    +def test_a_lone_shell_beside_orch_gets_its_focus_back(monkeypatch):
+    +    herdr, _, fake = world(monkeypatch)
+    +    run, _orch, middle, right = run_of(fake)
+    +    fake.close(right)
+    +    fake.focused = middle
+    +    placed = place(herdr, run, RIGHT, cwd="/wt", env={})
+    +    assert placed == PlaceResult(placed.pane) and fake.focused == middle
+    +
+    +
+    +def test_a_failed_repair_gives_the_focus_back_too(monkeypatch):
+    +    herdr, _, fake = world(monkeypatch)
+    +    run, orch, middle, right = run_of(fake)
+    +    with_agents(fake, middle, "builder-a", "builder-b")
+    +    fake.close(right)
+    +    fake.focused = orch
+    +    fail_nth(monkeypatch, fake, "swap", 2)
+    +    placed = place(herdr, run, RIGHT, cwd="/wt", env={}, columns_of=columns_of)
+    +    assert placed.degraded is True and placed.note is None and fake.focused == orch
+    +
+    +
+    +def test_a_focus_that_does_not_come_back_is_a_note_and_not_degraded(monkeypatch):
+    +    herdr, _, fake = world(monkeypatch)
+    +    run, orch, middle, right = run_of(fake)
+    +    with_agents(fake, middle, "builder-a")
+    +    fake.close(right)
+    +    fake.focused = orch
+    +    monkeypatch.setattr(fake, "focus", lambda pane: True)
+    +    placed = place(herdr, run, RIGHT, cwd="/wt", env={}, columns_of=columns_of)
+    +    note = f"the focus could not be given back to {orch}"
+    +    assert placed == PlaceResult(placed.pane, note=note) and placed.pane is not None
+    +
+    +
+    +def test_a_focus_in_another_tab_is_left_there(monkeypatch):
+    +    herdr, proc, fake = world(monkeypatch)
+    +    run, _orch, middle, right = run_of(fake)
+    +    with_agents(fake, middle, "builder-a")
+    +    fake.close(right)
+    +    fake.focused = elsewhere = fake.add_workspace("/other")[1]
+    +    placed = place(herdr, run, RIGHT, cwd="/wt", env={}, columns_of=columns_of)
+    +    assert placed == PlaceResult(placed.pane) and fake.focused == elsewhere
+    +    assert not any(c[2] == "focus" for c in proc.calls)
+    +
+    +
      # -- a foreign layout -----------------------------------------------------------------
 
+
+`tests/test_herdr.py`:
+
+    --- a/tests/test_herdr.py
+    +++ b/tests/test_herdr.py
+    @@ -233,4 +233,17 @@ def test_close_swap_and_rename_answer_with_the_exit_code(fake):
+
+
+    +def test_the_two_ways_to_move_the_focus(fake):
+    +    herdr = h(fake)
+    +    assert herdr.pane_focus("w1:p3", "left") is True
+    +    assert herdr.agent_focus("w1:p1") is True
+    +    assert fake.calls == [
+    +        ["herdr", "pane", "focus", "--direction", "left", "--pane", "w1:p3"],
+    +        ["herdr", "agent", "focus", "w1:p1"],
+    +    ]
+    +    fake.default = Completed(returncode=1, stderr="pane_not_found")
+    +    assert herdr.pane_focus("w1:p3", "left") is False
+    +    assert herdr.agent_focus("w1:p1") is False
+    +
+    +
+     def test_run_still_answers_every_failure_path_with_an_empty_dict(monkeypatch):
+         """Guards the split into _run(): run()'s public behaviour is unchanged.
 
 `tests/test_dispatch.py`:
 
@@ -295,12 +468,35 @@ tab, and `pane swap` moves the focus onto its first pane. So the new, empty pane
      def test_a_held_layout_lock_builds_no_pane(world, monkeypatch):
          monkeypatch.setattr(layout_module, "LOCK_TIMEOUT_S", 0.0)
 
-Run: `uv run pytest -q tests/test_layout.py` — Expected: 16 failed, 59 passed (`degraded`, or
+Run: `uv run pytest -q tests/test_layout.py` — Expected: 24 failed, 59 passed (`degraded`, or
 `TypeError: … 'columns_of'`).
+Run: `uv run pytest -q tests/test_herdr.py` — Expected: 1 failed, 44 passed (`AttributeError`).
 Run: `uv run pytest -q tests/test_dispatch.py` — Expected: a collection error
 (`cannot import name 'columns_of_agent'`).
 
 ### Step 2 — implementation
+
+`lean_herdr/adapters/herdr.py`:
+
+    --- a/lean_herdr/adapters/herdr.py
+    +++ b/lean_herdr/adapters/herdr.py
+    @@ -245,4 +245,16 @@ class Herdr:
+             return self._run("pane", "swap", "--source-pane", source, "--target-pane", target)[1] == 0
+
+    +    def pane_focus(self, beside: str, direction: str) -> bool:
+    +        """`herdr pane focus --direction --pane`: the focus onto the neighbour of `beside`.
+    +
+    +        herdr's CLI takes no pane id to focus. That `--pane` is where the direction counts
+    +        from comes out of the API schema (`source_pane_id`), it is not measured.
+    +        """
+    +        return self._run("pane", "focus", "--direction", direction, "--pane", beside)[1] == 0
+    +
+    +    def agent_focus(self, target: str) -> bool:
+    +        """`herdr agent focus <TARGET>`: an agent's name, or the pane it runs in."""
+    +        return self._run("agent", "focus", target)[1] == 0
+    +
+         def pane_rename(self, pane: str, label: str) -> bool:
+             """`herdr pane rename <PANE_ID> <LABEL>`: the label `pane list` reports (M8)."""
 
 `lean_herdr/workers/layout.py`:
 
@@ -320,7 +516,14 @@ Run: `uv run pytest -q tests/test_dispatch.py` — Expected: a collection error
     +ColumnsOf = Callable[[str], set[Column]]
 
      #: A column's tallest pane is split in half (A4).
-    @@ -215,4 +217,93 @@ def _rebuild_columns(herdr: Herdr, left: str, *, cwd: str | Path) -> dict[Column
+    @@ -71,5 +73,5 @@ class RunWorkspace:
+     class PlaceResult:
+         """The new pane, or the error; `degraded` in a foreign layout, `note` for a placeholder
+    -    that would not close."""
+    +    that would not close and for a focus that did not come back."""
+
+         pane: str | None
+    @@ -215,4 +217,139 @@ def _rebuild_columns(herdr: Herdr, left: str, *, cwd: str | Path) -> dict[Column
 
 
     +def _missing_column(
@@ -395,6 +598,52 @@ Run: `uv run pytest -q tests/test_dispatch.py` — Expected: a collection error
     +    return False
     +
     +
+    +def _focused(herdr: Herdr, panes: Iterable[_Pane]) -> str | None:
+    +    """The one of `panes` the human types into, None when that is elsewhere.
+    +
+    +    `pane list` marks one pane in the whole session (measured 2026-12-30), `pane layout` one
+    +    in every tab, also in a tab nobody looks at.
+    +    """
+    +    here = {p.id for p in panes}
+    +    marked = (str(p.get("pane_id")) for p in herdr.pane_list() if p.get("focused") is True)
+    +    return next((pane for pane in marked if pane in here), None)
+    +
+    +
+    +def _beside(groups: list[list[_Pane]], pane: str) -> tuple[str, str] | None:
+    +    """A pane next to `pane`, and the direction that leads from there to `pane`."""
+    +    for index, group in enumerate(groups):
+    +        ids = [p.id for p in sorted(group, key=lambda p: p.y)]
+    +        if pane not in ids:
+    +            continue
+    +        at = ids.index(pane)
+    +        if at > 0:
+    +            return ids[at - 1], "down"
+    +        if len(ids) > 1:
+    +            return ids[1], "up"
+    +        if index > 0:
+    +            return groups[index - 1][0].id, "right"
+    +        return (groups[1][0].id, "left") if len(groups) > 1 else None
+    +    return None
+    +
+    +
+    +def _refocus(herdr: Herdr, pane: str) -> bool:
+    +    """The focus back onto `pane` after a rebuild of its tab. False when it did not get there.
+    +
+    +    An agent's pane gets it as that agent, any other as the neighbour of a pane beside it.
+    +    What `pane list` says afterwards counts, not the exit code. A human who went to another
+    +    tab meanwhile is left there.
+    +    """
+    +    panes = _read(herdr, pane)
+    +    if _focused(herdr, panes) in (pane, None):
+    +        return True
+    +    beside = _beside(_columns(panes), pane)
+    +    if any(str(a.get("pane_id")) == pane for a in herdr.agent_list()):
+    +        herdr.agent_focus(pane)
+    +    elif beside is not None:
+    +        herdr.pane_focus(*beside)
+    +    return _focused(herdr, panes) == pane
+    +
+    +
     +def _into_column(
     +    herdr: Herdr,
     +    members: list[_Pane],
@@ -414,30 +663,34 @@ Run: `uv run pytest -q tests/test_dispatch.py` — Expected: a collection error
     +
      def place(
          herdr: Herdr,
-    @@ -224,4 +315,5 @@ def place(
+    @@ -224,4 +361,5 @@ def place(
          focus: bool = False,
          root: str | Path | None = None,
     +    columns_of: ColumnsOf | None = None,
      ) -> PlaceResult:
          """A new pane with `cwd` and `env` in `column` of the run's tab (A4, A5). Under `locked`.
-    @@ -232,24 +324,27 @@ def place(
+    @@ -232,24 +370,32 @@ def place(
          the height. `run.left` alone in its tab gets both columns back first; their
          placeholders open in `root`, the repository, never in a worktree about to go (`cwd`
     -    without one). Anything else is a foreign layout: its largest pane is split -- never the
     -    pane of `orch` -- to the right when it is more than twice as wide as high, else down,
     -    and the result is `degraded`.
     +    without one). With one column missing it is opened again first, where `_missing_column`
-    +    can tell which; the result is `degraded` when that failed. Anything else is a foreign
-    +    layout: its largest pane is split -- never the pane of `orch` -- to the right when it is
-    +    more than twice as wide as high, else down, and the result is `degraded`.
+    +    can tell which; the result is `degraded` when that failed. The pane of this tab that had
+    +    the focus keeps it, or `note` says so. Anything else is a foreign layout: its largest pane
+    +    is split -- never the pane of `orch` -- to the right when it is more than twice as wide as
+    +    high, else down, and the result is `degraded`.
          """
     +    home = cwd if root is None else root
          panes = _read(herdr, run.anchor) if run.anchor else []
          groups = _columns(panes)
-    +    failed = False
+    +    failed, lost = False, None
     +    gone = _missing_column(herdr, groups, run.left, columns_of)
     +    if gone is not None:
+    +        focused = _focused(herdr, panes)
     +        failed = not _reopen(herdr, groups[0][0].id, gone, groups[1], cwd=home)
+    +        if focused is not None and not _refocus(herdr, focused):
+    +            lost = f"the focus could not be given back to {focused}"
     +        panes = _read(herdr, groups[0][0].id) or panes
     +        groups = _columns(panes)
          if len(groups) == 3 and any(p.id == run.left for p in groups[0]):
@@ -450,7 +703,8 @@ Run: `uv run pytest -q tests/test_dispatch.py` — Expected: a collection error
     -        )
     -        return PlaceResult(pane) if pane else PlaceResult(None, error="pane_split_failed")
     +        placed = _into_column(herdr, members, column, cwd=cwd, env=env, focus=focus)
-    +        return replace(placed, degraded=failed and placed.pane is not None)
+    +        note = "; ".join(filter(None, (lost, placed.note))) or None
+    +        return replace(placed, degraded=failed and placed.pane is not None, note=note)
          if not panes:
              return PlaceResult(None, error="no_anchor_pane")
          others = [p for p in panes if p.id != run.left]
@@ -459,7 +713,18 @@ Run: `uv run pytest -q tests/test_dispatch.py` — Expected: a collection error
     +        holders = _rebuild_columns(herdr, panes[0].id, cwd=home)
              if holders is None:
                  return PlaceResult(None, error="pane_split_failed")
-    @@ -506,7 +601,11 @@ def place_worker(
+    @@ -258,7 +404,7 @@ def place(
+         direction = "right" if big.width > 2 * big.height else "down"
+         pane = herdr.pane_split(cwd, pane=big.id, direction=direction, env=env, focus=focus)
+    -    return (
+    -        PlaceResult(pane, degraded=True) if pane else PlaceResult(None, error="pane_split_failed")
+    -    )
+    +    if not pane:
+    +        return PlaceResult(None, error="pane_split_failed")
+    +    return PlaceResult(pane, degraded=True, note=lost)
+
+
+    @@ -506,7 +652,11 @@ def place_worker(
          settings: WorkspaceSettings,
          focus: bool = False,
     +    columns_of: ColumnsOf | None = None,
@@ -472,7 +737,7 @@ Run: `uv run pytest -q tests/test_dispatch.py` — Expected: a collection error
     +    tells which of two columns is missing."""
          try:
              with locked(root):
-    @@ -514,5 +613,14 @@ def place_worker(
+    @@ -514,5 +664,14 @@ def place_worker(
                  if run.error is not None:
                      return PlaceResult(None, error=run.error)
     -            return place(herdr, run, column, cwd=cwd, env=env, focus=focus, root=root)
@@ -576,7 +841,7 @@ Run: `uv run pytest -q tests/test_dispatch.py` — Expected: a collection error
          )
          result = {**result, "role": args.command}
 
-Run: `uv run pytest -q tests/test_layout.py tests/test_dispatch.py` — Expected: PASS.
+Run: `uv run pytest -q tests/test_layout.py tests/test_herdr.py tests/test_dispatch.py` — Expected: PASS.
 
 ### Step 3 — README
 
@@ -584,7 +849,7 @@ Run: `uv run pytest -q tests/test_layout.py tests/test_dispatch.py` — Expected
 
     --- a/README.md
     +++ b/README.md
-    @@ -118,6 +118,11 @@ repository, else a new one with the skeleton and an empty slot `lean-herdr: orch
+    @@ -118,6 +118,12 @@ repository, else a new one with the skeleton and an empty slot `lean-herdr: orch
      `workspace up` fills.
 
     -Panes closed by hand come back in two cases. When only the pane of `orch` is left in its tab,
@@ -594,7 +859,8 @@ Run: `uv run pytest -q tests/test_layout.py tests/test_dispatch.py` — Expected
     +these two columns is gone, `dispatch` opens it again, provided that `orch` stands alone on the left
     +and the other column tells which one it is: by a placeholder's label, or by the names of its agents.
     +Running agents keep their panes; when the right column was gone, they trade places with new, empty
-    +ones. When a step of that fails, the worker is placed all the same and the answer says
+    +ones. The pane you type into keeps the focus; when it cannot be given back, `layout_note` in the
+    +answer says so. When a step of the rebuild fails, the worker is placed all the same and the answer says
     +`"layout": "degraded"`. When the pane
      of `orch` is gone, `workspace up` -- and the keystroke -- opens the left column again and starts
      `orch` there, provided that the tab has exactly two columns, the left one is a single pane, and any
@@ -603,16 +869,16 @@ Run: `uv run pytest -q tests/test_layout.py tests/test_dispatch.py` — Expected
 
 Run: `uv run ty check` — Expected: `All checks passed!`
 
-@call verify(lean_herdr/workers/dispatch.py lean_herdr/workers/layout.py tests/test_dispatch.py tests/test_layout.py)
-@call gate(lean_herdr/workers/dispatch.py lean_herdr/workers/layout.py tests/test_dispatch.py tests/test_layout.py)
-@call commit("README.md lean_herdr/workers/dispatch.py lean_herdr/workers/layout.py tests/test_dispatch.py tests/test_layout.py", "feat(layout): reopen one missing column")
+@call verify(lean_herdr/adapters/herdr.py lean_herdr/workers/dispatch.py lean_herdr/workers/layout.py tests/doubles.py tests/test_dispatch.py tests/test_herdr.py tests/test_layout.py)
+@call gate(lean_herdr/adapters/herdr.py lean_herdr/workers/dispatch.py lean_herdr/workers/layout.py tests/doubles.py tests/test_dispatch.py tests/test_herdr.py tests/test_layout.py)
+@call commit("README.md lean_herdr/adapters/herdr.py lean_herdr/workers/dispatch.py lean_herdr/workers/layout.py tests/doubles.py tests/test_dispatch.py tests/test_herdr.py tests/test_layout.py", "feat(layout): reopen one missing column")
 @phase-end
 
 @phase "task-2"
 @call route(implement, core, ".lean-ctx/lean-herdr/claude/builder.json .lean-ctx/lean-herdr/claude/lite.json .lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/claude/plan-reviewer.json .lean-ctx/lean-herdr/claude/plan-writer.json .lean-ctx/lean-herdr/claude/reviewer.json .lean-ctx/lean-herdr/roles/builder.md .lean-ctx/lean-herdr/roles/lite.md .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/roles/plan-reviewer.md .lean-ctx/lean-herdr/roles/plan-writer.md .lean-ctx/lean-herdr/roles/reviewer.md .lean-ctx/lean-herdr/templates.lock.json README.md lean_herdr/adapters/worktree.py lean_herdr/orders/orders.py lean_herdr/plan/adopt.py lean_herdr/plan/plancmd.py lean_herdr/plan/planrun.py lean_herdr/templates/claude/builder.json lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/claude/plan-reviewer.json lean_herdr/templates/claude/plan-writer.json lean_herdr/templates/claude/reviewer.json lean_herdr/templates/opencode.jsonc lean_herdr/templates/roles/builder.md lean_herdr/templates/roles/orchestrator.md lean_herdr/templates/roles/plan-reviewer.md lean_herdr/templates/roles/plan-writer.md lean_herdr/templates/roles/reviewer.md opencode.jsonc tests/gitrepo.py tests/test_adopt.py tests/test_roles.py tests/test_worker_permissions.py tests/test_worktree.py")
 ## Task 2: `lean-herdr plan adopt`
 
-Spec section 3.
+Spec section 3, commit `8685d79` (`git show 8685d79:docs/specs/2026-12-30-spalten-plan-board-design.md`); the file in your worktree may be older.
 
 **Files:** Create `lean_herdr/plan/adopt.py`, `tests/gitrepo.py`, `tests/test_adopt.py`. Modify
 `lean_herdr/orders/orders.py`, `lean_herdr/plan/planrun.py`, `lean_herdr/plan/plancmd.py`,
@@ -622,19 +888,22 @@ copies, three test files, `README.md`.
 **Interfaces — Produces:**
 
 - `adopt.adopt(root, slug, spec, data, orders, *, orders_dir, runner) -> dict`,
-  `adopt.plan_changed(root, slug, orders, *, runner) -> bool`, `adopt.HUMAN = "human"`.
+  `adopt.plan_changed(root, slug, orders, *, runner) -> bool` (`PlanError` `git_failed: …` when git
+  cannot tell), `adopt.HUMAN = "human"`.
 - `Order.approved: bool`, from `approved: true` in the created event.
 - `next_step(…, changed: bool = False)`; escalation `{"reason": "plan_changed", "task_id": …}`.
 - `worktree.branch_exists(branch, *, cwd, runner)`, `wt_switch(…, create: bool = True)`.
 - `tests.gitrepo.GitRepo`, a real repository; task 3 uses it too.
 
 Error codes of a refusal: `plan_merged`, `orders_exist`, `no_branch`, `no_plan`, `no_spec`,
-`check_failed` (with `errors`). A refusal writes nothing into the log.
+`check_failed` (with `errors`). A refusal writes nothing into the log. Earlier approvals are no reason
+for `orders_exist`: until a task is ordered the human may approve a changed plan again, and the newest
+approval counts.
 
 How a worktree comes about today, measured on 2026-12-30: `ensure_worktree` always runs
 `wt switch --create`. For a branch that is there, `wt` ends that with exit 1 and no JSON, so the first
 order of an adopted plan would fail. Without `--create` the same call opens a worktree on the existing
-branch.
+branch. That is for `plan/<slug>` alone: a leftover branch of a single task keeps today's refusal.
 
 ### Step 1 — failing tests
 
@@ -733,6 +1002,7 @@ branch.
     """`lean-herdr plan adopt`: an approved plan starts at task 1. Git is real here."""
 
     import json
+    import subprocess
 
     import pytest
 
@@ -833,9 +1103,11 @@ branch.
         refusal(repo, log, "no_spec", spec)
 
 
-    def test_a_slug_with_orders_is_refused(repo, log):
-        task_id = approve(repo, log)["task_id"]
-        assert refusal(repo, log, "orders_exist")["task_ids"] == [task_id]
+    @pytest.mark.parametrize("step", ["plan", "implement"])
+    def test_a_slug_with_other_orders_is_refused(repo, log, step):
+        approve(repo, log)
+        order(log, "o-zzzzzzzzz-1", step, task="1" if step == "implement" else None)
+        assert refusal(repo, log, "orders_exist")["task_ids"] == ["o-zzzzzzzzz-1"]
 
 
     def test_a_merged_plan_is_refused(repo, log):
@@ -852,6 +1124,33 @@ branch.
         assert following(repo, log) == {"ok": True, **escalation}
         repo.on_branch(PLAN_FILE, "clean")
         assert following(repo, log) == TASK_1
+
+
+    def test_a_changed_plan_can_be_approved_again(repo, log):
+        first = approve(repo, log)
+        repo.on_branch(PLAN_FILE, "clean, but another text")
+        assert following(repo, log)["reason"] == "plan_changed"
+        second = approve(repo, log)
+        assert second["ok"] is True and second["head"] != first["head"]
+        assert following(repo, log) == TASK_1
+        repo.on_branch(PLAN_FILE, "clean")
+        answer = following(repo, log)
+        assert (answer["reason"], answer["task_id"]) == ("plan_changed", second["task_id"])
+
+
+    @pytest.mark.parametrize("late", [0, 1])
+    def test_a_plan_git_cannot_read_is_an_error_and_no_change(repo, log, late):
+        """The plan on the branch and the approved one are read; either call may hang."""
+        head = approve(repo, log)["head"]
+        hanging = ["git", "show", f"{('plan/shop', head)[late]}:{PLAN_FILE}"]
+
+        def runner(cmd, **kwargs):
+            if cmd == hanging:
+                raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+            return repo(cmd, **kwargs)
+
+        answer = next_result(repo.root, "shop", {}, orders_dir=log, runner=runner)
+        assert answer["ok"] is False and answer["error"].startswith("git_failed: ")
 
 
     def test_once_task_1_is_ordered_a_changed_plan_goes_on(repo, log):
@@ -905,27 +1204,34 @@ branch.
         answer = say("adopt", "shop", "--spec", SPEC)
         assert answer["ok"] is True and answer["warnings"] == ["w"]
         assert seen == [answer["task_id"]] == task_ids(orders=state_dir(repo.root))
-        assert say("adopt", "shop", "--spec", SPEC)["error"].startswith("orders_exist: ")
+        assert say("adopt", "shop", "--spec", "docs/specs/other.md")["error"].startswith("no_spec: ")
         assert len(seen) == 1, "a refusal reaches no board"
 
 `tests/test_worktree.py`:
 
     --- a/tests/test_worktree.py
     +++ b/tests/test_worktree.py
-    @@ -68,6 +68,8 @@ def test_new_worktree_is_created_at_repo_root_and_opens_no_workspace(h, monkeypa
-
-         def wt_runner(cmd, **kwargs):
-    -        wt_calls.append(list(cmd))
-             assert kwargs["cwd"] == "/repo", "wt switch runs at the repo root"
-    +        if cmd[0] == "git":
-    +            return Completed(returncode=1)
-    +        wt_calls.append(list(cmd))
-             return Completed(
-                 stdout=json.dumps(
-    @@ -94,4 +96,23 @@ def test_new_worktree_is_created_at_repo_root_and_opens_no_workspace(h, monkeypa
+    @@ -94,4 +94,40 @@ def test_new_worktree_is_created_at_repo_root_and_opens_no_workspace(h, monkeypa
 
 
-    +def test_a_branch_without_a_worktree_gets_one_and_is_not_made_anew(h, monkeypatch):
+    +@pytest.mark.parametrize("branch", ["feat-x", "plan/Old/x"])
+    +def test_a_leftover_branch_of_no_plan_stays_refused(h, monkeypatch, branch):
+    +    """Its old commits must not become the base of a new task."""
+    +    herdr, proc = h
+    +    proc.replies = {("worktree", "list"): EMPTY_LISTING}
+    +    monkeypatch.setattr("lean_herdr.adapters.worktree.shutil.which", lambda _b: "/usr/bin/wt")
+    +    calls: list[list[str]] = []
+    +
+    +    def runner(cmd, **kwargs):
+    +        calls.append(list(cmd))
+    +        return Completed(returncode=1, stderr=f"Branch {branch} already exists")
+    +
+    +    with pytest.raises(WorktrunkMissing, match="returned no path"):
+    +        ensure_worktree(branch, herdr=herdr, cwd="/repo", runner=runner)
+    +    assert [call[:4] for call in calls] == [["wt", "switch", "--create", branch]]
+    +
+    +
+    +def test_the_branch_of_a_plan_gets_a_worktree_and_is_not_made_anew(h, monkeypatch):
     +    """`plan/<slug>` of an approved plan: `wt switch --create` refuses a branch that is there."""
     +    herdr, proc = h
     +    proc.replies = {("worktree", "list"): EMPTY_LISTING}
@@ -1019,7 +1325,7 @@ branch.
 Run: `uv run pytest -q tests/test_adopt.py` — Expected: a collection error
 (`No module named 'lean_herdr.plan.adopt'`).
 Run: `uv run pytest -q tests/test_worktree.py tests/test_worker_permissions.py tests/test_roles.py` —
-Expected: 31 failed, 219 passed.
+Expected: 31 failed, 221 passed.
 
 ### Step 2 — the approval and the run
 
@@ -1069,14 +1375,16 @@ Expected: 31 failed, 219 passed.
     ) -> dict[str, Any]:
         """Record the approval of the plan at the tip of `plan/<slug>`, or say why not.
 
-        `orders` are this slug's orders. Refusals: `plan_merged`, `orders_exist`, `no_branch`,
-        `no_plan`, `no_spec`, `check_failed` with the errors of `plan check`.
+        `orders` are this slug's orders. Approvals among them are no obstacle: until a task is
+        ordered the human may approve a changed plan again, and the newest approval counts.
+        Refusals: `plan_merged`, `orders_exist`, `no_branch`, `no_plan`, `no_spec`,
+        `check_failed` with the errors of `plan check`.
         """
         branch, path = plan_branch(slug), plan_path(slug)
         if show(root, "main", path, runner=runner) is not None:
             return _refused("plan_merged", f"main already carries {path}")
-        if orders:
-            ids = [order.id for order in orders]
+        ids = [order.id for order in orders if not order.approved]
+        if ids:
             return _refused("orders_exist", f"plan {slug} already has orders", task_ids=ids)
         ref = f"refs/heads/{branch}^{{commit}}"
         tip = run_git(root, "rev-parse", "--verify", "--quiet", ref, runner=runner)
@@ -1116,14 +1424,21 @@ Expected: 31 failed, 219 passed.
         """Whether the plan on the branch is no longer the approved one, before task 1 is ordered.
 
         `orders` oldest first. Always False for a run without an approval. A branch without a
-        plan is not "changed": `plan next` names that itself.
+        plan is not "changed": `plan next` names that itself. PlanError when git cannot tell.
         """
         plans = [order for order in orders if order.step == "plan"]
         if not plans or not plans[-1].approved or any(o.step == "implement" for o in orders):
             return False
-        path, head = plan_path(slug), plans[-1].done_head
-        tip = show(root, plan_branch(slug), path, runner=runner)
-        return tip is not None and (head is None or show(root, head, path, runner=runner) != tip)
+        path, branch, head = plan_path(slug), plan_branch(slug), plans[-1].done_head
+        tip = run_git(root, "show", f"{branch}:{path}", runner=runner)
+        if tip is None:
+            raise PlanError(f"git_failed: cannot read {path} on {branch}")
+        if tip.returncode != 0:
+            return False
+        approved = show(root, str(head), path, runner=runner)
+        if approved is None:
+            raise PlanError(f"git_failed: cannot read the approved {path} at {head}")
+        return approved != tip.stdout
 
 `lean_herdr/orders/orders.py`:
 
@@ -1226,11 +1541,16 @@ Expected: 31 failed, 219 passed.
     +        if order.approved or any(
                  later.step == "plan-review" and later.state == "completed"
                  for later in orders[position + 1 :]
-    @@ -337,5 +338,7 @@ def next_answer(
+    @@ -328,4 +329,5 @@ def next_answer(
+         try:
+             checks = _checks(root, slug, data, orders, runner=runner)
+    +        changed = plan_changed(root, slug, orders, runner=runner)
+         except PlanError as exc:
+             return {"ok": False, "error": str(exc)}, None
+    @@ -337,5 +339,6 @@ def next_answer(
                  return {"ok": False, "error": str(exc)}, None
              plan = None
     -    return {"ok": True, **next_step(plan, orders, checks=checks, merged=False)}, plan
-    +    changed = plan_changed(root, slug, orders, runner=runner)
     +    step = next_step(plan, orders, checks=checks, merged=False, changed=changed)
     +    return {"ok": True, **step}, plan
 
@@ -1275,13 +1595,16 @@ Expected: 31 failed, 219 passed.
 
     --- a/lean_herdr/adapters/worktree.py
     +++ b/lean_herdr/adapters/worktree.py
-    @@ -18,4 +18,5 @@ from lean_herdr.adapters.herdr import Herdr
+    @@ -16,6 +16,8 @@ from typing import Any
+
+     from lean_herdr.adapters.herdr import Herdr
+    +from lean_herdr.orders.orders import PLAN_SLUG_RE
 
      WT_TIMEOUT_S = 120.0
     +GIT_TIMEOUT_S = 5.0
 
      #: Per role, the files a worker needs from the main checkout that git does not carry into a
-    @@ -46,8 +47,16 @@ def find_worktree(worktree_list: dict[str, Any], branch: str) -> dict[str, Any]
+    @@ -46,8 +48,16 @@ def find_worktree(worktree_list: dict[str, Any], branch: str) -> dict[str, Any]
 
      def wt_switch(
     -    branch: str, *, cwd: str | Path, runner: Any = subprocess.run, base: str = "@"
@@ -1299,7 +1622,7 @@ Expected: 31 failed, 219 passed.
     +
          `--no-cd` because the script doesn't change directory; `--yes` because no
          human is sitting at the approval prompt. `base` defaults to `@` (the
-    @@ -79,18 +88,8 @@ def wt_switch(
+    @@ -79,18 +89,8 @@ def wt_switch(
          if shutil.which("wt") is None:
              raise WorktrunkMissing("wt is not installed")
     +    target = ["--create", branch, "--base", base] if create else [branch]
@@ -1320,7 +1643,7 @@ Expected: 31 failed, 219 passed.
     +            ["wt", "switch", *target, "--no-cd", "--format", "json", "--yes"],
                  cwd=str(cwd),
                  capture_output=True,
-    @@ -108,4 +107,19 @@ def wt_switch(
+    @@ -108,4 +108,19 @@ def wt_switch(
 
 
     +def branch_exists(branch: str, *, cwd: str | Path, runner: Any = subprocess.run) -> bool:
@@ -1340,20 +1663,25 @@ Expected: 31 failed, 219 passed.
     +
      def ensure_worktree(
          branch: str, *, herdr: Herdr, cwd: str | Path, runner: Any = subprocess.run
-    @@ -114,5 +128,6 @@ def ensure_worktree(
+    @@ -114,6 +129,8 @@ def ensure_worktree(
 
          Herdr first: `worktree list` names a tree `wt switch` made too (M6), then worktrunk
     -    creates one. No workspace: the pane lands in the run's workspace (spec A 1), and the
-    +    creates one -- on the branch as it is when there is one already, such as `plan/<slug>`
-    +    of an approved plan; a branch is never made anew. No workspace: the pane lands in the run's workspace (spec A 1), and the
-         worktree is only its cwd.
+    -    worktree is only its cwd.
+    +    creates one. A branch `plan/<slug>` that is there, an approved plan's, is opened as it is.
+    +    Every other branch that is there stays refused by `wt switch --create`: old commits must
+    +    not become the base of a new task unseen. No workspace: the pane lands in the run's
+    +    workspace (spec A 1), and the worktree is only its cwd.
          """
-    @@ -122,5 +137,6 @@ def ensure_worktree(
+         listing = herdr.worktree_list(cwd)
+    @@ -122,5 +139,8 @@ def ensure_worktree(
          if existing and existing.get("path"):
              return Path(existing["path"])
     -    path = wt_switch(branch, cwd=repo_root, runner=runner)
-    +    create = not branch_exists(branch, cwd=repo_root, runner=runner)
-    +    path = wt_switch(branch, cwd=repo_root, runner=runner, create=create)
+    +    prefix, _, slug = branch.partition("/")
+    +    of_plan = prefix == "plan" and PLAN_SLUG_RE.fullmatch(slug) is not None
+    +    there = of_plan and branch_exists(branch, cwd=repo_root, runner=runner)
+    +    path = wt_switch(branch, cwd=repo_root, runner=runner, create=not there)
          if path is None:
              raise WorktrunkMissing(f"wt switch returned no path for {branch}")
 
@@ -1560,16 +1888,16 @@ Run: `uv run pytest -q tests/test_roles.py tests/test_worker_permissions.py` —
     +
     +The approval goes into the order log as a completed plan order, and `plan next` starts at task 1. It
     +is refused while the branch or the plan on it is missing (`no_branch`, `no_plan`), `plan check` finds
-    +errors (`check_failed`, with the errors), `main` does not carry the spec (`no_spec`), the slug already
-    +has orders (`orders_exist`) or `main` already carries the plan (`plan_merged`). When the plan on the
-    +branch changes before task 1 is ordered, `plan next` escalates with `plan_changed`: put the approved
-    +version back, or approve the new one under another slug. Only you run this command: the role prompts
-    +and the permissions of every agent forbid it. A Claude deny rule covers the Bash tool; for a command
-    +through ctx_shell only the role prompt holds.
+    +errors (`check_failed`, with the errors), `main` does not carry the spec (`no_spec`), the slug has
+    +other orders than approvals (`orders_exist`) or `main` already carries the plan (`plan_merged`). When
+    +the plan on the branch changes before task 1 is ordered, `plan next` escalates with `plan_changed`: put
+    +the approved version back, or approve the new one with the same command; the newest approval counts.
+    +Only you run this command: the role prompts and the permissions of every agent forbid it. A Claude deny
+    +rule covers the Bash tool; for a command through ctx_shell only the role prompt holds.
     +
      ### Dialogs in worker panes
 
-    @@ -221,4 +235,5 @@ report still succeeds. A plan run reads them:
+    @@ -222,4 +236,5 @@ report still succeeds. A plan run reads them:
          lean-herdr plan next <slug>           # the next step, one JSON line
          lean-herdr plan show <slug>           # every task with its state, rounds and orders
     +    lean-herdr plan adopt <slug> --spec <path>   # yours alone: approve a finished plan
@@ -1589,7 +1917,8 @@ Run: `uv run ty check` — Expected: `All checks passed!`
 @call route(implement, core, "README.md lean_herdr/board/board.py lean_herdr/board/runs.py lean_herdr/board/vaultfs.py lean_herdr/workers/dispatch.py tests/test_board.py tests/test_board_hooks.py tests/test_board_runs.py")
 ## Task 3: leftovers of the board
 
-Spec section 4, points 1 to 6.
+Spec section 4, points 1 to 6, commit `8685d79` (`git show 8685d79:docs/specs/2026-12-30-spalten-plan-board-design.md`);
+the file in your worktree may be older.
 
 **Files:** Modify `lean_herdr/board/runs.py`, `lean_herdr/board/board.py`,
 `lean_herdr/board/vaultfs.py`, `lean_herdr/workers/dispatch.py`, `tests/test_board_runs.py`,
@@ -1601,13 +1930,15 @@ and the repository itself as a `runner` with real git and a replaced lean-md.
 **Interfaces — Produces:** `runs.RUNS_TIMEOUT_S = 4.0`, `Runs.unsure`, `Runs.is_unknown(task_id)`;
 `read_runs(…, now=time.monotonic)`; the warning `order_damaged: <id>`.
 
-Two decisions the code below rests on:
+Three decisions the code below rests on:
 
 - Git answers "not there" and "too late" alike to its callers (`run_git` gives None). So nothing
   concluded after the first late call counts. When a spec could not be read in time, the run may work
   on any task: every card without a run that was read stays where it is.
 - The holder of the board's lock may now wait 2 s for herdr plus 4 s for the runs. A second process
   that waits only 5 s would give up too early, so `LOCK_TIMEOUT_S` becomes 7 s.
+- An order directory without an event yet (`log_empty`) is an order being written, not a damaged
+  one: it gives no `order_damaged`.
 
 ### Step 1 — failing tests
 
@@ -1728,7 +2059,7 @@ Two decisions the code below rests on:
     +from tests.gitrepo import GitRepo
      from tests.test_plancmd import CLEAN, PLAN_FILE, Repo, order
 
-    @@ -127,4 +131,75 @@ def test_a_run_that_cannot_be_read_is_told_by_a_pass_over_all(root):
+    @@ -127,4 +131,83 @@ def test_a_run_that_cannot_be_read_is_told_by_a_pass_over_all(root):
 
 
     +def test_a_pass_that_runs_out_of_time_moves_nothing(root, todo):
@@ -1758,6 +2089,14 @@ Two decisions the code below rests on:
     +    answer = run_board(root=root, only=only, runner=git("[b-1]"))
     +    assert answer is not None and answer["warnings"] == ["order_damaged: o-2"]
     +    assert cards(todo)["b-1"].mark == WORKING
+    +
+    +
+    +def test_an_order_without_an_event_yet_is_not_damaged(root, todo):
+    +    """Its directory comes before its first event; a pass in between must not warn."""
+    +    order(state_dir(root), "o-1", "plan", spec=SPEC)
+    +    (state_dir(root) / "o-2" / "events").mkdir(parents=True)
+    +    answer = run_board(root=root, runner=git("[b-1]"))
+    +    assert answer is not None and answer["ok"] is True and "warnings" not in answer
     +
     +
     +def test_two_failures_at_once_are_both_told(todo, say):
@@ -1949,20 +2288,32 @@ Run: `uv run pytest -q tests/test_board_hooks.py` — Expected: 1 failed
     +    return [*twice, *lines, *state.ids.problems, *damaged, *found]
 
 
-    @@ -138,4 +141,5 @@ def update_todo(
+    @@ -119,4 +122,11 @@ def _double(state: Pass, task_id: str) -> str:
+
+
+    +def _damaged(view: OrderView) -> bool:
+    +    """Whether the log of this order cannot be read. One without an event yet is only new: its
+    +    directory is there a moment before its first event."""
+    +    error = view.row.get("error")
+    +    return error is not None and not error.startswith("log_empty: ")
+    +
+    +
+     def update_todo(
+         paths: BoardPaths,
+    @@ -138,4 +148,5 @@ def update_todo(
              runs=read_runs(views, project_settings(root), root=root, runner=runner),
              today=datetime.now().astimezone().date().isoformat(),
-    +        damaged=[view.order.id for view in views if not view.events],
+    +        damaged=[view.order.id for view in views if _damaged(view)],
          )
          answer: dict[str, Any] = {}
-    @@ -151,5 +155,5 @@ def update_todo(
+    @@ -151,5 +162,5 @@ def update_todo(
                  state.memory,
                  state.runs.by_task,
     -            unknown=state.runs.unknown,
     +            unknown=set(filter(state.runs.is_unknown, state.todo.cards)),
                  doubled=state.doubled,
                  today=state.today,
-    @@ -193,5 +197,12 @@ def run_board(
+    @@ -193,5 +204,12 @@ def run_board(
              except (VaultError, OSError, UnicodeError) as exc:
                  failed = [f"solo_failed: {exc}"]
     -        answer = update_todo(paths, views, act, root=root, home=home, only=only, runner=runner)
@@ -1976,14 +2327,14 @@ Run: `uv run pytest -q tests/test_board_hooks.py` — Expected: 1 failed
     +            raise kind("; ".join([str(exc), *failed])) from exc
          return {**answer, "warnings": [*failed, *answer.get("warnings", [])]} if failed else answer
 
-    @@ -210,5 +221,5 @@ def move_card(task_id: str, column: str, reason: str) -> Act:
+    @@ -210,5 +228,5 @@ def move_card(task_id: str, column: str, reason: str) -> Act:
              if card is None and (refusal := _refusal(state.todo, task_id)):
                  return {"ok": False, "error": refusal}
     -        if card is None or task_id in state.runs.unknown:
     +        if card is None or state.runs.is_unknown(task_id):
                  code = "unknown_task" if card is None else "run_unknown"
                  return {"ok": False, "error": f"{code}: {task_id}"}
-    @@ -281,5 +292,5 @@ def show_card(task_id: str, *, root: Path, runner: Any = subprocess.run) -> dict
+    @@ -281,5 +299,5 @@ def show_card(task_id: str, *, root: Path, runner: Any = subprocess.run) -> dict
              all_views(orders_dir=orders_dir), project_settings(root), root=root, runner=runner
          )
     -    if task_id in runs.unknown:
@@ -2030,7 +2381,7 @@ Expected: PASS.
 
     --- a/README.md
     +++ b/README.md
-    @@ -346,10 +346,14 @@ repository, by the name of its directory:
+    @@ -347,10 +347,14 @@ repository, by the name of its directory:
          solo = "Project/Single orders.md"   # written whole by lean-herdr
 
     -All three keys are required, and all three paths lie in the vault. A repository without a table has
