@@ -10,8 +10,8 @@ crp: compact
 
 Spec: `docs/specs/2026-12-30-aufgaben-board-design.md`
 
-The valid text is that of commit `90fba85` on `main`. The copy in this worktree is older and lacks
-section 5.5: read `git show 90fba85:docs/specs/2026-12-30-aufgaben-board-design.md`.
+The valid text is that of commit `36f387f` on `main`. The copy in this worktree is older: it lacks
+section 5.5 and the last changes to sections 4 and 6. Read `git show 36f387f:docs/specs/2026-12-30-aufgaben-board-design.md`.
 
 ## Goal
 
@@ -46,14 +46,14 @@ The phase `acceptance` belongs to the human, after the merge. No worker gets it.
 @phase "constraints"
 ## Global Constraints
 
-The spec that counts is the text of commit `90fba85`. The copy in this worktree is older: it lacks section
-5.5 (one id, one task in the whole vault) and `--prefix` in 5.2a, and its line on the archive in 5.4 is
-outdated. Read it through `ctx_shell` with `raw=true`:
+The spec that counts is the text of commit `36f387f`. The copy in this worktree is older: it lacks section
+5.5 (one id, one task in the whole vault) and `--prefix` in 5.2a, and it is outdated in section 4 (which
+answers carry `no_tasks` and `unknown_task`), 5.4 (the archive) and 6 (failed orders). Read the valid text through `ctx_shell` with `raw=true`:
 
-    git show 90fba85:docs/specs/2026-12-30-aufgaben-board-design.md
+    git show 36f387f:docs/specs/2026-12-30-aufgaben-board-design.md
 
 Do not judge against the copy, and do not edit it: the merge brings the new text. A diff against the tip
-of `main` that seems to take section 5.5 out only shows the older base of this branch.
+of `main` that seems to undo these sections only shows the older base of this branch.
 
 Limits of the human, for every task and every review:
 
@@ -82,6 +82,10 @@ Invariants of the spec:
 - An archive is read for its ids alone. No command prints anything else of it, no warning either.
 - An id belongs to one task in the whole vault: the todos and archives of all `[board.…]` tables count.
   lean-herdr never gives a task another id. It writes no other project's note.
+- `no_tasks` and `unknown_task` stand only in answers about that very run, before and after its merge: a
+  write to one of its orders, `plan next` and `dispatch close`. `board sync`, `workspace up` and calls about
+  other runs do not name them.
+- A failed single order stands in dropped, like a canceled one, with the reason below it.
 - While an id is used twice, lean-herdr does not move that task and `board move` refuses it.
 - Looking for a free id and writing it happen under one lock for all projects.
 - A run never takes a card to dropped, nor out of done or dropped. It takes a card to done only from
@@ -98,8 +102,8 @@ Where the spec leaves a choice, the plan decided:
 - A run merged and pushed between two passes takes its card through acceptance to done, if the card still
   stands where the run had put it.
 - Leaving done removes the completion date.
-- `no_tasks` and `unknown_task` are named only for runs that are not merged yet, and in the answer about
-  one run only for that run.
+- A run that cannot be read (`run_unknown`) is told by `board sync` too: the spec limits only `no_tasks`
+  and `unknown_task`, and nothing else would say why its cards stand still.
 - An id counts as used twice when two tasks carry it, subtasks included, because the Tasks plugin sees
   those too. A text that only names an id does not count there, but `board add` avoids its number.
 - A pass warns of the ids in the own todo. A double between two other notes is their project's to tell.
@@ -109,7 +113,6 @@ Where the spec leaves a choice, the plan decided:
 - An `ent-` task with a doubled id gets that line too; it is the only one it ever gets.
 - An archive that cannot be read, the own one included, is treated like a todo that cannot be read: a
   warning in a pass, a refusal in `board add`.
-- A failed single order stands in done with its trouble below it.
 - The orchestrator may run `board show`, `move` and `add`; no worker may run `board`.
 
 The script that measures. Create it as `.lean-ctx/lean-herdr/.tmp-loc.py` with exactly this content; git
@@ -1264,8 +1267,8 @@ Expected: PASS.
   `missing(card, mark, cards, run) -> str | None`, `move(todo, id, mark, *, today)`, `entry_of(mark)`,
   `settle(todo, memory, runs, *, unknown=(), doubled=None, today) -> list[Change]`; `doubled` maps an id
   to the notes of its other tasks, as `VaultIds.doubled` answers it
-- `board/runs.py`: `read_runs(views, data, *, root, runner) -> Runs` with `by_task`, `unknown`, `warnings`,
-  `open_tasks`; `question_of(view)`, `trouble_of(view)`
+- `board/runs.py`: `read_runs(views, data, *, root, runner) -> Runs` with `by_task`, `unknown`, `unread`,
+  `tasks`, `no_tasks`; `question_of(view)`, `trouble_of(view)`
 - `board/memory.py`: `load(home)`, `save(home, memory)`, `record(home, changes)`, `history(home, id)`
 - `plancmd.next_answer(root, slug, data, orders, *, runner) -> tuple[dict, Plan | None]`
 
@@ -1627,7 +1630,7 @@ Blocks marked "new" are the whole file, indented by four spaces here.
         order(tmp_path, "o-4", "review", task="1")
         phase = WORDS["phase"]
         first = read(tmp_path, repo())
-        assert first.warnings == [] and first.open_tasks == {"shop": ("b-1", "c-2")}
+        assert first.no_tasks == first.unread == {} and first.tasks == {"shop": ("b-1", "c-2")}
         assert first.by_task["b-1"] is first.by_task["c-2"]
         run = first.by_task["b-1"]
         assert (run.target, run.question, run.trouble) == (WORKING, None, None)
@@ -1693,30 +1696,30 @@ Blocks marked "new" are the whole file, indented by four spaces here.
             "b-1": "again",
             "c-2": "shop",
         }
-        assert found.open_tasks == {"again": ("b-1",)}, "a merged run is not open"
+        assert found.tasks == {"again": ("b-1",), "shop": ("b-1", "c-2")}
 
 
     @pytest.mark.parametrize(
         ("text", "why"),
         [("# no frontmatter\n", f"{SPEC} names no tasks"), (None, f"main carries no {SPEC}")],
     )
-    def test_a_run_without_tasks_is_a_warning_until_it_is_merged(tmp_path, text, why):
+    def test_a_run_without_tasks_is_told_before_and_after_the_merge(tmp_path, text, why):
+        """`dispatch close` comes after the merge and still has to say it."""
         planned(tmp_path)
         files = {f"plan/shop:{PLAN_FILE}": "clean", **({f"main:{SPEC}": text} if text else {})}
-        found = read(tmp_path, Repo(files, {"clean": CLEAN}))
-        ((slug, warning),) = found.warnings
-        assert slug == "shop" and warning.startswith(f"no_tasks: shop: {why}")
-        assert found.by_task == {} and found.unknown == set()
-        files[f"main:{PLAN_FILE}"] = "clean"
-        assert read(tmp_path, Repo(files, {"clean": CLEAN})).warnings == []
+        for merged in ({}, {f"main:{PLAN_FILE}": "clean"}):
+            found = read(tmp_path, Repo({**files, **merged}, {"clean": CLEAN}))
+            assert list(found.no_tasks) == ["shop"]
+            assert found.no_tasks["shop"].startswith(f"no_tasks: shop: {why}")
+            assert found.by_task == {} and found.unknown == set()
 
 
     def test_a_run_that_cannot_be_read_leaves_its_tasks_unknown(tmp_path):
         planned(tmp_path)
         found = read(tmp_path, Repo({f"plan/shop:{PLAN_FILE}": "x", f"main:{SPEC}": TASKS}))
         assert found.by_task == {} and found.unknown == {"b-1", "c-2"}
-        ((slug, warning),) = found.warnings
-        assert slug == "shop" and warning.startswith("run_unknown: shop: config_error: lean-md")
+        assert list(found.unread) == ["shop"]
+        assert found.unread["shop"].startswith("run_unknown: shop: config_error: lean-md")
 
 
     def test_the_memory_survives_and_a_damaged_one_is_an_error(tmp_path):
@@ -2233,10 +2236,12 @@ Run: `uv run pytest -q tests/test_board_columns.py tests/test_board_runs.py` —
         by_task: dict[str, Run] = field(default_factory=dict)
         #: Tasks whose run gave no answer this time.
         unknown: set[str] = field(default_factory=set)
-        #: `(slug, warning)`: the caller decides whose warnings its answer carries.
-        warnings: list[tuple[str, str]] = field(default_factory=list)
-        #: slug -> the tasks its spec names, of every run that is not merged yet.
-        open_tasks: dict[str, tuple[str, ...]] = field(default_factory=dict)
+        #: slug -> why its state could not be read.
+        unread: dict[str, str] = field(default_factory=dict)
+        #: slug -> the tasks its spec names, and the warning about a run whose spec names none.
+        #: Both are news only to whoever asks about that run (spec 4).
+        tasks: dict[str, tuple[str, ...]] = field(default_factory=dict)
+        no_tasks: dict[str, str] = field(default_factory=dict)
 
 
     def spec_tasks(text: str) -> tuple[str, ...]:
@@ -2349,17 +2354,16 @@ Run: `uv run pytest -q tests/test_board_columns.py tests/test_board_runs.py` —
             spec = next((v.order.spec for v in reversed(mine) if v.order.spec), None)
             text = show(root, "main", spec, runner=runner) if spec else None
             tasks = spec_tasks(text) if text is not None else ()
-            if show(root, "main", plan_path(slug), runner=runner) is None:
-                found.open_tasks[slug] = tasks
-                if not tasks:
-                    found.warnings.append((slug, f"no_tasks: {slug}: {_no_tasks(spec, text)}"))
+            found.tasks[slug] = tasks
+            if not tasks:
+                found.no_tasks[slug] = f"no_tasks: {slug}: {_no_tasks(spec, text)}"
             new = [t for t in tasks if t not in found.by_task and t not in found.unknown]
             if not new:
                 continue
             run = read_run(slug, mine, data, root=root, remote=remote, runner=runner)
             if isinstance(run, str):
                 found.unknown.update(new)
-                found.warnings.append((slug, f"run_unknown: {slug}: {run}"))
+                found.unread[slug] = f"run_unknown: {slug}: {run}"
             else:
                 found.by_task.update(dict.fromkeys(new, run))
         return found
@@ -2396,7 +2400,7 @@ Expected: PASS.
 
 **Interfaces — Produces:** in `board/board.py`
 `run_board(act=None, *, root, herdr=None, only=None, runner) -> dict | None` (None: no board; `only`: the
-slug whose run warnings the answer carries), `main(argv) -> int`. `lean-herdr board` takes the place of
+slug of the run the answer is about), `main(argv) -> int`. `lean-herdr board` takes the place of
 `lean-herdr mirror` among the ten verbs; the mirror itself keeps running until task 4. The lock lies in
 `<data>/lean-herdr/`, above the projects' own directories, so one lock serves them all.
 
@@ -2497,7 +2501,6 @@ Blocks marked "new" are the whole file, indented by four spaces here.
         assert answer == {
             "ok": True,
             "moved": [{"id": "b-1", "from": title(OPEN), "to": title(WORKING)}],
-            "warnings": ["unknown_task: shop: b-9"],
         }
         line = WORDS["line"]["run"].format(run="shop", phase=WORDS["phase"]["plan"])
         expected = TODO.replace("- [ ] Build it  [id", f"- [/] Build it {'#lh'}  [id")
@@ -2512,12 +2515,29 @@ Blocks marked "new" are the whole file, indented by four spaces here.
         assert todo.stat().st_mtime_ns == before, "nothing new, nothing written"
 
 
-    def test_warnings_of_other_runs_stay_out_of_an_answer_about_one(root):
+    def test_only_an_answer_about_the_run_says_what_its_spec_lacks(root):
         order(state_dir(root), "o-1", "plan", spec=SPEC)
-        answer = run_board(root=root, only="other", runner=git())
-        assert answer is not None and "warnings" not in answer
-        answer = run_board(root=root, only="shop", runner=git(tasks="[]"))
-        assert answer is not None and answer["warnings"][0].startswith("no_tasks: shop: ")
+        merged = {f"main:{PLAN_FILE}": "clean"}
+        for files in ({}, merged):
+            for only in (None, "", "other"):
+                for tasks in ("[b-1, b-9]", "[]"):
+                    answer = run_board(root=root, only=only, runner=git(tasks, **files))
+                    assert answer is not None and "warnings" not in answer, (only, tasks)
+            answer = run_board(root=root, only="shop", runner=git(**files))
+            assert answer is not None and answer["warnings"] == ["unknown_task: shop: b-9"]
+            answer = run_board(root=root, only="shop", runner=git(tasks="[]", **files))
+            assert answer is not None and len(answer["warnings"]) == 1
+            assert answer["warnings"][0].startswith("no_tasks: shop: ")
+
+
+    def test_a_run_that_cannot_be_read_is_told_by_a_pass_over_all(root):
+        order(state_dir(root), "o-1", "plan", spec=SPEC)
+        broken = git(**{f"plan/shop:{PLAN_FILE}": "x"})
+        for only, count in ((None, 1), ("shop", 1), ("other", 0)):
+            answer = run_board(root=root, only=only, runner=broken)
+            assert answer is not None
+            told = [w for w in answer.get("warnings", []) if w.startswith("run_unknown: shop: ")]
+            assert len(told) == count, only
 
 
     def test_without_a_table_there_is_no_board_and_no_error(monkeypatch, tmp_path, root, todo, say):
@@ -2804,11 +2824,17 @@ Run: `uv run pytest -q tests/test_board.py` — Expected: FAIL, 1 error (`Import
 
 
     def _warnings(state: Pass, only: str | None) -> list[str]:
-        """What this answer says about the runs (`only`: of that one alone), and about the ids."""
-        found = [text for slug, text in state.runs.warnings if only in (None, slug)]
-        for slug, tasks in state.runs.open_tasks.items():
-            if only in (None, slug):
-                found += [f"unknown_task: {slug}: {t}" for t in tasks if t not in state.todo.cards]
+        """What this answer says about the ids and the runs. `only`: the run it is about.
+
+        That a spec names no task, or one that is not there, is told in an answer about that very
+        run and nowhere else (spec 4). A run that cannot be read is told by a pass over all, too.
+        """
+        runs = state.runs
+        found = [text for slug, text in runs.unread.items() if only in (None, slug)]
+        if only is not None:
+            found += [runs.no_tasks[only]] if only in runs.no_tasks else []
+            named = runs.tasks.get(only, ())
+            found += [f"unknown_task: {only}: {t}" for t in named if t not in state.todo.cards]
         # First of all what no run is to blame for: nothing else tells the human.
         twice = [_double(state, task_id) for task_id in state.doubled]
         return [*twice, *state.ids.problems, *found]
@@ -3257,7 +3283,7 @@ These six are staged now. Leave them out of `git add` below: it fails on a path 
             ended(root, f"o-a{number:02}", "completed", at=f"2026-12-30T11:{number:02}:00Z")
         created(root, "o-b1", "still\nopen", step="review")
         created(root, "o-b2", plan="x", step="plan")
-        assert hooks.refresh(root=root) == ["no_tasks: x: no order of this run names a spec"]
+        assert hooks.refresh(root=root) == []
         rows = solo(lean)
         assert rows[0] == f"- [{WORKING}] review: still open #lh  [id:: o-b1]"
         newest = f"o-a{FINISHED_MAX + 1}"
@@ -3275,7 +3301,7 @@ These six are staged now. Leave them out of `git add` below: it fails on a path 
         trouble, line = WORDS["trouble"], WORDS["line"]["trouble"]
         rows = solo(lean)
         assert rows[1] == "\t- " + line.format(text=trouble["gone"].format(agent=ME))
-        assert rows[2].startswith(f"- [{DONE}] ")
+        assert rows[2].startswith(f"- [{DROPPED}] ") and "completion" not in rows[2]
         assert rows[3] == "\t- " + line.format(text=trouble["failed"].format(text="no ((disk))"))
 
 
@@ -3286,6 +3312,18 @@ These six are staged now. Leave them out of `git add` below: it fails on a path 
         assert warning.startswith("solo_failed: not_our_note: ")
         assert (lean / "Solo.md").read_text(encoding="utf-8") == "my note\n"
         assert "#lh" in (lean / "Todo.md").read_text(encoding="utf-8")
+
+
+    def test_a_write_warns_about_the_run_of_its_own_order_alone(root, lean, notices):
+        created(root, "o-1", plan="x", step="plan")
+        created(root, "o-2", plan="y", step="plan")
+        created(root, "o-3")
+        lacks = "no order of this run names a spec"
+        assert hooks.after_write("o-1", root=root) == [f"no_tasks: x: {lacks}"]
+        assert hooks.after_write("o-2", root=root) == [f"no_tasks: y: {lacks}"]
+        assert hooks.after_write("o-3", root=root) == []
+        sync = hooks.sync(root=root)
+        assert sync is not None and "warnings" not in sync
 
 
     def test_an_order_that_was_written_warns_of_a_doubled_id(root, lean, notices):
@@ -3544,8 +3582,8 @@ Run: `uv run pytest -q tests/test_board_hooks.py tests/test_workspace.py` — Ex
 
     def _card(view: OrderView) -> list[str]:
         order, line = view.order, texts()["line"]
-        # A failed order is finished like a completed one; the trouble below it tells them apart.
-        mark = WORKING if order.is_open else DROPPED if order.state == "canceled" else DONE
+        # A failed order is dropped like a canceled one; the trouble below it tells them apart.
+        mark = WORKING if order.is_open else DONE if order.state == "completed" else DROPPED
         step = clean(order.step or texts()["solo"]["no_step"])
         date = f"  [completion:: {view.events[-1].at[:10]}]" if mark == DONE else ""
         rows = [
@@ -3597,7 +3635,7 @@ Run: `uv run pytest -q tests/test_board_hooks.py tests/test_workspace.py` — Ex
     +from lean_herdr.board.solo import write_solo
      from lean_herdr.board.texts import clean, texts
      from lean_herdr.board.todo import Todo, TodoError
-    ~~ line 163 before this task
+    ~~ line 169 before this task
              # Read under the lock: whoever writes last writes the newest state.
              views = all_views(orders_dir=orders_dir, herdr=herdr)
     -        return update_todo(paths, views, act, root=root, home=home, only=only, runner=runner)
@@ -3655,7 +3693,7 @@ Run: `uv run pytest -q tests/test_board_hooks.py tests/test_workspace.py` — Ex
 
 
     def refresh(*, root: Path, only: str | None = None, herdr: Herdr | None = None) -> list[str]:
-        """One pass over the board. Answers its warnings; `only` keeps those of one run."""
+        """One pass over the board. Answers its warnings; `only` is the run they may be about."""
         answer = run_board(root=root, herdr=herdr, only=only)
         return [] if answer is None else answer.get("warnings", [])
 
@@ -4125,7 +4163,9 @@ heading `## Keeping the model current` by this text, written without the four sp
 
     All three keys are required, and all three paths lie in the vault. A repository without a table has
     no board, and that is no error. A run names its tasks in the frontmatter of its spec, as `main`
-    carries it: `tasks: [b-12, e-5]`.
+    carries it: `tasks: [b-12, e-5]`. When it names none, or one the todo does not have, the answers about
+    that run say so (`no_tasks`, `unknown_task`): a write to one of its orders, `plan next` and `dispatch
+    close`.
 
     | Column | Mark | Asks for | Moved by |
     |---|---|---|---|
@@ -4164,8 +4204,9 @@ heading `## Keeping the model current` by this text, written without the four sp
     twice (`duplicate_id`) and says so below the task. Until you give one of the two another id, nobody moves
     that task; lean-herdr never changes an id itself.
 
-    Orders without a plan stand in the note `solo`, all open ones and the last 20 finished. That note
-    comes whole from the log, so a change by hand is overwritten.
+    Orders without a plan stand in the note `solo`, all open ones and the last 20 finished. A failed one
+    stands in `dropped` like a canceled one, with the reason below it. That note comes whole from the log,
+    so a change by hand is overwritten.
 
     The board never holds up an order: whatever goes wrong becomes an entry in `warnings`, and the answer
     stays what it was. A question and a failure also show a notice in Obsidian, if it answers within two
