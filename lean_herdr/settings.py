@@ -1101,3 +1101,15 @@ def role_problem(root: Path, role: str, kind: str, prompt: Path) -> str | None:
     if kind == "claude" and not claude.is_file():
         return f"no claude settings at {claude}"
     return None
+
+
+def orchestrator_problem(root: Path, kind: str) -> str | None:
+    """Why the orchestrator could not start here. None: nothing found.
+
+    A claude orchestrator travels as files, like every claude worker: prompt and
+    settings. opencode resolves its name out of `opencode.jsonc`, which names the prompt.
+    `workspace up`, the keystroke and `workspace check` ask this one function.
+    """
+    if kind == "claude":
+        return role_problem(root, "orchestrator", kind, role_prompt_path(root, "orchestrator"))
+    return missing_agent_config(root, kind, "orchestrator")

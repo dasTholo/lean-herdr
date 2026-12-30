@@ -2370,3 +2370,13 @@ def test_a_vault_without_its_file_starts_nothing(monkeypatch, tmp_path, capsys):
     answer = json.loads(capsys.readouterr().out)
     assert answer["ok"] is False
     assert answer["error"].startswith("config_error: ") and str(target) in answer["error"]
+
+
+def test_a_claude_start_without_a_model_omits_the_flag():
+    prompt = ROOT / ".lean-ctx" / "lean-herdr" / "roles" / "orchestrator.md"
+    assert agent_args("claude", "", prompt, "orchestrator", root=ROOT) == [
+        "--append-system-prompt-file",
+        "/repo/.lean-ctx/lean-herdr/roles/orchestrator.md",
+        "--settings",
+        "/repo/.lean-ctx/lean-herdr/claude/orchestrator.json",
+    ]

@@ -1411,3 +1411,13 @@ def test_a_broken_overlay_does_not_hide_a_broken_providers_table(monkeypatch, re
     (repo / OVERLAY_PATH).write_text("[llm]\nmodel = 5\n", encoding="utf-8")
     errors = workspace_check(root=repo)["errors"]
     assert any(e.startswith("config_error:") and "switch_tolerance" in e for e in errors), errors
+
+
+def test_a_claude_orchestrator_without_its_settings_file_is_an_error(monkeypatch, repo, snapshot):
+    initialised(monkeypatch, repo)
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    (repo / SETTINGS_PATH).write_text('[roles.orchestrator]\nkind = "claude"\n', encoding="utf-8")
+    path = claude_settings_path(repo, "orchestrator")
+    path.unlink()
+    errors = workspace_check(root=repo)["errors"]
+    assert any(e.startswith("no_agent_config: ") and str(path) in e for e in errors), errors

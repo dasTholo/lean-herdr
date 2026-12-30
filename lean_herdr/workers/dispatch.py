@@ -169,8 +169,8 @@ def agent_args(kind: str, model: str, role_file: Path, role: str, *, root: Path)
     """
     if kind == "claude":
         return [
-            "--model",
-            model,
+            # Only the orchestrator may come without a model: `dispatch` refuses a worker.
+            *(["--model", model] if model else []),
             "--append-system-prompt-file",
             str(role_file),
             "--settings",
@@ -880,10 +880,10 @@ def main(argv: list[str] | None = None) -> int:
         if clash:
             raise UsageError(clash)
         # Read once, hand to both modes: the wait mode has to ring the agent
-        # the build mode started, and the name comes from here. SETTINGS_PATH
-        # is RELATIVE -- anchored on anything but the canonical root the file
-        # would silently not be found as soon as `lean-herdr dispatch` runs
-        # from a subdirectory or a worktree.
+        # the build mode started, and the name comes from here. The config's
+        # path is RELATIVE to the canonical root -- anchored on anything else
+        # the file would silently not be found as soon as `lean-herdr dispatch`
+        # runs from a subdirectory or a worktree.
         #
         # BEFORE missing_flags(), and that is new: the file can now SATISFY
         # --model and --kind, so reading it afterwards would reject a call the

@@ -13,7 +13,7 @@ Five roles, each an agent in a Herdr pane of its own:
 
 | Role | Runtime as set up here | Job |
 |---|---|---|
-| orchestrator | opencode, a cheap model | takes the task from you, hands out orders, merges -- writes no code, reads no project files |
+| orchestrator | Claude Code, or opencode with a cheap model | takes the task from you, hands out orders, merges -- writes no code, reads no project files |
 | builder | Claude Code | carries out one order in a worktree of its own |
 | reviewer | opencode, another model than the builder's | rules on the builder's branch: `result` or `reject` |
 | plan-writer | Claude Code, a strong model | writes one implementation plan on `plan/<slug>` from a spec |
@@ -50,7 +50,7 @@ Two rejections, an agent error or a failed gate end in an escalation to you,
 not in a retry. lean-ctx gives both agent runtimes the same tool discipline;
 the Herdr plugin shows each pane's context and starts the orchestrator with
 one keystroke. Which runtime and model each role gets is set in
-`.lean-ctx/lean-herdr/config.toml`, see [Configuration](#configuration).
+`.lean-ctx/lean-herdr/config.toml` or in the vault, see [Configuration](#configuration).
 
 ### Plan mode
 
@@ -85,7 +85,8 @@ while it waits, `dispatch --await` answers `agent_blocked` in the round the dial
 instead of `no_reply` after the timeout. The orchestrator escalates it with the dialog's text
 and sends no key into a worker's pane: of `herdr` an opencode orchestrator may run
 `worktree list` and `workspace report-metadata`, and nothing else; a claude
-orchestrator is denied `herdr agent` and `herdr pane`.
+orchestrator is denied `herdr agent` and `herdr pane`. Those rules cover its Bash tool;
+for a command through ctx_shell only the role prompt holds.
 
 `workspace up` does the same for the orchestrator's own pane: when a dialog waits there as it
 starts, `up` answers `{"ok": false, "error": "agent_blocked", "dialog": "<screen text>", "workspace": …, "pane": …}`
@@ -515,9 +516,11 @@ forms, the lint command with any flag (`--fix` included) and a bare
 same three -- the task reviewer keeps the reading lint and format forms and
 runs the done-bar itself, `plan-reviewer.json` takes them back too;
 `orchestrator.json` takes back the editors and lean-ctx's three write tools
-and denies `herdr agent` and `herdr pane` -- the orchestrator sends no key into
-a worker's pane -- leaving Bash open for `lean-herdr dispatch`,
-`lean-herdr plan`, the rest of `herdr` and `wt`.
+and denies `herdr agent`, `herdr pane` and `git push` -- the orchestrator sends
+no key into a worker's pane, and pushing stays with you. It grants the commands
+of its job: `lean-herdr dispatch`, `lean-herdr plan next`, `show` and `check`,
+`herdr worktree list`, `herdr workspace report-metadata`, `wt`, `git status`,
+`git log` and lean-ctx's other tools.
 
 Every role file also sets `"language": "English"`: a claude worker reads the operator's own
 `~/.claude/settings.json` too, and what it writes lands in the order log and the commits. The
@@ -622,12 +625,18 @@ workspace:
     lean-herdr workspace up
 
 It reads `[workspace]` and `[roles.orchestrator]` from
-`.lean-ctx/lean-herdr/config.toml`, finds or creates the workspace for
+`.lean-ctx/lean-herdr/config.toml` and from the vault, if this machine
+names one, finds or creates the workspace for
 this repository, splits a pane and starts the agent in it. Called twice it
 answers `already_running` and changes nothing. The keystroke
 "Start the orchestrator in this workspace" in a running Herdr runs the
 same code — it only skips the find-or-create step, so the pane lands in
 the workspace the key was pressed in.
+
+On Claude Code the orchestrator starts like a worker: with its model,
+`.lean-ctx/lean-herdr/roles/orchestrator.md` as the role prompt and
+`.lean-ctx/lean-herdr/claude/orchestrator.json` as its settings. If one of the two files
+is missing, `up` answers `no_agent_config` before it opens a pane.
 
 `orch` is the trust anchor: `lean-herdr dispatch order`, `answer` and
 `cancel` stamp that name as the sender from the constant

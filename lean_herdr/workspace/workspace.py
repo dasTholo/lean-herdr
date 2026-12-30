@@ -36,14 +36,15 @@ from lean_herdr.settings import (
     SettingsError,
     WorkspaceSettings,
     llm_settings,
-    missing_agent_config,
     models_settings,
+    orchestrator_problem,
     project_settings,
     providers_settings,
+    role_prompt_path,
     settings_for,
     workspace_settings,
 )
-from lean_herdr.workers.dispatch import UsageError, wait_for_agent_id
+from lean_herdr.workers.dispatch import UsageError, agent_args, wait_for_agent_id
 from lean_herdr.workers.layout import (
     LayoutError,
     build_skeleton,
@@ -56,7 +57,8 @@ from lean_herdr.workers.layout import (
 #: find under `agent` in `opencode.jsonc`. One truth for both: the guard and
 #: the start must ask for the same word, or the guard passes a run that
 #: opencode then refuses. For opencode the word travels as the first session's
-#: `agent` (`opencode.start`'s `role`); claude still gets it as `--agent`.
+#: `agent` (`opencode.start`'s `role`); claude gets its role as files
+#: (`dispatch.agent_args`).
 #:
 #: Deliberately not ORCHESTRATOR_AGENT: that one is `orch`, the name Herdr
 #: registers the agent under. These are two different namespaces that happen
@@ -157,7 +159,7 @@ def start_orchestrator(
     # it takes the built-in defaults on purpose -- so for `handle_bootstrap`
     # this is the only thing standing between a keystroke and a wait for an
     # agent opencode could not name.
-    problem = missing_agent_config(root, kind, OPENCODE_ORCHESTRATOR)
+    problem = orchestrator_problem(root, kind)
     if problem:
         return {"ok": False, "error": f"no_agent_config: {problem} -- {INIT_HINT}"}
     if not herdr.is_available():
@@ -239,14 +241,11 @@ def start_orchestrator(
     if launch.setup and not herdr.pane_run(pane, launch.setup):
         return {"ok": False, "error": "pane_run_failed", "workspace": target, "pane": pane}
 
-    # NOT agent_args(): for claude that helper always sets --model and hands the
-    # worker its role's settings file. A claude orchestrator is named directly,
-    # and --model is omitted entirely when the config leaves it empty.
-    # opencode 2.0's TUI takes neither flag: its first session carries agent
-    # and model, and an empty model leaves the server's default.
-    agent_args = ["--agent", OPENCODE_ORCHESTRATOR] if kind == "claude" else []
-    if model and kind == "claude":
-        agent_args = ["--model", model, *agent_args]
+    # The same arguments a claude worker gets: model, role prompt, settings file. For
+    # opencode the list is empty: its first session carries agent and model.
+    native_args = agent_args(
+        kind, model, role_prompt_path(root, "orchestrator"), "orchestrator", root=root
+    )
     # Both budgets come out of the ONE the caller granted. `up` grants 45 s
     # and gets the full FIRST_START_TIMEOUT_MS; the keystroke grants 6
     # (handlers.KEYSTROKE_READY_TIMEOUT_S) and its first attempt shrinks with
@@ -257,7 +256,7 @@ def start_orchestrator(
         ORCHESTRATOR_AGENT,
         launch,
         pane=pane,
-        agent_args=agent_args,
+        agent_args=native_args,
         role=OPENCODE_ORCHESTRATOR,
         model=model,
         cwd=root,

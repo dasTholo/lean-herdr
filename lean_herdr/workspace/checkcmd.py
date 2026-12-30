@@ -44,9 +44,9 @@ from lean_herdr.settings import (
     claude_settings_path,
     llm_settings_layered,
     load_jsonc,
-    missing_agent_config,
     model_warnings,
     models_settings,
+    orchestrator_problem,
     project_settings,
     providers_settings,
     role_problem,
@@ -70,7 +70,7 @@ from lean_herdr.workspace.templating import (
     resolve_values,
     state_warnings,
 )
-from lean_herdr.workspace.workspace import INIT_HINT, OPENCODE_ORCHESTRATOR
+from lean_herdr.workspace.workspace import INIT_HINT
 
 #: The binaries a lean-herdr project leans on, and what each one is for.
 BINARIES = (
@@ -688,7 +688,7 @@ def _config_errors(root: Path) -> tuple[list[str], dict[str, Any], bool]:
             errors.append(f"config_error: {exc}")
             data, auto = {}, False
     orchestrator = settings_for("orchestrator", data).kind
-    problem = missing_agent_config(root, orchestrator, OPENCODE_ORCHESTRATOR)
+    problem = orchestrator_problem(root, orchestrator)
     if problem:
         errors.append(f"no_agent_config: {problem} -- {INIT_HINT}")
     return errors, data, auto

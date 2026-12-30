@@ -19,8 +19,8 @@ Herdr installs no toolchains — these things must be present:
 | `python3` | runs the Claude-Code hooks of the policy adapter | your distribution |
 | `worktrunk` (`wt`) >= 0.75.0 | one worktree per branch, merge, cleanup | `cargo install worktrunk` |
 | Herdr plugin `devashish2203/herdr-worktrunk` | optional: `dispatch` needs it no longer -- lean-herdr runs no `herdr worktree open`, and `wt switch` opens no workspace (measured); it needs `fzf` and `jq` | `herdr plugin install devashish2203/herdr-worktrunk` |
-| `opencode` >= 2.1.3 | orchestrator and plan reviewer; every pane runs its own `opencode serve` (measured on 2.1.3); 1.x and 2.0.x are not supported | see the opencode project |
-| Claude Code >= 2.1.252 | builder | see the Claude Code project |
+| `opencode` >= 2.1.3 | roles that run on opencode, by default the orchestrator; every pane runs its own `opencode serve` (measured on 2.1.3); 1.x and 2.0.x are not supported | see the opencode project |
+| Claude Code >= 2.1.252 | orchestrator, builder and every other role on claude | see the Claude Code project |
 
 herdr ships an integration per agent runtime that reports `working`, `idle` and `blocked` for a pane --
 `dispatch --await` and the blocked-dialog escalation build on it. Keep both current after every herdr

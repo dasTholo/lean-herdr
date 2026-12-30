@@ -31,6 +31,8 @@ from lean_herdr.settings import (
     ProvidersSettings,
     SettingsError,
     WorkspaceSettings,
+    claude_settings_path,
+    role_prompt_path,
 )
 from lean_herdr.workers import layout
 from lean_herdr.workers.layout import LABELS, LOCK_FILE, ORCH_LABEL, RIGHT
@@ -42,7 +44,7 @@ from tests.doubles import (
     FakeProc,
     agent_started,
     which_stub,
-    write_opencode_config,
+    write_role_fixture,
     write_vault,
 )
 
@@ -57,9 +59,19 @@ ROOT = Path(tempfile.mkdtemp(prefix="lean-herdr-workspace-"))
 @pytest.fixture(scope="module", autouse=True)
 def _project():
     """Every core test runs in a project opencode could actually resolve."""
-    write_opencode_config(ROOT)
+    write_role_fixture(ROOT, "orchestrator")
     yield
     shutil.rmtree(ROOT, ignore_errors=True)
+
+
+def role_args(root: Path) -> list[str]:
+    """What a claude orchestrator of `root` gets besides its model."""
+    return [
+        "--append-system-prompt-file",
+        str(role_prompt_path(root, "orchestrator")),
+        "--settings",
+        str(claude_settings_path(root, "orchestrator")),
+    ]
 
 
 @pytest.fixture(autouse=True)
@@ -602,7 +614,8 @@ def test_a_claude_orchestrator_gets_no_server(monkeypatch, opencode_server):
     assert core(herdr, workspace_id="w7", kind="claude", model="opus")["ok"] is True
     assert not any(CONFIG_ENV in " ".join(c) for c in proc.calls)
     assert pane_lines(proc) == [] and opencode_server.seen == []
-    assert proc.called_with("--", "--model", "opus", "--agent", "orchestrator")
+    start = next(c for c in proc.calls if c[1:3] == ["agent", "start"])
+    assert start[start.index("--") + 1 :] == ["--model", "opus", *role_args(ROOT)]
     assert not secret_path("orch").exists()
 
 
@@ -683,7 +696,9 @@ def test_a_claude_orchestrator_needs_no_opencode_config(monkeypatch, tmp_path):
         ("pane", "list"): {"result": {"panes": [{"pane_id": "w7:p1", "workspace_id": "w7"}]}},
         ("pane", "split"): SPLIT,
     }
-    herdr, _ = herdr_with(monkeypatch, replies)
+    herdr, proc = herdr_with(monkeypatch, replies)
+    write_role_fixture(tmp_path, "orchestrator")
+    (tmp_path / "opencode.jsonc").unlink()
     answer = core(
         herdr,
         root=tmp_path,
@@ -692,6 +707,8 @@ def test_a_claude_orchestrator_needs_no_opencode_config(monkeypatch, tmp_path):
     )
     assert not (tmp_path / "opencode.jsonc").exists()
     assert answer["ok"] is True and answer["agent_id"] == "mcp-42"
+    start = next(c for c in proc.calls if c[1:3] == ["agent", "start"])
+    assert start[start.index("--") + 1 :] == role_args(tmp_path), "no model: no --model"
 
 
 def test_up_without_a_config_file_refuses(monkeypatch, tmp_path):
@@ -752,6 +769,7 @@ def test_up_carries_every_value_out_of_a_real_config_file(monkeypatch, tmp_path)
     directly and would stay green with the file never read at all.
     """
     _write_config(tmp_path, CONFIG)
+    write_role_fixture(tmp_path, "orchestrator")
     replies = {
         ("workspace", "list"): {"result": {"workspaces": []}},
         ("workspace", "create"): {"result": {"workspace": {"workspace_id": "w9"}}},
@@ -780,7 +798,8 @@ def test_up_carries_every_value_out_of_a_real_config_file(monkeypatch, tmp_path)
     assert proc.called_with("workspace", "create", "--label", f"orch-{tmp_path.name}")
     assert proc.called_with("--env", "LEAN_CTX_TOOL_PROFILE=power")
     assert proc.called_with("agent", "start", "orch", "--kind", "claude")
-    assert proc.called_with("--", "--model", "opus", "--agent", "orchestrator")
+    start = next(c for c in proc.calls if c[1:3] == ["agent", "start"])
+    assert start[start.index("--") + 1 :] == ["--model", "opus", *role_args(tmp_path)]
 
 
 #: The same config with the daily check switched on. `[models]` is the
@@ -1304,3 +1323,17 @@ def test_up_takes_the_orchestrator_from_the_vault(monkeypatch, tmp_path):
     )
     assert workspace.workspace_up(root=root, herdr=herdr)["ok"] is True
     assert (seen["kind"], seen["model"], seen["ready_timeout_s"]) == ("claude", "opus", 1.5)
+
+
+def test_a_claude_orchestrator_without_its_files_starts_nothing(monkeypatch, tmp_path):
+    """Named before a pane exists: the prompt first, then the settings file."""
+    for missing in (role_prompt_path, claude_settings_path):
+        write_role_fixture(tmp_path, "orchestrator")
+        path = missing(tmp_path, "orchestrator")
+        path.unlink()
+        herdr, proc = herdr_with(monkeypatch, WOULD_WORK)
+        answer = core(herdr, root=tmp_path, kind="claude", model="opus")
+        assert answer["ok"] is False
+        assert answer["error"].startswith("no_agent_config: ")
+        assert str(path) in answer["error"] and INIT_HINT in answer["error"]
+        assert proc.calls == [], proc.flat()
