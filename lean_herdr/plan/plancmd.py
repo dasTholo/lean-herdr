@@ -310,6 +310,34 @@ def _checks(
     return checks
 
 
+def next_answer(
+    root: Path,
+    slug: str,
+    data: dict[str, Any],
+    orders: list[Order],
+    *,
+    runner: Any = subprocess.run,
+) -> tuple[dict[str, Any], Plan | None]:
+    """What `plan next` answers for these orders, oldest first, and the plan it was read from.
+
+    The board asks here too: a card and the orchestrator see the same state of a run.
+    """
+    if show(root, "main", plan_path(slug), runner=runner) is not None:
+        return {"ok": True, **next_step(None, orders, checks={}, merged=True)}, None
+    try:
+        checks = _checks(root, slug, data, orders, runner=runner)
+    except PlanError as exc:
+        return {"ok": False, "error": str(exc)}, None
+    plan: Plan | None
+    try:
+        plan = load_plan(root, slug, data, runner=runner)
+    except PlanError as exc:
+        if not str(exc).startswith("no_plan:"):
+            return {"ok": False, "error": str(exc)}, None
+        plan = None
+    return {"ok": True, **next_step(plan, orders, checks=checks, merged=False)}, plan
+
+
 def next_result(
     root: Path,
     slug: str,
@@ -320,20 +348,7 @@ def next_result(
 ) -> dict[str, Any]:
     """`plan next`: one step for the orchestrator (spec section 6.4)."""
     orders = plan_orders(slug, orders_dir=orders_dir)
-    if show(root, "main", plan_path(slug), runner=runner) is not None:
-        return {"ok": True, **next_step(None, orders, checks={}, merged=True)}
-    try:
-        checks = _checks(root, slug, data, orders, runner=runner)
-    except PlanError as exc:
-        return {"ok": False, "error": str(exc)}
-    plan: Plan | None
-    try:
-        plan = load_plan(root, slug, data, runner=runner)
-    except PlanError as exc:
-        if not str(exc).startswith("no_plan:"):
-            return {"ok": False, "error": str(exc)}
-        plan = None
-    return {"ok": True, **next_step(plan, orders, checks=checks, merged=False)}
+    return next_answer(root, slug, data, orders, runner=runner)[0]
 
 
 def show_result(

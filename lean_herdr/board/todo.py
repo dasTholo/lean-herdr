@@ -8,17 +8,19 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
 from lean_herdr.board.texts import texts
 
 #: The tag the board filters on: subtasks do not carry it and are no cards (spec 3).
 TAG = "#lh"
+#: The mark of a task that is done: what a dependency on it asks for.
+_SETTLED = "x"
 
 _TASK = re.compile(r"([-*+] \[)(.)(\] )(.*)")
 #: A task wherever the Tasks plugin sees one: below another one and in a quote as well.
-_ANY_TASK = re.compile(r"[\s>]*(?:[-*+]|\d+[.)]) \[.\] .*")
+_ANY_TASK = re.compile(r"[\s>]*(?:[-*+]|\d+[.)]) \[(.)\] .*")
 _ID = re.compile(r"\[id:: *([A-Za-z0-9-]+) *\]")
 _DEPENDS = re.compile(r"\[dependsOn:: *([^\]]*)\]")
 _FIELD = re.compile(r"\s*\[[A-Za-z][\w-]*:: *[^\[\]]*\]")
@@ -43,6 +45,15 @@ class Card:
     #: The task's own line, and the first line behind everything indented below it.
     start: int
     end: int
+
+
+class Cards(dict[str, Card]):
+    """The cards by id, and what a dependency asks of the whole note."""
+
+    def __init__(self, cards: Mapping[str, Card], unsettled: Iterable[str]) -> None:
+        super().__init__(cards)
+        #: The id of every task that is not done, subtasks included, though they are no cards.
+        self.unsettled = frozenset(unsettled)
 
 
 @dataclass(frozen=True)
@@ -78,7 +89,10 @@ class Todo:
             if task is not None and hit is not None:
                 card = self._card(hit[1], task[2], task[4], number)
                 self._twins.setdefault(hit[1], []).append(card)
-        self.cards: dict[str, Card] = {i: twins[0] for i, twins in self._twins.items()}
+        self.cards = Cards(
+            {i: twins[0] for i, twins in self._twins.items()},
+            (task_id for mark, task_id in _marked_ids(self.text) if mark != _SETTLED),
+        )
         used = Counter(task_ids(self.text))
         #: Cards whose id another task of this note carries too: nobody can tell which is meant.
         self.duplicates: set[str] = {task_id for task_id in self.cards if used[task_id] > 1}
@@ -231,10 +245,17 @@ def _outside_code(lines: Iterable[str]) -> Iterator[tuple[int, str]]:
             yield number, line
 
 
+def _marked_ids(text: str) -> Iterator[tuple[str, str]]:
+    """Mark and id of every task of a note that carries an id, subtasks included."""
+    for _, line in _outside_code(text.splitlines()):
+        task, hit = _ANY_TASK.fullmatch(line), _ID.search(line)
+        if task is not None and hit is not None:
+            yield task[1], hit[1]
+
+
 def task_ids(text: str) -> list[str]:
     """The id of every task of a note that carries one, subtasks included."""
-    rows = (line for _, line in _outside_code(text.splitlines()) if _ANY_TASK.fullmatch(line))
-    return [hit[1] for hit in map(_ID.search, rows) if hit is not None]
+    return [task_id for _, task_id in _marked_ids(text)]
 
 
 def ids_in(text: str) -> list[str]:

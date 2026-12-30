@@ -6,6 +6,62 @@
 done_when = "Fertig, wenn:"
 dropped = "Verworfen:"
 
+# The board's columns. `board move` takes these names.
+[columns]
+open = "Offen"
+ready = "Bereit"
+working = "In Arbeit"
+prepush = "PrePush"
+acceptance = "Abnahme"
+done = "Done"
+dropped = "Verworfen"
+
+# The lines lean-herdr keeps below a task.
+[line]
+run = "Lauf: `{run}`, {phase}"
+question = "Frage: „{text}“"
+trouble = "Störung: {text}"
+back = "Zurück auf {column}: {missing}"
+
+[phase]
+task = "Aufgabe {task} von {total}"
+branch = "ganzer Branch"
+plan = "Plan"
+plan-review = "Plan-Review"
+implement = "Umsetzung"
+review = "Review"
+escalate = "wartet auf eine Entscheidung"
+merge = "bereit zum Merge"
+merged = "gemergt, noch nicht gepusht"
+pushed = "gepusht"
+
+[trouble]
+gone = "Agent {agent} ist verschwunden"
+failed = "Auftrag fehlgeschlagen: {text}"
+escalate = "Eskalation: {reason}"
+double = "ID doppelt, auch in {notes}"
+
+# What a column still asks of a card.
+[missing]
+mark = "unbekanntes Zeichen"
+done_when = "„Fertig, wenn“ fehlt"
+depends = "nicht erledigt: {ids}"
+dropped = "eine Unterzeile „Verworfen:“ mit dem Grund fehlt"
+run = "kein Lauf für diese Aufgabe"
+prepush = "Lauf `{run}` ist nicht bereit zum Merge ({phase})"
+merged = "Lauf `{run}` ist noch nicht gemergt"
+pushed = "Lauf `{run}` ist noch nicht gepusht"
+is_pushed = "Lauf `{run}` ist schon gepusht"
+
+# Who moved a card, and why: the board's history.
+[trigger]
+self = "lean-herdr"
+command = "Befehl"
+hand = "von Hand"
+
+[reason]
+run = "Lauf {run}: {phase}"
+
 [names]
 folder = "Lean-Herdr/Läufe"
 base = "Läufe.base"
