@@ -196,7 +196,6 @@ def test_an_id_quoted_in_the_title_is_not_the_tasks_id(quoted):
         "`[id:: a-1]`",
         "``a ` [id:: a-1]``",
         '"[id:: a-1]"',
-        "'see [id:: a-1]'",
         "„[id:: a-1]“",
         "“[id:: a-1]”",
         "«[id:: a-1]»",
@@ -217,6 +216,8 @@ def test_a_task_that_only_quotes_an_id_is_no_card(quoted):
         "t  [id:: a-2] 📅 2027-01-01",
         "t's  [id:: a-2] isn't done",
         't 5"  [id:: a-2] wide',
+        "the 'old [id:: a-2] readers' list",
+        "see '[id:: a-2]' first",
     ],
 )
 def test_an_id_with_text_behind_it_is_no_card_but_is_told(line):

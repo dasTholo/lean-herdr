@@ -29,10 +29,9 @@ _ONE_FIELD = r"\[[A-Za-z][\w-]*:: *(?:[^\[\]]|\[\[[^\[\]]*\]\])*\]"
 _FIELD = re.compile(rf"\s*{_ONE_FIELD},?")
 #: What may stand last on a task's line, as the Tasks plugin reads it: field, tag or block link.
 _LAST = re.compile(rf"\s*(?:{_ONE_FIELD}|(?<!\S)#[^\s#\[\]`]+|(?<!\S)\^[A-Za-z0-9-]+) *,? *$")
-#: What only quotes: a code span, or text in quote marks. An apostrophe inside a word opens none.
-_QUOTED = re.compile(
-    r"""(`+).*?\1|(?<!\w)"[^"]*"(?!\w)|(?<!\w)'.*?'(?!\w)|„.*?[“”]|“.*?”|«.*?»|».*?«"""
-)
+#: What only quotes: a code span, or text in double quote marks of any kind. Single quotes do
+#: not: apostrophes around an id would silence the warning that its task is no card.
+_QUOTED = re.compile(r"""(`+).*?\1|(?<!\w)"[^"]*"(?!\w)|„.*?[“”]|“.*?”|«.*?»|».*?«""")
 _TAGGED = re.compile(rf"(?<!\S){TAG}(?!\S)")
 _HEADING = re.compile(r"(#{1,6}) +(.*?)\s*")
 _FENCE = re.compile(r"(`{3,}|~{3,})")
