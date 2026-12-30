@@ -406,6 +406,25 @@ def test_a_focus_that_does_not_come_back_is_a_note_and_not_degraded(monkeypatch)
     assert placed == PlaceResult(placed.pane, note=note) and placed.pane is not None
 
 
+def test_a_tab_that_cannot_be_read_afterwards_is_a_note(monkeypatch):
+    """Without `pane layout` nobody knows where the focus went."""
+    herdr, _, fake = world(monkeypatch)
+    run, orch, middle, right = run_of(fake)
+    with_agents(fake, middle, "builder-a")
+    fake.close(right)
+    fake.focused = orch
+    real, seen = herdr.pane_layout, []
+
+    def once_unreadable(pane):
+        seen.append(pane)
+        return None if len(seen) == 2 else real(pane)
+
+    monkeypatch.setattr(herdr, "pane_layout", once_unreadable)
+    placed = place(herdr, run, RIGHT, cwd="/wt", env={}, columns_of=columns_of)
+    note = f"the focus could not be given back to {orch}"
+    assert placed == PlaceResult(placed.pane, note=note) and placed.pane is not None
+
+
 def test_a_focus_in_another_tab_is_left_there(monkeypatch):
     herdr, proc, fake = world(monkeypatch)
     run, _orch, middle, right = run_of(fake)

@@ -8,6 +8,7 @@ order` can write, and it is addressed to the human: no worker and no pane belong
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,33 @@ def _refused(code: str, why: str, **rest: Any) -> dict[str, Any]:
     return {"ok": False, "error": f"{code}: {why}", **rest}
 
 
+def _strict(runner: Any) -> Callable[..., Any]:
+    """`runner`, but a git that gives no answer is a PlanError and not a missing file."""
+
+    def run(cmd: list[str], **kwargs: Any) -> Any:
+        try:
+            return runner(cmd, **kwargs)
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            if cmd[0] != "git":
+                raise
+            why = f"git_failed: git {cmd[1]} gave no answer: {type(exc).__name__}"
+            raise PlanError(why) from exc
+
+    return run
+
+
+def _object(root: Path, name: str, *, runner: Any) -> str | None:
+    """The object git knows under `name`. None: there is none, which git says with exit 1.
+
+    Every other exit is git's own failure, a PlanError.
+    """
+    found = run_git(root, "rev-parse", "--verify", "--quiet", name, runner=runner)
+    if found is None or found.returncode not in (0, 1):
+        why = "" if found is None else " ".join((found.stderr or "").split())
+        raise PlanError(f"git_failed: cannot look up {name}: {why}")
+    return found.stdout.strip() if found.returncode == 0 else None
+
+
 def adopt(
     root: Path,
     slug: str,
@@ -45,28 +73,51 @@ def adopt(
     `orders` are this slug's orders. Approvals among them are no obstacle: until a task is
     ordered the human may approve a changed plan again, and the newest approval counts.
     Refusals: `plan_merged`, `orders_exist`, `no_branch`, `no_plan`, `no_spec`,
-    `check_failed` with the errors of `plan check`.
+    `check_failed` with the errors of `plan check`, and `git_failed` when git gave no answer
+    or failed itself: then nobody knows whether anything is missing.
     """
+    try:
+        return _adopt(root, slug, spec, data, orders, orders_dir=orders_dir, runner=_strict(runner))
+    except PlanError as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _adopt(
+    root: Path,
+    slug: str,
+    spec: str,
+    data: dict[str, Any],
+    orders: list[Order],
+    *,
+    orders_dir: str | Path,
+    runner: Any,
+) -> dict[str, Any]:
     branch, path = plan_branch(slug), plan_path(slug)
-    if show(root, "main", path, runner=runner) is not None:
+    if _object(root, f"main:{path}", runner=runner) is not None:
         return _refused("plan_merged", f"main already carries {path}")
     ids = [order.id for order in orders if not order.approved]
     if ids:
         return _refused("orders_exist", f"plan {slug} already has orders", task_ids=ids)
-    ref = f"refs/heads/{branch}^{{commit}}"
-    tip = run_git(root, "rev-parse", "--verify", "--quiet", ref, runner=runner)
-    if tip is None or tip.returncode != 0:
+    head = _object(root, f"refs/heads/{branch}^{{commit}}", runner=runner)
+    if head is None:
         return _refused("no_branch", f"there is no branch {branch}")
-    head = tip.stdout.strip()
-    # A blob: `git show main:<directory>` would succeed, too.
-    found = run_git(root, "cat-file", "blob", f"main:{spec}", runner=runner)
-    if found is None or found.returncode != 0:
+    found = _object(root, f"main:{spec}", runner=runner)
+    # A directory is an object, too.
+    kind = run_git(root, "cat-file", "-t", found, runner=runner) if found else None
+    if kind is not None and kind.returncode != 0:
+        return _refused("git_failed", f"cannot read {spec} on main")
+    if kind is None or kind.stdout.strip() != "blob":
         return _refused("no_spec", f"main carries no {spec}")
+    if _object(root, f"{head}:{path}", runner=runner) is None:
+        return _refused("no_plan", f"{branch} carries no {path}")
     try:
         # The commit, not the branch: what was checked is what gets approved.
         plan = load_plan(root, slug, data, ref=head, runner=runner)
     except PlanError as exc:
-        return {"ok": False, "error": str(exc)}
+        if not str(exc).startswith("no_plan:"):
+            raise
+        # The plan is there, as we just saw.
+        return _refused("git_failed", f"cannot read {path} at {head}")
     if plan.errors:
         why = f"plan check finds {len(plan.errors)} errors in {path}"
         return _refused("check_failed", why, errors=[error.as_json() for error in plan.errors])

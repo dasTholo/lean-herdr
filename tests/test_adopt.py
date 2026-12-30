@@ -11,6 +11,7 @@ from lean_herdr.orders.orders import fold
 from lean_herdr.plan import plancmd
 from lean_herdr.plan.adopt import HUMAN, adopt
 from lean_herdr.plan.plancmd import main, next_result, plan_orders, show_result
+from tests.doubles import Completed
 from tests.gitrepo import SPEC, GitRepo
 from tests.test_plancmd import PLAN_FILE, order
 
@@ -100,6 +101,46 @@ def test_the_errors_of_plan_check_stand_in_the_answer(repo, log):
 def test_the_spec_has_to_be_a_file_on_main(repo, log, spec):
     repo.on_branch("docs/specs/other.md", "only on the branch")
     refusal(repo, log, "no_spec", spec)
+
+
+def git_calls(repo, tmp_path):
+    """Every git call of an approval that works, in order."""
+    calls = []
+
+    def runner(cmd, **kwargs):
+        calls.extend([cmd] if cmd[0] == "git" else [])
+        return repo(cmd, **kwargs)
+
+    answer = adopt(repo.root, "shop", SPEC, {}, [], orders_dir=tmp_path / "x", runner=runner)
+    assert answer["ok"] is True and len(calls) > 5
+    return calls
+
+
+def test_a_git_that_hangs_is_git_failed_at_every_call(repo, log, tmp_path):
+    for hanging in git_calls(repo, tmp_path):
+
+        def runner(cmd, hanging=hanging, **kwargs):
+            if cmd == hanging:
+                raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+            return repo(cmd, **kwargs)
+
+        answer = adopt(repo.root, "shop", SPEC, {}, [], orders_dir=log, runner=runner)
+        assert answer["ok"] is False and answer["error"].startswith("git_failed: "), hanging
+    assert task_ids(orders=log) == []
+
+
+def test_a_git_that_fails_itself_is_git_failed(repo, log, tmp_path):
+    """What is looked up before the check of the plan, and the plan itself."""
+    for failing in git_calls(repo, tmp_path)[:6]:
+
+        def runner(cmd, failing=failing, **kwargs):
+            if cmd == failing:
+                return Completed(returncode=128, stderr="fatal: bad object")
+            return repo(cmd, **kwargs)
+
+        answer = adopt(repo.root, "shop", SPEC, {}, [], orders_dir=log, runner=runner)
+        assert answer["ok"] is False and answer["error"].startswith("git_failed: "), failing
+    assert task_ids(orders=log) == []
 
 
 @pytest.mark.parametrize("step", ["plan", "implement"])

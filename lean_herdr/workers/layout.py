@@ -321,9 +321,11 @@ def _refocus(herdr: Herdr, pane: str) -> bool:
 
     An agent's pane gets it as that agent, any other as the neighbour of a pane beside it.
     What `pane list` says afterwards counts, not the exit code. A human who went to another
-    tab meanwhile is left there.
+    tab meanwhile is left there. False as well when the tab cannot be read: nobody knows then.
     """
     panes = _read(herdr, pane)
+    if not panes:
+        return False
     if _focused(herdr, panes) in (pane, None):
         return True
     beside = _beside(_columns(panes), pane)

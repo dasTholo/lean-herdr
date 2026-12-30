@@ -79,11 +79,20 @@ Commit it on `plan/<slug>`, approve it, and tell the orchestrator "Run plan `<sl
 The approval goes into the order log as a completed plan order, and `plan next` starts at task 1. It
 is refused while the branch or the plan on it is missing (`no_branch`, `no_plan`), `plan check` finds
 errors (`check_failed`, with the errors), `main` does not carry the spec (`no_spec`), the slug has
-other orders than approvals (`orders_exist`) or `main` already carries the plan (`plan_merged`). When
+other orders than approvals (`orders_exist`) or `main` already carries the plan (`plan_merged`).
+`git_failed` says nothing about any of them: git gave no answer in time or failed itself, so run the
+command again. When
 the plan on the branch changes before task 1 is ordered, `plan next` escalates with `plan_changed`: put
 the approved version back, or approve the new one with the same command; the newest approval counts.
 Only you run this command: the role prompts and the permissions of every agent forbid it. A Claude deny
 rule covers the Bash tool; for a command through ctx_shell only the role prompt holds.
+
+An approval is two entries in the log. When `plan adopt` breaks off between them, the order stays open
+and no worker will ever end it: `plan next <slug>` keeps answering `step: await` with `of: plan`. Cancel
+the order with the `task_id` of that answer, then approve the plan again:
+
+    lean-herdr dispatch cancel --task-id o-… --message "adopt broke off"
+    lean-herdr plan adopt <slug> --spec docs/specs/<…>.md
 
 ### Dialogs in worker panes
 
