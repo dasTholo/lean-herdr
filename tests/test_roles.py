@@ -155,7 +155,10 @@ def test_orchestrator_gives_every_wait_a_shell_timeout():
             "A repeated wait rings nobody once the worker has started the order, "
             "unless the newest event is your answer to its question,"
         ),
-        "only a `no_reply` after the whole time you meant to wait counts for the escalation below.",
+        (
+            "only a `no_reply` that ends the waiting by the rule above "
+            "counts for the escalation below."
+        ),
     ):
         assert part in text, part
 
@@ -211,7 +214,10 @@ def test_orchestrator_closes_a_plan_steps_panes_once_the_step_ends():
     text = _text("orchestrator")
     for part in (
         "only for `work` `plan` or `plan-review`, once step c ends the step:",
-        "Not after `error: input_required`, not after `prereview: reject`, not after a first `no_reply`",
+        (
+            "Not after `error: input_required`, not after `prereview: reject`, "
+            "not after a `no_reply` you wait again on"
+        ),
         "The next plan step builds its worker anew (step a).",
         "`open_orders` from step d is no failure:",
     ):

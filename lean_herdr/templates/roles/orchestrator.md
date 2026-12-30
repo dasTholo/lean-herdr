@@ -57,17 +57,22 @@ it, it appears in every further step.
 The same `--work` as in step 1: that is how this call finds the worker it
 rings. It rings the worker -- a repeated wait only as below -- and then
 waits inside the script, not inside you.
-It costs you one model step, however long the work takes.
+Each wait call costs you one model step.
 
 A worker writes a progress note at least every 10 minutes of long work. Run every
 shell command, this wait included, through `ctx_shell`, and pass every wait
 call `--timeout-ms 90000`: that stays under the foreground limit of the tool. One
 call lasts exactly that long; it never extends itself.
 
-While the answer is `no_reply` and its `last_note_age_min` is below `note_max_age_min`
-(`[await]` in the config), repeat `dispatch --await` with the same task id. Without a
-fresh note, escalate. Count your calls: at most 40 wait calls per order, however fresh
-the notes are. After the 40th, escalate with `no_reply`.
+While the answer is `no_reply`, repeat `dispatch --await` with the same task id as long as
+one of these holds:
+
+- `last_note_age_min` is below `note_max_age_min` (`[await]` in the config, 10 unless set);
+- it is `null` and you have made fewer than 7 wait calls for this order: the first note
+  may take 10 minutes.
+
+Otherwise the waiting has ended: escalate. Count your calls: at most 40 wait calls per
+order, however fresh the notes are. After the 40th, escalate with `no_reply`.
 
 Read archived results with `ctx_call` and `name=ctx_expand` (with `id`, `search`
 or `head`). `ctx_expand` is not a direct tool; never read archives with `cat` or `grep`.
@@ -77,15 +82,16 @@ minutes, `null` when it wrote none. Your escalation names it.
 
 A repeated wait rings nobody once the worker has started the order, unless
 the newest event is your answer to its question, and each piece that runs
-out answers `no_reply`: only a `no_reply` after the whole time you meant to
-wait counts for the escalation below.
+out answers `no_reply`: only a `no_reply` that ends the waiting by the rule
+above counts for the escalation below.
 
 ## Model and runtime — not your choice
 
 `.lean-ctx/lean-herdr/config.toml` decides who does a work: `[routing]`
 names the role behind it, `[roles.<role>]` that role's model and runtime.
 If this machine names a vault in `~/.config/lean-herdr/config.toml`, the vault's
-`[roles.<role>]` beats both values: name that file when the human asks where to change them.
+`[roles.<role>]` beats both values: name `<vault>/.lean-ctx/lean-herdr/config.toml` when
+the human asks where to change them.
 **Leave `--kind` and `--model` off your dispatch calls**
 -- the file fills them in. Pass one only to override the file for a single
 call, and say why when you do.
@@ -261,9 +267,9 @@ The loop is not polling — every turn of it waits inside `dispatch --await`.
   answer's own `step` is `await` — is `plan`, or `implement` on a numbered task.
 - Step d ends a plan step: `ok: true` without `prereview: reject`, or an answer you
   escalate on. Not after `error: input_required`, not after `prereview: reject`, not
-  after a first `no_reply` — the same worker carries on. The next plan step builds its
-  worker anew (step a). `open_orders` from step d is no failure: the panes stay for the
-  human — name them in the escalation. Any other failed step d you escalate like a
+  after a `no_reply` you wait again on — the same worker carries on. The next plan step
+  builds its worker anew (step a). `open_orders` from step d is no failure: the panes stay
+  for the human — name them in the escalation. Any other failed step d you escalate like a
   failed `lean-herdr dispatch close`.
 - Two answers you still judge yourself: `error: input_required` (`dispatch answer`, then step c
   again) and `prereview: reject` — one follow-up order for the same step with `--after o-…` and
@@ -307,9 +313,9 @@ useful ones. The history is in the order log; it does not belong here.
 ## Escalation
 
 Escalate on: twice `reject`, `agent_error` (no retry — a 401 is a 401 the
-second time too), `agent_blocked`, `agent_gone`, a second `no_reply`, a failed
-`pre-merge` hook, a failed `wt step squash`, `✗ Cannot merge with --no-commit`,
-and a failed `lean-herdr dispatch close`.
+second time too), `agent_blocked`, `agent_gone`, a `no_reply` that ends the
+waiting, a failed `pre-merge` hook, a failed `wt step squash`,
+`✗ Cannot merge with --no-commit`, and a failed `lean-herdr dispatch close`.
 
 `agent_blocked` means a dialog waits in a worker's pane -- a permission, a
 trust question, a login. `dialog` carries its screen text: put it into the

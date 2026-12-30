@@ -524,12 +524,13 @@ def test_no_claude_role_takes_the_skill_tool_away(role):
 
 
 def test_the_claude_orchestrator_writes_nothing(gate_root):
-    """`claude/orchestrator.json`: the editors and lean-ctx's three write tools,
-    denied -- unlike reviewer.json, Bash stays open but for `herdr agent` and `herdr pane`: the orchestrator's
-    whole job is running `lean-herdr dispatch`/`report` through it.
+    """`claude/orchestrator.json`: the editors, lean-ctx's three write tools and its
+    `ctx_execute`, which runs arbitrary code, denied -- unlike reviewer.json, Bash stays
+    open but for `herdr agent` and `herdr pane`: the orchestrator's whole job is running
+    `lean-herdr dispatch`/`report` through it.
     """
     denied = claude_rules("orchestrator", "deny", gate_root)
-    for rule in CLAUDE_WRITERS:
+    for rule in (*CLAUDE_WRITERS, "mcp__lean-ctx__ctx_execute"):
         assert rule in denied, f"claude/orchestrator.json does not deny {rule}"
 
 

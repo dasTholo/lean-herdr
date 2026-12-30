@@ -42,3 +42,32 @@ def test_roles_limit_the_waits_themselves():
         text = " ".join(path.read_text(encoding="utf-8").split())
         assert "at most 40 wait calls per order" in text
         assert "steps: 60" not in text, "that limit is opencode's alone"
+
+
+def test_roles_put_each_spelling_under_its_own_runtime():
+    for path in ROLES:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        head = lines.index("| Here | Claude Code | opencode |")
+        assert lines[head + 2 : head + 4] == [
+            "| `ctx_shell` | `mcp__lean-ctx__ctx_shell` | `lean-ctx_ctx_shell` |",
+            "| `ctx_call` | `mcp__lean-ctx__ctx_call` | `lean-ctx_ctx_call` |",
+        ]
+
+
+def test_roles_have_one_rule_for_ending_a_wait():
+    """Every 90 s piece that runs out answers `no_reply`: counting those ends a wait too early."""
+    for path in ROLES:
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        assert "`last_note_age_min` is below `note_max_age_min`" in text
+        assert "it is `null` and you have made fewer than 7 wait calls for this order" in text
+        assert "After the 40th, escalate with `no_reply`." in text
+        assert "a `no_reply` that ends the waiting" in text
+        assert "Each wait call costs you one model step." in text
+        for old in ("second `no_reply`", "first `no_reply`", "however long the work takes"):
+            assert old not in text, old
+
+
+def test_roles_send_the_human_to_the_vaults_own_file():
+    for path in ROLES:
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        assert "name `<vault>/.lean-ctx/lean-herdr/config.toml` when the human asks" in text
