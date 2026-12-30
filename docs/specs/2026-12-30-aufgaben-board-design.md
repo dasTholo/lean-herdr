@@ -47,7 +47,7 @@ Die Aufgaben im Todo sind die Karten eines Kanban-Boards. lean-herdr verschiebt 
 
 Die Spec eines Laufs nennt ihre Aufgaben im Frontmatter: `tasks: [b-12, e-5]`. Der Planauftrag trägt den Pfad der Spec schon im Log, daraus ergibt sich die Zuordnung. Gelesen wird die Fassung auf `main`.
 
-Ohne `tasks` läuft alles wie heute, die Antwort enthält dann die Warnung `no_tasks`. Eine unbekannte ID ist ebenfalls eine Warnung, kein Abbruch.
+Ohne `tasks` läuft alles wie heute, die Antwort enthält dann die Warnung `no_tasks`. Eine unbekannte ID ist ebenfalls eine Warnung (`unknown_task`), kein Abbruch. Beide stehen nur in Antworten, die genau diesen Lauf betreffen: beim Schreiben in einen seiner Aufträge, bei `plan next` und bei `dispatch close`. `board sync` und Aufrufe zu anderen Läufen nennen sie nicht.
 
 ## 5. Abgleich
 
@@ -129,7 +129,7 @@ Aufträge ohne Plan stehen in einer eigenen Notiz, dem Eintrag `solo` aus 5.4, e
 - [/] implement: <Anfang des Auftragstexts> #lh  [id:: o-…]
 ```
 
-- Offene Aufträge stehen in „In Arbeit“, abgeschlossene in „Done“, abgebrochene in „Verworfen“. Fragen und Störungen stehen darunter wie in 5.3.
+- Offene Aufträge stehen in „In Arbeit“, abgeschlossene in „Done“, abgebrochene und fehlgeschlagene in „Verworfen“. Fragen und Störungen stehen darunter wie in 5.3, bei einem fehlgeschlagenen Auftrag also der Grund.
 - Die Notiz entsteht ganz aus dem Log. Verschieben von Hand hat keine Wirkung und wird beim nächsten Abgleich überschrieben.
 - Alle offenen Aufträge bleiben stehen, von den beendeten nur die letzten 20.
 
