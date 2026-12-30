@@ -250,6 +250,15 @@ def test_no_role_approves_a_plan(path):
     ) in text
 
 
+def test_orchestrator_answers_about_tasks_from_board_list():
+    text = _text("orchestrator")
+    for part in (
+        "answer from this command and not from the todo: lean-herdr board list",
+        "only when the human explicitly asks for finished tasks",
+    ):
+        assert part in text, part
+
+
 def test_orchestrator_knows_a_plan_the_human_approved():
     text = _text("orchestrator")
     for part in (

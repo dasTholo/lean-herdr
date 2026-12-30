@@ -1,0 +1,173 @@
+"""`lean-herdr board list`: every task with its section, its run and the chains it stands in.
+
+Reads alone: the todo, the memory and the history stay as they are, so it takes no lock.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from collections import deque
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from lean_herdr.board.board import NO_BOARD, Pass, all_warnings, look, no_column, run_json, told
+from lean_herdr.board.columns import COLUMNS, mark_of, title, waiting
+from lean_herdr.board.config import board_paths
+from lean_herdr.board.overview import all_views
+from lean_herdr.board.todo import Todo, TodoError, ids_in, task_ids
+from lean_herdr.board.vaultfs import VaultError
+from lean_herdr.orders.orderlog import state_dir
+
+#: A task's id, and the ids one step further along the chain.
+Steps = Mapping[str, Sequence[str]]
+
+
+def _note(name: str, path: Path) -> Todo:
+    """A note of the board. The error names no text of it: a decoding error would quote some."""
+    try:
+        return Todo(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError) as exc:
+        raise VaultError(f"{name}_unreadable: {type(exc).__name__}") from exc
+
+
+def _waits(todo: Todo) -> dict[str, list[str]]:
+    """What each card still waits for, in the note's order. A settled card waits for nothing."""
+    place = {task_id: n for n, task_id in enumerate(dict.fromkeys(task_ids(todo.text)))}
+    return {
+        card.id: sorted(waiting(card, todo.cards), key=place.__getitem__)
+        if card.id in todo.cards.unsettled
+        else []
+        for card in todo.cards.values()
+    }
+
+
+def _blocks(waits: Steps) -> dict[str, list[str]]:
+    """The other way round: the cards that wait for a task, in the note's order."""
+    found: dict[str, list[str]] = {}
+    for task_id, others in waits.items():
+        for other in others:
+            found.setdefault(other, []).append(task_id)
+    return found
+
+
+def _chain(start: str, steps: Steps) -> list[str]:
+    """Everything `start` leads to, each id once and `start` itself never.
+
+    Every task is followed by its own chain before the next one comes.
+    """
+    found: dict[str, None] = {}
+    stack = [*reversed(steps.get(start, ()))]
+    while stack:
+        task_id = stack.pop()
+        if task_id != start and task_id not in found:
+            found[task_id] = None
+            stack += reversed(steps.get(task_id, ()))
+    return list(found)
+
+
+def _round(start: str, waits: Steps) -> list[str] | None:
+    """A shortest way from `start` back to it, both ends named. None: there is none."""
+    came: dict[str, str] = {}
+    queue = deque([start])
+    while queue:
+        task_id = queue.popleft()
+        for other in waits.get(task_id, ()):
+            if other == start:
+                way = [start]
+                while task_id != start:
+                    way.append(task_id)
+                    task_id = came[task_id]
+                return [start, *reversed(way)]
+            if other not in came:
+                came[other] = task_id
+                queue.append(other)
+    return None
+
+
+def _cycles(waits: Steps, blocks: Steps) -> list[list[str]]:
+    """One shortest cycle of each group of tasks that all depend on each other.
+
+    Not every cycle: a few dozen tasks can form more of them than any search gets through.
+    """
+    found: list[list[str]] = []
+    seen: set[str] = set()
+    for start in waits:
+        if start in seen:
+            continue
+        group = {start, *_chain(start, waits)} & {start, *_chain(start, blocks)}
+        seen |= group
+        rounds = [way for i in waits if i in group and (way := _round(i, waits))]
+        if rounds:
+            found.append(min(rounds, key=len))
+    return found
+
+
+def _unknown(state: Pass) -> list[str]:
+    """Dependencies on an id no note of the vault has. Unsure while one cannot be read."""
+    if state.ids.problems:
+        return []
+    known = state.ids.taken.union(ids_in(state.todo.text))
+    return [
+        f"unknown_dependency: {card.id} -> {task_id}"
+        for card in state.todo.cards.values()
+        for task_id in dict.fromkeys(card.depends)
+        if task_id not in known
+    ]
+
+
+def list_tasks(
+    *,
+    root: Path,
+    column: str | None = None,
+    section: str | None = None,
+    archive: bool = False,
+    runner: Any = subprocess.run,
+) -> dict[str, Any]:
+    """`board list`. The filters choose the rows; the counts and chains are of the whole todo."""
+    paths = board_paths(root.name)
+    if paths is None:
+        return {"ok": False, "error": NO_BOARD}
+    todo = _note("todo", paths.todo)
+    mark = None if column is None else mark_of(column)
+    if column is not None and mark is None:
+        return {"ok": False, "error": no_column(column)}
+    try:
+        cards = list(todo.cards.values()) if section is None else todo.inside(section)
+    except TodoError as exc:
+        return {"ok": False, "error": str(exc)}
+    archived = _note("archive", paths.archive).cards.values() if archive else ()
+
+    state = look(paths, all_views(orders_dir=state_dir(root)), root=root, runner=runner)
+    state.todo, state.doubled = todo, state.ids.doubled(todo)
+    waits = _waits(todo)
+    blocks = _blocks(waits)
+    counts = dict.fromkeys(map(title, COLUMNS.values()), 0)
+    for card in todo.cards.values():
+        counts[title(card.mark)] = counts.get(title(card.mark), 0) + 1
+    tasks = [
+        {
+            "id": card.id,
+            "title": card.title,
+            "column": title(card.mark),
+            "section": todo.heading(card),
+            "waits_for": [i for i in waits[card.id] if i != card.id],
+            "waits_for_all": _chain(card.id, waits),
+            "blocks_all": _chain(card.id, blocks),
+            **(
+                {"run_unknown": True}
+                if state.runs.is_unknown(card.id)
+                else {"run": run_json(state.runs.by_task.get(card.id))}
+            ),
+        }
+        for card in cards
+        if mark in (None, card.mark)
+    ]
+    answer: dict[str, Any] = {"ok": True, "counts": counts, "tasks": tasks}
+    if archive:
+        answer["archived"] = [
+            {"id": card.id, "title": card.title, "done": card.completion} for card in archived
+        ]
+    cycles = [f"dependency_cycle: {' -> '.join(way)}" for way in _cycles(waits, blocks)]
+    warnings = told([*cycles, *all_warnings(state, None), *_unknown(state)])
+    return {**answer, **({"warnings": warnings} if warnings else {})}

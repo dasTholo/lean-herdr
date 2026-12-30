@@ -393,9 +393,19 @@ place, and several of them become one; every other tag is yours, and so is what 
 archive note is never rewritten.
 
     lean-herdr board sync                               # one pass by hand
+    lean-herdr board list [--column <column>] [--section "<heading>"] [--archive]
     lean-herdr board show <id>                          # column, run and history
     lean-herdr board move <id> <column> --reason "…"    # refused when something is missing
     lean-herdr board add --section "<heading>" --title "…" --done-when "…" [--prefix <letters>]
+
+`board list` changes nothing. `counts` has the number of tasks per column, `tasks` one entry per task in
+the order of the todo: its heading (`section`), its run, the dependencies that are not done (`waits_for`),
+the same with everything those wait for (`waits_for_all`), and every task that waits for this one
+(`blocks_all`). A run that cannot be read is `run_unknown: true` in place of `run`. `--column` and
+`--section` choose the entries; the counts and chains stay those of the whole todo. `--archive` adds
+`archived`, the id, title and date of the tasks in the archive note, and goes with neither of the two.
+Beside the warnings of a pass it tells of tasks that wait for each other (`dependency_cycle`, one shortest
+cycle per group) and of a dependency on an id no note of the vault has (`unknown_dependency`).
 
 An id belongs to one task in the whole vault, because the Tasks plugin knows no projects: the todos and
 archives of all `[board.…]` tables count. `board add` takes the letters from the section's tasks and the
@@ -653,7 +663,7 @@ its `ctx_execute`, which runs arbitrary code, and denies `herdr agent`,
 `herdr pane` and `git push` -- the orchestrator sends no key into a worker's
 pane, and pushing stays with you. It grants the commands of its job:
 `lean-herdr dispatch`, `lean-herdr plan next`, `show` and `check`, `lean-herdr overview`,
-`lean-herdr board show`, `move` and `add`,
+`lean-herdr board list`, `show`, `move` and `add`,
 `herdr worktree list`, `herdr workspace report-metadata`, `wt`, `git status`,
 `git log` and lean-ctx's other tools.
 

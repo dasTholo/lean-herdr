@@ -1,6 +1,6 @@
-"""`lean-herdr board sync | show | move | add`: the vault's todo as a kanban board.
+"""`lean-herdr board sync | list | show | move | add`: the vault's todo as a kanban board.
 
-One JSON line with `ok`, exit ALWAYS 0. Every command but `show` is one pass over the whole
+One JSON line with `ok`, exit ALWAYS 0. Every command but `list` and `show` is one pass over the whole
 todo, with the command's own change on top: read and written under one lock.
 """
 
@@ -26,6 +26,7 @@ from lean_herdr.board.columns import (
     DROPPED,
     OPEN,
     Change,
+    Run,
     entry_of,
     mark_of,
     missing,
@@ -81,7 +82,7 @@ def told(warnings: list[str]) -> list[str]:
     return warnings[:WARNINGS_MAX] + ([f"{more} more warnings"] if more > 0 else [])
 
 
-def _warnings(state: Pass, only: str | None) -> list[str]:
+def all_warnings(state: Pass, only: str | None) -> list[str]:
     """What this answer says about the ids and the runs. `only`: the run it is about.
 
     That a spec names no task, or one that is not there, is told in an answer about that very
@@ -130,6 +131,19 @@ def _damaged(view: OrderView) -> bool:
     return error is not None and not error.startswith("log_empty: ")
 
 
+def look(
+    paths: BoardPaths, views: list[OrderView], *, root: Path, runner: Any = subprocess.run
+) -> Pass:
+    """A pass before it has read the todo: the ids of the vault and the runs."""
+    return Pass(
+        ids=vault_ids(root.name, paths),
+        runs=read_runs(views, project_settings(root), root=root, runner=runner),
+        today=datetime.now().astimezone().date().isoformat(),
+        tag=paths.tag,
+        damaged=[view.order.id for view in views if _damaged(view)],
+    )
+
+
 def update_todo(
     paths: BoardPaths,
     views: list[OrderView],
@@ -145,13 +159,7 @@ def update_todo(
     The note first, then the memory, then the history: a crash in between leaves a card where
     the note says, and the next pass takes it for a move by hand that lacks nothing.
     """
-    state = Pass(
-        ids=vault_ids(root.name, paths),
-        runs=read_runs(views, project_settings(root), root=root, runner=runner),
-        today=datetime.now().astimezone().date().isoformat(),
-        tag=paths.tag,
-        damaged=[view.order.id for view in views if _damaged(view)],
-    )
+    state = look(paths, views, root=root, runner=runner)
     answer: dict[str, Any] = {}
 
     def build(old: str | None) -> str:
@@ -176,7 +184,7 @@ def update_todo(
     memory.save(home, state.memory)
     memory.record(home, state.changes)
     moved = [{"id": c.task, "from": _name(c.old), "to": title(c.new)} for c in state.changes]
-    warnings = told(_warnings(state, only))
+    warnings = told(all_warnings(state, only))
     return {**answer, "moved": moved, **({"warnings": warnings} if warnings else {})}
 
 
@@ -218,14 +226,26 @@ def run_board(
     return {**answer, "warnings": [*failed, *answer.get("warnings", [])]} if failed else answer
 
 
+def no_column(name: str) -> str:
+    """The refusal of a column nobody knows."""
+    names = ", ".join(title(m) for m in COLUMNS.values())
+    return f"unknown_column: {name!r} is none of {names}"
+
+
+def run_json(run: Run | None) -> dict[str, Any] | None:
+    """A task's run, as `show` and `list` answer it."""
+    if run is None:
+        return None
+    return {key: getattr(run, key) for key in ("slug", "phase", "question", "trouble")}
+
+
 def move_card(task_id: str, column: str, reason: str) -> Act:
     """`board move`: the conditions of a move by hand, but a refusal leaves the card alone."""
 
     def act(state: Pass) -> dict[str, Any]:
         mark = mark_of(column)
         if mark is None:
-            names = ", ".join(title(m) for m in COLUMNS.values())
-            return {"ok": False, "error": f"unknown_column: {column!r} is none of {names}"}
+            return {"ok": False, "error": no_column(column)}
         if task_id.startswith(DECISION):
             return {"ok": False, "error": f"decision: {task_id} is the human's to move"}
         card = state.todo.cards.get(task_id)
@@ -305,20 +325,12 @@ def show_card(task_id: str, *, root: Path, runner: Any = subprocess.run) -> dict
     if runs.is_unknown(task_id):
         # "No run" would be a guess: there is one, and it cannot be read.
         return {"ok": False, "error": f"run_unknown: {task_id}"}
-    run = runs.by_task.get(task_id)
     return {
         "ok": True,
         "id": task_id,
         "title": card.title,
         "column": title(card.mark),
-        "run": None
-        if run is None
-        else {
-            "slug": run.slug,
-            "phase": run.phase,
-            "question": run.question,
-            "trouble": run.trouble,
-        },
+        "run": run_json(runs.by_task.get(task_id)),
         "history": memory.history(orders_dir.parent, task_id),
     }
 
@@ -327,6 +339,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = _Parser(prog="lean-herdr board", description="The vault's todo as a kanban board.")
     commands = p.add_subparsers(dest="command", required=True)
     commands.add_parser("sync", help="bring every task of this repository up to date")
+    every = commands.add_parser("list", help="every task with its run and what it waits for")
+    every.add_argument("--column", help="only the tasks of this column")
+    every.add_argument("--section", help="only the tasks below this heading")
+    every.add_argument("--archive", action="store_true", help="the finished tasks as well")
     show = commands.add_parser("show", help="column, run and history of one task")
     show.add_argument("id")
     to = commands.add_parser("move", help="move a task, under the conditions of its column")
@@ -354,6 +370,13 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
     root = canonical_root()
     if args.command == "show":
         return show_card(args.id, root=root)
+    if args.command == "list":
+        if args.archive and (args.column is not None or args.section is not None):
+            raise UsageError("--archive takes neither --column nor --section")
+        # Not at the top: `listing` builds on this module.
+        from lean_herdr.board.listing import list_tasks
+
+        return list_tasks(root=root, column=args.column, section=args.section, archive=args.archive)
     act: Act | None = None
     if args.command == "move":
         if not args.reason.strip():

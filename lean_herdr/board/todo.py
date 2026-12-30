@@ -25,6 +25,8 @@ _ANY_TASK = re.compile(r"[\s>]*(?:[-*+]|\d+[.)]) \[(.)\] (.*)")
 _LINE_END = re.compile(r"(\r?\n)")
 _ID = re.compile(r"\[id:: *([A-Za-z0-9-]+) *\]")
 _DEPENDS = re.compile(r"\[dependsOn:: *([^\]]*)\]")
+#: A date and nothing else: an archive gives no other text away.
+_COMPLETION = re.compile(r"\[completion:: *(\d{4}-\d{2}-\d{2}) *\]")
 #: One `[name:: value]`; the value may hold a wiki link.
 _ONE_FIELD = r"\[[A-Za-z][\w-]*:: *(?:[^\[\]]|\[\[[^\[\]]*\]\])*\]"
 _FIELD = re.compile(rf"\s*{_ONE_FIELD},?")
@@ -56,6 +58,8 @@ class Card:
     #: What stands behind the prefix of "done when", and behind that of a dropped task.
     done_when: str
     dropped: str
+    #: The day it was done, if the line says so.
+    completion: str | None
     #: The task's own line, and the first line behind everything indented below it.
     start: int
     end: int
@@ -133,7 +137,7 @@ class Todo:
             end = number + 1
         words = texts()["todo"]
         at = _fields_at(body)
-        depends = _DEPENDS.search(body, at)
+        depends, completion = _DEPENDS.search(body, at), _COMPLETION.search(body, at)
         return Card(
             id=task_id,
             mark=mark,
@@ -141,6 +145,7 @@ class Todo:
             depends=tuple(filter(None, re.split(r"[,\s]+", depends[1]))) if depends else (),
             done_when=self._behind(words["done_when"], start + 1, end),
             dropped=self._behind(words["dropped"], start + 1, end),
+            completion=completion[1] if completion else None,
             start=start,
             end=end,
         )
@@ -250,15 +255,24 @@ class Todo:
                 return _Section(name, start, end)
         raise TodoError(f"unknown_section: {title!r} is no heading of the todo")
 
+    def inside(self, section: str) -> list[Card]:
+        """The cards below this heading, those below its deeper headings included."""
+        found = self._section(section)
+        return [c for c in self.cards.values() if found.start < c.start < found.end]
+
+    def heading(self, card: Card) -> str | None:
+        """The nearest heading above a card."""
+        above = (name for _, name, start in reversed(self._sections) if start < card.start)
+        return next(above, None)
+
     def next_id(self, section: str, taken: Iterable[str], prefix: str | None = None) -> str:
         """The next free id of a section. `taken`: every id in use outside this note.
 
         The section's own tasks name the prefix, unless the caller does.
         """
-        found = self._section(section)
+        inside = self.inside(section)
         if prefix is None:
-            inside = (c.id for c in self.cards.values() if found.start < c.start < found.end)
-            named = {task_id.rpartition("-")[0] for task_id in inside}
+            named = {card.id.rpartition("-")[0] for card in inside}
             if len(named) != 1 or "" in named:
                 raise TodoError(f"no_id_prefix: the ids of {section!r} name no single one")
             (prefix,) = named

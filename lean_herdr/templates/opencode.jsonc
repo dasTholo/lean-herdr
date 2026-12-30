@@ -66,6 +66,7 @@
         {"action": "shell", "resource": "lean-herdr plan show *", "effect": "allow"},
         {"action": "shell", "resource": "lean-herdr plan check *", "effect": "allow"},
         {"action": "shell", "resource": "lean-herdr overview *", "effect": "allow"},
+        {"action": "shell", "resource": "lean-herdr board list *", "effect": "allow"},
         {"action": "shell", "resource": "lean-herdr board show *", "effect": "allow"},
         {"action": "shell", "resource": "lean-herdr board move *", "effect": "allow"},
         {"action": "shell", "resource": "lean-herdr board add *", "effect": "allow"},

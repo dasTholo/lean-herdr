@@ -69,19 +69,26 @@ def mark_of(name: str) -> str | None:
     )
 
 
+def waiting(card: Card, cards: Cards) -> list[str]:
+    """The dependencies of this card that are not settled, each once.
+
+    One is settled when its id is gone from the todo or stands on done.
+    """
+    return [d for d in dict.fromkeys(card.depends) if d in cards.unsettled]
+
+
 def missing(card: Card, mark: str, cards: Cards, run: Run | None) -> str | None:
     """What the column behind `mark` still asks of this card -- None when it may stand there.
 
-    A dependency is settled when its id is gone from the todo or stands on done. A task
-    without a run may go to `working` and `done` by hand.
+    A task without a run may go to `working` and `done` by hand.
     """
     words = texts()["missing"]
     if mark not in COLUMNS.values():
         return words["mark"]
     if mark == READY:
-        waiting = [d for d in card.depends if d in cards.unsettled]
+        open_ones = waiting(card, cards)
         lacks = [] if card.done_when else [words["done_when"]]
-        lacks += [words["depends"].format(ids=", ".join(waiting))] if waiting else []
+        lacks += [words["depends"].format(ids=", ".join(open_ones))] if open_ones else []
         return ", ".join(lacks) or None
     if mark == DROPPED:
         return None if card.dropped else words["dropped"]

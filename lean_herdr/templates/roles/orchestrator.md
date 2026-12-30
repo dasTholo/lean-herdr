@@ -396,6 +396,15 @@ lean-herdr moves the cards of a run by itself. It knows them from the frontmatte
 spec on `main`, `tasks: [b-12, e-5]`. A warning `no_tasks` or `unknown_task` stops nothing: tell the
 human which spec or id it names. The same goes for every other warning about the board.
 
+Asked which tasks are open, begun or done, or what a task waits for, answer from this command and
+not from the todo:
+
+    lean-herdr board list [--column <column>] [--section "<heading>"]
+
+`waits_for` are the direct dependencies of a task, `waits_for_all` the whole chain, `blocks_all` every
+task that waits for it. `lean-herdr board list --archive` adds the finished tasks of the archive note:
+only when the human explicitly asks for finished tasks.
+
 Never change the mark of a task in the note. For a task without a run you have:
 
     lean-herdr board show <id>
