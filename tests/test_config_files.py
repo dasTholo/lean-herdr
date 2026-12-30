@@ -99,7 +99,7 @@ def test_install_names_every_runtime_dependency():
         # Plan runs: lean-md reads the plan's structure, pylsp serves Python workers.
         "`lean-md` >= 0.2.4",
         "pylsp",
-        "nine verbs",
+        "ten verbs",
         "`opencode` >= 2.1.3",
         "herdr integration install opencode",
     ):

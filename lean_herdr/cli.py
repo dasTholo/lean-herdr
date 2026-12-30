@@ -1,7 +1,7 @@
-"""One binary, nine verbs: `lean-herdr dispatch | llm | models | overview | plan | plugin | providers | report | workspace`.
+"""One binary, ten verbs: `lean-herdr dispatch | llm | mirror | models | overview | plan | plugin | providers | report | workspace`.
 
 A router, nothing more. Every verb hands off to a `main(argv) -> int` that
-already exists and already keeps its own contract. Seven keep the house
+already exists and already keeps its own contract. Eight keep the house
 contract: one JSON line on stdout, `ok` as the only truth, exit ALWAYS 0 --
 `plan brief` aside, the one plain-text answer a worker reads. Two
 do not, on purpose, because nobody reading JSON calls them:
@@ -37,6 +37,7 @@ import sys
 VERBS = {
     "dispatch": "lean_herdr.workers.dispatch",
     "llm": "lean_herdr.llm.llm",
+    "mirror": "lean_herdr.mirror.mirror",
     "models": "lean_herdr.llm.catalog",
     "overview": "lean_herdr.mirror.overview",
     "plan": "lean_herdr.plan.plancmd",
@@ -53,8 +54,8 @@ PLAIN_VERBS = {"llm": 1, "plugin": 0}
 
 USAGE = (
     "usage: lean-herdr "
-    "{dispatch|llm|models|overview|plan|plugin|providers|report|workspace} ...\n"
-    "  dispatch, models, overview, plan, providers, report, workspace: "
+    "{dispatch|llm|mirror|models|overview|plan|plugin|providers|report|workspace} ...\n"
+    "  dispatch, mirror, models, overview, plan, providers, report, workspace: "
     "one JSON line on stdout, exit 0\n"
     "  llm generate: the commit message on stdout, exit 0\n"
     "  llm prereview: the ruling on stdout, exit 1 on reject\n"

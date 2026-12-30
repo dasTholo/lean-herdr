@@ -841,7 +841,7 @@ def machine_settings_path() -> Path:
     return (Path(xdg) if xdg else Path.home() / ".config") / MACHINE_SETTINGS
 
 
-def _vault_dir() -> Path | None:
+def vault_dir() -> Path | None:
     """The vault the machine file names. None: no file, or no `vault` in it.
 
     Only a path that does not exist means "no file". One that is there and cannot be
@@ -891,7 +891,7 @@ def vault_roles() -> dict[str, dict[str, Any]]:
     repository: whoever names a vault expects its models, and a run on other ones costs
     money without a word.
     """
-    vault = _vault_dir()
+    vault = vault_dir()
     if vault is None:
         return {}
     path = vault / SETTINGS_PATH
