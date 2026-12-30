@@ -832,7 +832,7 @@ def await_settings(data: dict[str, Any] | None = None) -> AwaitSettings:
 MACHINE_SETTINGS = Path("lean-herdr") / "config.toml"
 
 #: What a role may take from the vault. Everything else stays in the repository's file.
-VAULT_KEYS = ("kind", "model", "shares_reviewed_model")
+VAULT_KEYS = ("kind", "model", "profile", "shares_reviewed_model")
 
 
 def machine_settings_path() -> Path:

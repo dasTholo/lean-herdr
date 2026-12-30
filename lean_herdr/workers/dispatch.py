@@ -101,7 +101,10 @@ AGENT_READY_INTERVAL_S = 0.5
 #: the pane carries one variable, the worker reads another, every order
 #: runs into the void and the wait mode reports `no_reply`.
 AGENT_ENV = "LEAN_HERDR_AGENT"
-ROLE_ENV = "LEAN_CTX_ROLE"
+#: Our own name, never `LEAN_CTX_ROLE`: lean-ctx has built-in roles and one of them is
+#: called `reviewer`. It offers 7 of 16 tools and no ctx_shell (3.12.30), so a pane that
+#: carried ours under that name could not review. The profile alone decides the tools.
+ROLE_ENV = "LEAN_HERDR_ROLE"
 
 #: How long `--await` waits without the flag. One value for the parser AND
 #: for AwaitRequest -- two copies would drift apart unnoticed.

@@ -117,7 +117,7 @@ def resolve_agent(
     2. `$LEAN_HERDR_AGENT` -- set by dispatch.py on the pane it splits.
        This is the regular path, and it is exact by construction: the very
        same `agent_name()` call that addresses the order set this value.
-    3. `$LEAN_CTX_ROLE` plus the current branch, through the SAME
+    3. `$LEAN_HERDR_ROLE` plus the current branch, through the SAME
        `agent_name()` / `settings_for()` the dispatch side uses, so the
        `name_template` from `.lean-ctx/lean-herdr/config.toml` governs both sides.
        This carries a pane started by hand. It is only the fallback because

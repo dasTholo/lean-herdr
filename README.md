@@ -675,7 +675,7 @@ edit the project behaves exactly as it does without the file.
 Precedence is **CLI flag > vault > file > built-in default**, decided key by key;
 `[default]` applies to every role, `[roles.<role>]` beats `[default]`.
 
-The vault keeps runtime and model of every role in one place for all projects of
+The vault keeps runtime, model and tool profile of every role in one place for all projects of
 this machine. Two files:
 
     # ~/.config/lean-herdr/config.toml -- nothing but this one key
@@ -686,7 +686,7 @@ this machine. Two files:
     kind  = "claude"
     model = "sonnet"
 
-A role takes `kind`, `model` and `shares_reviewed_model` from there; any other key is
+A role takes `kind`, `model`, `profile` and `shares_reviewed_model` from there; any other key is
 `config_error`. So is a vault that is named but whose file is missing or broken, and
 then nothing starts. While the vault cannot be read, `dispatch` answers `config_error`
 for every call, `answer`, `cancel` and `--await` included; a worker `dispatch` has already

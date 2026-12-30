@@ -44,7 +44,7 @@ from lean_herdr.settings import (
     settings_for,
     workspace_settings,
 )
-from lean_herdr.workers.dispatch import UsageError, agent_args, wait_for_agent_id
+from lean_herdr.workers.dispatch import ROLE_ENV, UsageError, agent_args, wait_for_agent_id
 from lean_herdr.workers.layout import (
     LayoutError,
     build_skeleton,
@@ -188,7 +188,7 @@ def start_orchestrator(
                     "bound": _bind(kind),
                 }
 
-            env = {"LEAN_CTX_TOOL_PROFILE": profile, "LEAN_CTX_ROLE": "orchestrator"}
+            env = {"LEAN_CTX_TOOL_PROFILE": profile, ROLE_ENV: "orchestrator"}
             target = workspace_id or find_workspace(herdr, root, listing)
             # A workspace made right here: its root pane is lean-herdr's own empty shell
             # and becomes the skeleton's middle placeholder (spec A 2.2).

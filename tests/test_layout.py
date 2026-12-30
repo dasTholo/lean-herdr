@@ -361,7 +361,7 @@ def test_the_lock_is_free_again_after_its_block(tmp_path):
 def test_the_skeleton_is_three_columns_with_orch_left(monkeypatch):
     herdr, _, fake = world(monkeypatch)
     workspace, root = fake.add_workspace("/repo")
-    env = {"LEAN_CTX_ROLE": "orchestrator"}
+    env = {"LEAN_HERDR_ROLE": "orchestrator"}
     built = build_skeleton(herdr, workspace, cwd=Path("/repo"), env=env, own_root=True)
     assert built.pane is not None and built == SkeletonResult(built.pane)
     by_label = {fake.panes[p]["label"]: rect for p, rect in fake.rects_of(root).items()}
@@ -390,7 +390,7 @@ def test_a_foreign_root_pane_gets_no_label_and_is_never_closed(monkeypatch):
 def test_a_free_slot_takes_orch_split_with_its_env_and_closed(monkeypatch):
     herdr, _, fake = world(monkeypatch)
     workspace, slot, _middle, _right = fake.three_columns("/repo")
-    env = {"LEAN_CTX_ROLE": "orchestrator"}
+    env = {"LEAN_HERDR_ROLE": "orchestrator"}
     built = build_skeleton(herdr, workspace, cwd=Path("/repo"), env=env, own_root=False)
     assert built.pane is not None and built.degraded is False
     assert slot not in fake.panes

@@ -233,7 +233,8 @@ def test_up_builds_the_skeleton_and_starts_orch_left(monkeypatch):
     pane = answer["pane"]
     assert fake.panes[pane]["label"] == ORCH_LABEL
     assert fake.rects_of(pane)[pane] == (0, 0, 97, 81)
-    assert fake.panes[pane]["env"]["LEAN_CTX_ROLE"] == "orchestrator"
+    assert fake.panes[pane]["env"]["LEAN_HERDR_ROLE"] == "orchestrator"
+    assert "LEAN_CTX_ROLE" not in fake.panes[pane]["env"]
     start = next(c for c in proc.calls if c[1:3] == ["agent", "start"])
     assert start[start.index("--pane") + 1] == pane
 
@@ -526,7 +527,7 @@ def test_an_opencode_orchestrator_gets_its_config_on_the_split_only(monkeypatch)
     assert core(herdr)["ok"] is True
     create = next(c for c in proc.calls if c[1:3] == ["workspace", "create"])
     split = next(
-        c for c in proc.calls if c[1:3] == ["pane", "split"] and "LEAN_CTX_ROLE=orchestrator" in c
+        c for c in proc.calls if c[1:3] == ["pane", "split"] and "LEAN_HERDR_ROLE=orchestrator" in c
     )
     assert not any(CONFIG_ENV in arg or PASSWORD_ENV in arg for arg in create), (
         "the workspace-wide env carries neither"

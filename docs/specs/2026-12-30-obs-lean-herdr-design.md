@@ -49,14 +49,16 @@ Alle Aufrufe in `herdrplugin/handlers.py` wechseln von `--message <text>` zu `he
 | Datei | Inhalt |
 |---|---|
 | `~/.config/lean-herdr/config.toml` | nur `vault = "<absoluter Pfad>"`, gilt für alle Projekte auf diesem Rechner |
-| `<vault>/.lean-ctx/lean-herdr/config.toml` | `[roles.<rolle>]` mit `model`, `kind` und `shares_reviewed_model` |
+| `<vault>/.lean-ctx/lean-herdr/config.toml` | `[roles.<rolle>]` mit `model`, `kind`, `profile` und `shares_reviewed_model` |
 | `<repo>/.lean-ctx/lean-herdr/config.toml` | alles Übrige, z. B. Routing, Profile, Wartezeiten |
 
 Der Vault-Pfad steht nicht im Repo, weil er nur auf diesem Rechner stimmt.
 
 ### 4.2 Vorrang
 
-Angabe beim Aufruf, dann Vault, dann Repo, dann eingebauter Standard. Entschieden wird je Schlüssel.
+Angabe beim Aufruf, dann Vault, dann Repo, dann eingebauter Standard. Entschieden wird je Schlüssel. Der Vault führt, weil von dort aus in die Repos gearbeitet wird.
+
+**Später:** Ein Projektordner im Vault, z. B. `Noosphere/`, kann eine eigene `.lean-ctx/lean-herdr/config.toml` mit denselben Schlüsseln haben. Sie gilt nur für das Repo dieses Projekts und steht zwischen Aufruf und Vault: Der Vault liefert die Standards, der Projektordner die Anpassungen. Offen ist, wo die Zuordnung von Ordner und Repo steht. Aus dem Namen ableiten lässt sie sich nicht sicher.
 
 ### 4.3 Fehlerfälle
 

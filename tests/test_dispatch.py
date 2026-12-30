@@ -261,7 +261,11 @@ def test_the_profile_is_set_on_the_pane_not_on_the_agent(world):
     h_proc, _ = world
     run_dispatch(world, reg=registry())
     assert h_proc.called_with("--env", "LEAN_CTX_TOOL_PROFILE=standard")
-    assert h_proc.called_with("--env", "LEAN_CTX_ROLE=builder")
+    assert h_proc.called_with("--env", "LEAN_HERDR_ROLE=builder")
+    env = [arg for call in h_proc.calls for arg in call]
+    assert not [arg for arg in env if arg.startswith("LEAN_CTX_ROLE=")], (
+        "lean-ctx has a role `reviewer` of its own, and that one lacks ctx_shell"
+    )
     start = next(c for c in h_proc.calls if c[1:3] == ["agent", "start"])
     assert "--env" not in start, "agent start knows no --env (H9)"
 
@@ -344,7 +348,7 @@ def test_without_a_config_file_the_split_takes_the_middle_placeholder(world, tmp
         "--env",
         "LEAN_CTX_TOOL_PROFILE=standard",
         "--env",
-        "LEAN_CTX_ROLE=builder",
+        "LEAN_HERDR_ROLE=builder",
         "--env",
         "LEAN_HERDR_AGENT=builder",
     ]

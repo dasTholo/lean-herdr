@@ -81,11 +81,11 @@ def test_pane_split_sets_env_pairs(fake):
     # The real response from 0.8.2, verbatim in form: pane_id sits UNDER pane.
     fake.replies = {("pane", "split"): {"result": {"pane": {"pane_id": "w2:p2"}}}}
     pane = h(fake).pane_split(
-        "/repo", env={"LEAN_CTX_TOOL_PROFILE": "standard", "LEAN_CTX_ROLE": "builder"}
+        "/repo", env={"LEAN_CTX_TOOL_PROFILE": "standard", "LEAN_HERDR_ROLE": "builder"}
     )
     assert pane == "w2:p2"
     assert fake.called_with("--env", "LEAN_CTX_TOOL_PROFILE=standard")
-    assert fake.called_with("--env", "LEAN_CTX_ROLE=builder")
+    assert fake.called_with("--env", "LEAN_HERDR_ROLE=builder")
     assert "--no-focus" in fake.calls[0]
     assert "--current" in fake.calls[0], "without a target pane it stays the caller's own workspace"
 

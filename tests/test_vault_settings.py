@@ -68,6 +68,14 @@ def test_the_vault_wins_key_by_key(monkeypatch, tmp_path):
     assert builder.profile == "power"
 
 
+def test_the_vault_decides_the_tool_profile_of_a_role(monkeypatch, tmp_path):
+    root = repo_with(tmp_path)
+    write_vault(monkeypatch, tmp_path, '[roles.builder]\nprofile = "minimal"\n')
+    data = project_settings(root)
+    assert settings_for("builder", data).profile == "minimal"
+    assert settings_for("reviewer", data).profile == "power", "the repository's [default]"
+
+
 def test_a_role_only_the_vault_names_is_there(monkeypatch, tmp_path):
     root = repo_with(tmp_path, "")
     write_vault(monkeypatch, tmp_path, '[roles.orchestrator]\nkind = "claude"\nmodel = "opus"\n')
