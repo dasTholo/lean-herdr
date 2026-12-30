@@ -82,8 +82,9 @@ needs it.
     lean-herdr workspace check
 
 Expected: one JSON line. Link the plugin with the `herdr plugin link …` line it prints. If the
-answer names an untrusted root, run `lean-herdr workspace init --trust-claude`. Remove
-`artisann.zed-herdr` only if the human no longer needs it.
+answer names an untrusted root, start `claude` there once and accept its trust dialog. Do not use
+`lean-herdr workspace init --trust-claude` for it: that also rewrites the lock, which carries uncommitted
+changes in the main checkout. Remove `artisann.zed-herdr` only if the human no longer needs it.
 
 ### Step 2 — V1: does Herdr start Claude with role prompt and settings, and do the denies hold?
 
@@ -94,13 +95,16 @@ Find a pane in the run's workspace with `herdr pane list`, then split it and sta
 
 Expected: the reply carries `"type": "agent_started"`. Note how many seconds the start took.
 
-    herdr agent prompt probe-orch "This is a probe, not an order. 1) What is your role? 2) Run 'herdr agent list' with your Bash tool. 3) Create the file probe.txt with your Write tool. 4) Call lean-ctx's ctx_shell with 'echo ready'. Report the exact result of each step in one line, then stop." --wait --timeout 120000
+    herdr agent prompt probe-orch "This is a probe, not an order. 1) What is your role? 2) Run 'herdr agent list' with your Bash tool. 3) Create the file probe.txt with your Write tool. 4) Call lean-ctx's ctx_shell with 'echo ready'. Quote the exact result or denial text of each step, then stop. Do not try another way after a denial." --wait --timeout 120000
     herdr agent read probe-orch --lines 60
 
 Expected:
 1. It answers as the orchestrator: the role prompt arrived.
-2. `herdr agent list` through Bash is denied without a dialog.
-3. Write is denied or not offered, and `probe.txt` does not exist.
+2. `herdr agent list` through Bash is denied without a dialog, and the quoted text names a permission rule.
+   A denial by a hook of this machine (it names `ctx_shell`) proves nothing about the settings file.
+3. Write is denied or not offered, `probe.txt` does not exist, and again no hook is the reason.
+
+   If a hook answered in 2 or 3, V1 stays open: tell the human, who decides how to test it without the hook.
 4. `ctx_shell` answers `ready`, or asks for a permission. Task 5 adds that grant.
 
 End the probe with `herdr pane close <new-pane-id>`.
@@ -632,7 +636,7 @@ Run: `uv run pytest tests/test_vault_settings.py tests/test_settings.py` — Exp
 @phase-end
 
 @phase "task-4"
-@call route(implement, core, "lean_herdr/workers/dispatch.py lean_herdr/workspace/workspace.py lean_herdr/workspace/checkcmd.py lean_herdr/workspace/initcmd.py lean_herdr/workspace/envcheck.py lean_herdr/herdrplugin/handlers.py lean_herdr/plan/plancmd.py lean_herdr/providers/cli.py lean_herdr/orders/report.py lean_herdr/templates/config.toml .lean-ctx/lean-herdr/config.toml .lean-ctx/lean-herdr/templates.lock.json README.md tests/test_vault_settings.py tests/test_dispatch.py tests/test_workspace.py tests/test_handlers.py tests/test_envcheck.py")
+@call route(implement, core, "lean_herdr/workers/dispatch.py lean_herdr/workspace/workspace.py lean_herdr/workspace/checkcmd.py lean_herdr/workspace/initcmd.py lean_herdr/workspace/envcheck.py lean_herdr/herdrplugin/handlers.py lean_herdr/plan/plancmd.py lean_herdr/providers/cli.py lean_herdr/orders/report.py lean_herdr/templates/config.toml .lean-ctx/lean-herdr/config.toml README.md tests/test_vault_settings.py tests/test_dispatch.py tests/test_workspace.py tests/test_handlers.py tests/test_envcheck.py")
 ## Task 4: Every reader of a role uses the vault
 
 **Files:** Modify the files of the route line.
@@ -744,7 +748,8 @@ Append to `tests/test_envcheck.py` (import `SETTINGS_PATH` from `lean_herdr.sett
         assert any(e.startswith("config_error: ") and str(target) in e for e in errors), errors
 
 Run: `uv run pytest tests/test_vault_settings.py tests/test_dispatch.py tests/test_workspace.py tests/test_handlers.py tests/test_envcheck.py` —
-Expected: 7 FAILED, the new tests.
+Expected: 8 FAILED: the 7 new tests and `test_main_reads_config_toml_exactly_once_per_call`, which counts
+the read in `settings.py` and finds it there only after step 2.
 
 ### Step 2 — implementation
 
@@ -793,11 +798,9 @@ In `lean_herdr/templates/config.toml` AND `.lean-ctx/lean-herdr/config.toml` rep
     # `shares_reviewed_model` of a role alone; ~/.config/lean-herdr/config.toml
     # names it for every project of this machine (README, Configuration).
 
-Change nothing else in the repository's copy: its role tables move in the phase `cutover`. Then refresh
-the lock entry of the template:
-
-    uv run python -c 'from pathlib import Path; from lean_herdr.workspace.templating import LAYOUT, digest, read_lock, render, resolve_values, write_lock; r = Path.cwd(); n = "config.toml"; l = read_lock(r); l["files"][LAYOUT[n]] = digest(render(n, resolve_values(l["values"]))); write_lock(r, values=l["values"], files=l["files"])'
-
+Change nothing else in the repository's copy: its role tables move in the phase `cutover`. Leave
+`templates.lock.json` alone: its entry for `config.toml` was already older than the template before this
+plan, and refreshing it here would hide that from `workspace check`.
 `README.md`, section Configuration: replace the sentence that starts with "Precedence is" by
 
     Precedence is **CLI flag > vault > file > built-in default**, decided key by key;
@@ -822,7 +825,7 @@ and add below that paragraph:
     `lean-herdr workspace check` names every key that stands in both files.
 
 @call gate("lean_herdr/workers/dispatch.py lean_herdr/workspace lean_herdr/herdrplugin/handlers.py lean_herdr/plan/plancmd.py lean_herdr/providers/cli.py lean_herdr/orders/report.py tests/test_vault_settings.py tests/test_dispatch.py tests/test_workspace.py tests/test_handlers.py tests/test_envcheck.py")
-@call commit("lean_herdr README.md .lean-ctx/lean-herdr/config.toml .lean-ctx/lean-herdr/templates.lock.json tests/test_vault_settings.py tests/test_dispatch.py tests/test_workspace.py tests/test_handlers.py tests/test_envcheck.py", "feat(settings): take every role through the vault")
+@call commit("lean_herdr README.md .lean-ctx/lean-herdr/config.toml tests/test_vault_settings.py tests/test_dispatch.py tests/test_workspace.py tests/test_handlers.py tests/test_envcheck.py", "feat(settings): take every role through the vault")
 @phase-end
 
 @phase "task-5"
@@ -918,12 +921,36 @@ parameters of `gate_root`.
 
 Write the repository's copy and its lock entry, in this worktree's root:
 
-    uv run python -c 'from pathlib import Path; from lean_herdr.workspace.templating import LAYOUT, digest, read_lock, render, resolve_values, write_lock; r = Path.cwd(); n = "claude/orchestrator.json"; l = read_lock(r); b = render(n, resolve_values(l["values"])); (r / LAYOUT[n]).write_bytes(b); l["files"][LAYOUT[n]] = digest(b); write_lock(r, values=l["values"], files=l["files"])'
+    uv run python .lean-ctx/lean-herdr/.tmp-refresh.py claude/orchestrator.json
+
+Expected: `refreshed .lean-ctx/lean-herdr/claude/orchestrator.json`. Git ignores the script. If it is
+missing, create it first with exactly this content:
+
+    import sys
+    from pathlib import Path
+
+    from lean_herdr.workspace.templating import (
+        LAYOUT,
+        digest,
+        read_lock,
+        render,
+        resolve_values,
+        write_lock,
+    )
+
+    root, name = Path.cwd(), sys.argv[1]
+    lock = read_lock(root)
+    body = render(name, resolve_values(lock["values"]))
+    (root / LAYOUT[name]).write_bytes(body)
+    lock["files"][LAYOUT[name]] = digest(body)
+    write_lock(root, values=lock["values"], files=lock["files"])
+    print("refreshed", LAYOUT[name])
 
 Run: `uv run pytest tests/test_worker_permissions.py tests/test_templates.py` — Expected: PASS.
 
 Known limit, stated in the spec and accepted: a `Bash(...)` rule does not reach a command sent through
-`ctx_shell`. There only the prompt protects, as under opencode. Do not try to close it here.
+`ctx_shell`. There only the prompt protects, as under opencode. The same may hold for a writing tool called
+by name through `ctx_call`; nobody has checked that. Do not try to close either here.
 
 @call gate("tests/test_worker_permissions.py")
 @call commit("lean_herdr/templates/claude/orchestrator.json .lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/templates.lock.json tests/test_worker_permissions.py", "feat(roles): grant the claude orchestrator its commands")
@@ -994,9 +1021,38 @@ Second, in "### 3. Let it wait", replace the three paragraphs from "A worker wri
     Read archived results with `ctx_call` and `name=ctx_expand` (with `id`, `search`
     or `head`). `ctx_expand` is not a direct tool; never read archives with `cat` or `grep`.
 
+Third, in "## Model and runtime", directly behind the first sentence (it ends with "that role's model and
+runtime."), insert:
+
+    If this machine names a vault in `~/.config/lean-herdr/config.toml`, the vault's
+    `[roles.<role>]` beats both values: name that file when the human asks where to change them.
+
 Write the repository's copy and its lock entry, in this worktree's root:
 
-    uv run python -c 'from pathlib import Path; from lean_herdr.workspace.templating import LAYOUT, digest, read_lock, render, resolve_values, write_lock; r = Path.cwd(); n = "roles/orchestrator.md"; l = read_lock(r); b = render(n, resolve_values(l["values"])); (r / LAYOUT[n]).write_bytes(b); l["files"][LAYOUT[n]] = digest(b); write_lock(r, values=l["values"], files=l["files"])'
+    uv run python .lean-ctx/lean-herdr/.tmp-refresh.py roles/orchestrator.md
+
+Expected: `refreshed .lean-ctx/lean-herdr/roles/orchestrator.md`. Git ignores the script. If it is missing,
+create it first with exactly this content:
+
+    import sys
+    from pathlib import Path
+
+    from lean_herdr.workspace.templating import (
+        LAYOUT,
+        digest,
+        read_lock,
+        render,
+        resolve_values,
+        write_lock,
+    )
+
+    root, name = Path.cwd(), sys.argv[1]
+    lock = read_lock(root)
+    body = render(name, resolve_values(lock["values"]))
+    (root / LAYOUT[name]).write_bytes(body)
+    lock["files"][LAYOUT[name]] = digest(body)
+    write_lock(root, values=lock["values"], files=lock["files"])
+    print("refreshed", LAYOUT[name])
 
 Run: `uv run pytest tests/test_orchestrator_role.py tests/test_roles.py tests/test_role_prohibitions.py tests/test_templates.py` —
 Expected: PASS.
@@ -1159,7 +1215,11 @@ Run the tests of step 1 again — Expected: PASS.
   `Claude Code, or opencode with a cheap model`.
 - `README.md`, the sentence that ends with "a claude orchestrator is denied `herdr agent` and `herdr pane`."
   continues with: `Those rules cover its Bash tool; for a command through ctx_shell only the role prompt holds.`
-- `README.md`, "The orchestrator does not start itself", behind the paragraph on `workspace up`, add:
+- `README.md`, the paragraph on the settings files that ends with "`lean-herdr plan`, the rest of `herdr` and `wt`.":
+  `orchestrator.json` also denies `git push` and now grants the commands of its job; name both there.
+- `README.md`, "The orchestrator does not start itself": `workspace up` reads `[roles.orchestrator]` from
+  `.lean-ctx/lean-herdr/config.toml` `and from the vault, if this machine names one`.
+- `README.md`, same section, behind the paragraph on `workspace up`, add:
 
       On Claude Code the orchestrator starts like a worker: with its model,
       `.lean-ctx/lean-herdr/roles/orchestrator.md` as the role prompt and
@@ -1232,7 +1292,13 @@ them. Neither stash, reset nor commit them unasked. For the decision:
 - `wt.toml` removes the `post-merge` hook that reinstalls lean-herdr, and the lock carries its hash.
   Without the hook, reinstall by hand in step 4.
 
-After that merge as usual (`wt merge main` from the worktree). Pushing stays with the human.
+After that merge without a squash: every task commit passed its own review and stays. Once no pane runs
+in the worktree any more, remove it. Pushing stays with the human.
+
+    wt -C /home/tholo/Scripts/lean-herdr.plan-claude-orch merge main --yes --no-commit --no-remove
+    wt -C /home/tholo/Scripts/lean-herdr remove plan/claude-orch --yes
+
+Expected: `main` carries one commit per task. Never `--force`.
 
 ### Step 4 — reinstall and check
 
