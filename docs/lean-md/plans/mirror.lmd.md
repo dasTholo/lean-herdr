@@ -87,7 +87,7 @@ Modify the others.
 - `OrderView(row: dict, order: Order, events: tuple[Event, ...])`; a damaged order has no events and
   `row["error"]` instead of `row["state"]`
 - `live_agents(herdr=None) -> frozenset[str] | None`
-- `view_of(task_id, *, orders_dir, agents) -> OrderView`, `all_views(*, orders_dir, agents) -> list[OrderView]`, newest first
+- `view_of(task_id, *, orders_dir, agents) -> OrderView`, `all_views(*, orders_dir, herdr=None) -> list[OrderView]`, newest first
 
 ### Step 1 — failing tests
 
@@ -191,6 +191,17 @@ Modify the others.
         assert overview(root=root, herdr=silent_herdr(monkeypatch))["orders"][0]["agent_alive"] is None
 
 
+    def test_the_agents_are_listed_after_the_log_was_read(monkeypatch, root):
+        """A worker that starts in between has its order in the log and must count as alive."""
+        created(root, "o-1")
+        steps = []
+        read, listed = module.view_of, module.live_agents
+        monkeypatch.setattr(module, "view_of", lambda *a, **k: (steps.append("log"), read(*a, **k))[1])
+        monkeypatch.setattr(module, "live_agents", lambda h: (steps.append("agents"), listed(h))[1])
+        overview(root=root, herdr=silent_herdr(monkeypatch))
+        assert steps == ["log", "agents"]
+
+
     def test_a_damaged_order_hides_no_other(monkeypatch, root):
         created(root, "o-1")
         created(root, "o-2")
@@ -265,7 +276,7 @@ FAIL (`ModuleNotFoundError: No module named 'lean_herdr.mirror'`).
 
     import json
     import sys
-    from dataclasses import dataclass
+    from dataclasses import dataclass, replace
     from pathlib import Path
     from typing import Any
 
@@ -346,11 +357,24 @@ FAIL (`ModuleNotFoundError: No module named 'lean_herdr.mirror'`).
         return OrderView(row=row, order=order, events=events)
 
 
-    def all_views(*, orders_dir: Path, agents: frozenset[str] | None) -> list[OrderView]:
-        """Every order in the log, newest first."""
-        return [
-            view_of(task_id, orders_dir=orders_dir, agents=agents)
+    def all_views(*, orders_dir: Path, herdr: Herdr | None = None) -> list[OrderView]:
+        """Every order in the log, newest first.
+
+        The log first, then the agents: an order is written after its worker started, so a
+        listing taken before the log could miss the worker of a fresh order.
+        """
+        views = [
+            view_of(task_id, orders_dir=orders_dir, agents=None)
             for task_id in task_ids(orders=orders_dir)
+        ]
+        agents = live_agents(herdr)
+        if agents is None:
+            return views
+        return [
+            replace(view, row={**view.row, "agent_alive": view.order.to_agent in agents})
+            if view.events
+            else view
+            for view in views
         ]
 
 
@@ -361,7 +385,7 @@ FAIL (`ModuleNotFoundError: No module named 'lean_herdr.mirror'`).
 
 
     def overview(*, root: Path, herdr: Herdr | None = None) -> dict[str, Any]:
-        views = all_views(orders_dir=_orders_dir(root), agents=live_agents(herdr))
+        views = all_views(orders_dir=_orders_dir(root), herdr=herdr)
         return {"ok": True, "repo": root.name, "orders": [view.row for view in views]}
 
 
@@ -664,6 +688,12 @@ it is not in `LAYOUT`.
         assert run_values(views)["updated_at"] == "2026-12-30T10:01:00Z"
 
 
+    def test_a_progress_note_does_not_replace_the_question(tmp_path):
+        asking = view(tmp_path, "o-1", ("input-required", "which one?"), ("note", "still waiting"))
+        block = run_block([asking], folder=FOLDER, done_note="D")
+        assert "which one?" in block and "still waiting" not in block
+
+
     def test_a_run_without_a_finished_order_embeds_nothing(tmp_path):
         assert "![[" not in run_block([view(tmp_path)], folder=FOLDER, done_note="D")
 
@@ -770,7 +800,20 @@ Write the German texts exactly as they stand here, umlauts included.
         - file.hasProperty("task_id")
     views:
       - type: herdr-agent-board
-        name: Aufträge
+        name: Offen
+        filters:
+          and:
+            - state != "completed"
+            - state != "failed"
+            - state != "canceled"
+        sort:
+          - property: updated_at
+            direction: DESC
+      - type: herdr-agent-board
+        name: Alle
+        sort:
+          - property: updated_at
+            direction: DESC
     """
 
 `lean_herdr/mirror/notes.py` (new):
@@ -891,6 +934,12 @@ Write the German texts exactly as they stand here, umlauts included.
         }
 
 
+    def _question(view: OrderView) -> str:
+        """What the worker asked. Not the newest message: a progress note may stand behind it."""
+        asked = (e.message for e in reversed(view.events) if e.kind == "input-required")
+        return next(asked, "")
+
+
     def _link(view: OrderView, folder: str) -> str:
         name = order_name(view)
         return f"[[{folder}/{name}|{name}]]"
@@ -915,7 +964,7 @@ Write the German texts exactly as they stand here, umlauts included.
             words["questions"],
         ]
         for view in asking:
-            parts += [f"- {_link(view, folder)}", fenced(view.row["last_message"] or "")]
+            parts += [f"- {_link(view, folder)}", fenced(_question(view))]
         if not asking:
             parts.append(words["no_questions"])
         parts += [words["open"], _listed(unfinished, folder) or words["no_open"]]
@@ -1159,7 +1208,8 @@ Run: `uv run pytest tests/test_vaultfs.py` — Expected: FAIL (`ImportError: can
     from pathlib import Path
 
     LOCK_FILE = "mirror.lock"
-    LOCK_TIMEOUT_S = 3.0
+    #: More than the holder may wait for herdr (`overview.AGENTS_TIMEOUT_S`).
+    LOCK_TIMEOUT_S = 5.0
     LOCK_INTERVAL_S = 0.05
 
     #: One folder or file name: no separator, no leading dot, nothing a wiki link reads.
@@ -1265,7 +1315,7 @@ Run: `uv run pytest tests/test_vaultfs.py` — Expected: PASS.
 **Interfaces — Consumes:** tasks 1 to 3. `_vault_dir` in `lean_herdr/settings.py` becomes the public
 `vault_dir`: another package reads it now.
 **Produces:**
-- `after_write(task_id, state, *, root, herdr=None, runner=subprocess.run) -> list[str]`: the warnings
+- `after_write(task_id, *, root, herdr=None, runner=subprocess.run) -> list[str]`: the warnings
 - `sync(*, root, herdr=None) -> dict | None`: None without a vault; never raises
 - the verb `lean-herdr mirror sync`
 
@@ -1329,24 +1379,24 @@ Both read the log under the lock, so whoever writes last writes the newest state
 
     def test_without_a_vault_there_is_no_mirror(root):
         order(root)
-        assert after_write("o-1", "created", root=root) == []
+        assert after_write("o-1", root=root) == []
         assert sync(root=root) is None
 
 
     def test_a_write_brings_the_order_and_its_run_up_to_date(root, notes, notices):
         order(root, "o-1")
         order(root, "o-2", plan="other")
-        assert after_write("o-1", "created", root=root) == []
+        assert after_write("o-1", root=root) == []
         assert names_in(notes) == [f"x/{NAMES['run'].format(run='x')}.md", "x/o-1.md"]
         append("o-1", "completed", ME, {"message": "shipped"}, orders=state_dir(root))
-        assert after_write("o-1", "completed", root=root) == []
+        assert after_write("o-1", root=root) == []
         assert "shipped" in (notes / "x" / "o-1.md").read_text(encoding="utf-8")
         assert f"x/{NAMES['done'].format(run='x')}.md" in names_in(notes)
 
 
     def test_an_order_without_a_plan_has_a_folder_of_its_own(root, notes, notices):
         order(root, plan=None)
-        assert after_write("o-1", "created", root=root) == []
+        assert after_write("o-1", root=root) == []
         assert (notes / NAMES["solo"] / "o-1.md").is_file()
 
 
@@ -1389,7 +1439,7 @@ Both read the log under the lock, so whoever writes last writes the newest state
         order(root)
         (notes / "x").mkdir(parents=True)
         (notes / "x" / "o-1.md").write_text("mine\n", encoding="utf-8")
-        (warning,) = after_write("o-1", "created", root=root)
+        (warning,) = after_write("o-1", root=root)
         assert warning.startswith("no_markers: o-1.md")
         assert (notes / "x" / "o-1.md").read_text(encoding="utf-8").endswith("---\nmine\n")
 
@@ -1401,7 +1451,7 @@ Both read the log under the lock, so whoever writes last writes the newest state
 
         def finish(task):
             append(task, "completed", ME, {"message": "done"}, orders=state_dir(root))
-            return after_write(task, "completed", root=root)
+            return after_write(task, root=root)
 
         with ThreadPoolExecutor(len(tasks)) as pool:
             assert list(pool.map(finish, tasks)) == [[]] * len(tasks)
@@ -1409,7 +1459,8 @@ Both read the log under the lock, so whoever writes last writes the newest state
         assert "completed: 8" in text
 
 
-    def test_a_notice_only_for_a_question_and_a_failure(root, notes):
+    def test_a_notice_only_for_a_new_question_and_a_failure(root, notes):
+        """A progress note behind the question leaves it open and must not ring again."""
         calls = []
 
         def runner(argv, **kwargs):
@@ -1417,9 +1468,24 @@ Both read the log under the lock, so whoever writes last writes the newest state
             raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
 
         order(root)
-        for state in ("created", "working", "input-required", "completed", "failed", "canceled"):
-            assert after_write("o-1", state, root=root, runner=runner) == []
-        assert calls == [(["obs-herdr", "workspace", "notice"], 2.0)] * 2
+        told = []
+        for kind in ("working", "input-required", "note", "answered", "failed"):
+            append("o-1", kind, ME, {"message": kind}, orders=state_dir(root))
+            assert after_write("o-1", root=root, runner=runner) == []
+            told.append(len(calls))
+        assert told == [0, 1, 1, 1, 2]
+        assert calls[0] == (["obs-herdr", "workspace", "notice"], 2.0)
+
+
+    def test_a_board_that_cannot_be_created_costs_no_note(tmp_path, root, notes):
+        order(root)
+        notes.parent.mkdir(parents=True)
+        (notes.parent / NAMES["base"]).symlink_to(tmp_path / "elsewhere.base")
+        answer = sync(root=root)
+        assert answer is not None and answer["ok"] is True
+        (warning,) = answer["warnings"]
+        assert warning.startswith("board_failed: outside_mirror")
+        assert (notes / "x" / "o-1.md").is_file()
 
 
     def test_main_takes_sync_alone_and_names_a_missing_vault(monkeypatch, capsys, root):
@@ -1474,7 +1540,7 @@ Run: `uv run pytest tests/test_mirror.py tests/test_config_files.py` — Expecte
         run_values,
         texts,
     )
-    from lean_herdr.mirror.overview import OrderView, all_views, live_agents
+    from lean_herdr.mirror.overview import OrderView, all_views
     from lean_herdr.mirror.vaultfs import (
         NAME_RE,
         VaultError,
@@ -1483,7 +1549,7 @@ Run: `uv run pytest tests/test_mirror.py tests/test_config_files.py` — Expecte
         mirror_lock,
         write_note,
     )
-    from lean_herdr.orders.orderlog import state_dir
+    from lean_herdr.orders.orderlog import read_events, state_dir
     from lean_herdr.settings import SettingsError, vault_dir
 
     #: How long a report may wait for Obsidian to show its notice.
@@ -1545,9 +1611,9 @@ Run: `uv run pytest tests/test_mirror.py tests/test_config_files.py` — Expecte
             return self.warnings[:WARNINGS_MAX] + ([f"{more} more warnings"] if more > 0 else [])
 
 
-    def _notice(state: str, task_id: str, runner: Any) -> None:
+    def _notice(kind: str, task_id: str, runner: Any) -> None:
         """A hint in Obsidian. An Obsidian that does not answer shows none."""
-        text = texts()["notice"].get(state)
+        text = texts()["notice"].get(kind)
         if text is None:
             return
         try:
@@ -1563,7 +1629,6 @@ Run: `uv run pytest tests/test_mirror.py tests/test_config_files.py` — Expecte
 
     def after_write(
         task_id: str,
-        state: str | None,
         *,
         root: Path,
         herdr: Herdr | None = None,
@@ -1573,14 +1638,15 @@ Run: `uv run pytest tests/test_mirror.py tests/test_config_files.py` — Expecte
         vault = vault_dir()
         if vault is None:
             return []
+        orders_dir = state_dir(root)
+        # The event, not the state: a progress note leaves a question open and asks nothing new.
+        newest = read_events(task_id, orders=orders_dir)[-1:]
         try:
-            orders_dir = state_dir(root)
-            agents = live_agents(herdr)
             writer = _Writer(vault, root.name)
             with mirror_lock(orders_dir.parent):
                 # Read under the lock: whoever writes last writes the newest state.
                 views = [
-                    v for v in all_views(orders_dir=orders_dir, agents=agents) if _problem(v) is None
+                    v for v in all_views(orders_dir=orders_dir, herdr=herdr) if _problem(v) is None
                 ]
                 mine = next((v for v in views if v.order.id == task_id), None)
                 if mine is None:
@@ -1590,7 +1656,8 @@ Run: `uv run pytest tests/test_mirror.py tests/test_config_files.py` — Expecte
                 writer.run(run, [v for v in views if run_label(v) == run])
             return writer.told()
         finally:
-            _notice(state or "", task_id, runner)
+            for event in newest:
+                _notice(event.kind, task_id, runner)
 
 
     def sync(*, root: Path, herdr: Herdr | None = None) -> dict[str, Any] | None:
@@ -1603,14 +1670,16 @@ Run: `uv run pytest tests/test_mirror.py tests/test_config_files.py` — Expecte
             if vault is None:
                 return None
             orders_dir = state_dir(root)
-            agents = live_agents(herdr)
             writer = _Writer(vault, root.name)
             names = texts()["names"]
             with mirror_lock(orders_dir.parent):
-                base = inside(vault, names["folder"], (names["base"],))
-                create_once(base, texts()["base"]["text"].lstrip())
+                try:
+                    base = inside(vault, names["folder"], (names["base"],))
+                    create_once(base, texts()["base"]["text"].lstrip())
+                except (VaultError, OSError) as exc:
+                    writer.warnings.append(f"board_failed: {exc}")
                 runs: dict[str, list[OrderView]] = {}
-                for view in all_views(orders_dir=orders_dir, agents=agents):
+                for view in all_views(orders_dir=orders_dir, herdr=herdr):
                     problem = _problem(view)
                     if problem is not None:
                         writer.warnings.append(problem)
@@ -1883,7 +1952,7 @@ Run: `uv run pytest tests/test_mirror_hooks.py tests/test_dispatch.py tests/test
     +    try:
     +        from lean_herdr.mirror.mirror import after_write
     +
-    +        warnings = after_write(result["task_id"], result.get("state"), root=root)
+    +        warnings = after_write(result["task_id"], root=root)
     +    except Exception as exc:  # noqa: BLE001 -- a note never holds up an order
     +        warnings = [f"mirror_failed: {exc}"]
     +    return {**result, "warnings": warnings} if warnings else result
@@ -2173,7 +2242,9 @@ prompt and grants: close its pane and run `lean-herdr workspace up`. Its answer 
 
 ### Step 3 — acceptance by hand (spec section 8, points 4 and 5)
 
-1. Open `Lean-Herdr/Läufe/Läufe.base` in Obsidian. The board shows the orders and no run note.
+1. Open `Lean-Herdr/Läufe/Läufe.base` in Obsidian. The view "Offen" shows the unfinished orders,
+   "Alle" every order, both newest first, neither a run note. Filter and sort of the views were not tried in
+   Obsidian before. If one is wrong, correct `[base]` in `de.toml`, delete the base and sync again.
 2. Give `orch` a small order through to the review, and one more that has to ask back. Compare the card
    with `lean-herdr overview` in the states `created`, `working`, `input-required` and `completed`; then
    cancel one order (`canceled`) and let one report a failure (`failed`). A question and a failure also show
