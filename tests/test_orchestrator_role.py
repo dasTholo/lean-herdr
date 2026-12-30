@@ -80,6 +80,15 @@ def test_roles_read_every_answer_uncut():
         assert "do not repeat a `--prereview` call only to read its answer" in text
 
 
+def test_roles_wait_in_the_background_under_claude_code_alone():
+    for path in ROLES:
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        assert "Under Claude Code pass every wait call `--timeout-ms 600000`" in text
+        assert "`run_in_background=true` on `ctx_shell`, then end your turn" in text
+        assert "fewer than 2 wait calls instead of 7, at most 6 instead of 40" in text
+        assert "pass every wait call `--timeout-ms 90000`" in text, "opencode keeps its pieces"
+
+
 def test_roles_send_the_human_to_the_vaults_own_file():
     for path in ROLES:
         text = " ".join(path.read_text(encoding="utf-8").split())

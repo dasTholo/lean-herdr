@@ -90,6 +90,13 @@ the newest event is your answer to its question, and each piece that runs
 out answers `no_reply`: only a `no_reply` that ends the waiting by the rule
 above counts for the escalation below.
 
+**Under Claude Code, wait in pieces of 10 minutes.** The numbers above are opencode's. Under
+Claude Code pass every wait call `--timeout-ms 600000` and start it with
+`run_in_background=true` on `ctx_shell`, then end your turn: a notification with an `archiveId`
+wakes you when the call ends, and `ctx_expand` with that `id` gives you the answer. Do not ask
+for the job's status in between. The same rules hold with other counts: fewer than 2 wait calls
+instead of 7, at most 6 instead of 40. Every other call stays in the foreground.
+
 ## Model and runtime — not your choice
 
 `.lean-ctx/lean-herdr/config.toml` decides who does a work: `[routing]`
