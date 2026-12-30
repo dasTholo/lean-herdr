@@ -56,6 +56,7 @@ from lean_herdr.settings import (
     workspace_settings,
 )
 from lean_herdr.workers.dispatch import LOG_COMMANDS
+from lean_herdr.workspace.envcheck import sandbox_warning
 from lean_herdr.workspace.templating import (
     LAYOUT,
     LOCK_PATH,
@@ -1025,11 +1026,13 @@ def workspace_check(*, root: Path | None = None, runner: Any = subprocess.run) -
     errors, data, auto = _config_errors(base)
     install, warnings = machine_report(base, data=data, overlay_auto=auto, runner=runner)
     templates, template_lines = _template_report(base)
+    sandbox = sandbox_warning(base)
     return {
         "ok": not errors,
         "root": str(base),
         "errors": errors,
         "warnings": warnings
+        + ([] if sandbox is None else [sandbox])
         + _role_warnings(base, data)
         + _claude_trust_warnings(base, data)
         + _layout_key_warnings(data)

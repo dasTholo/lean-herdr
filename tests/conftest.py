@@ -62,6 +62,12 @@ def no_management_key(monkeypatch):
     monkeypatch.delenv("OPENROUTER_MANAGEMENT_KEY", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def no_flatpak(monkeypatch):
+    """`workspace check` warns inside a Flatpak; the suite must pass in one all the same."""
+    monkeypatch.delenv("FLATPAK_ID", raising=False)
+
+
 @pytest.fixture
 def opencode_server(monkeypatch) -> Iterator[StubServer]:
     """opencode 2.0's server for one test: every port `opencode.free_port` draws leads to it.
