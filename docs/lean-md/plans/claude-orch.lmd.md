@@ -1295,9 +1295,13 @@ When this plan was written, `/home/tholo/Scripts/lean-herdr` carried uncommitted
 branch changes the last two, so the merge stops until they are gone. The human decides what happens to
 them. Neither stash, reset nor commit them unasked. For the decision:
 
-- `config.toml` sets `shares_reviewed_model = true` for the plan reviewer. Step 1 covers that.
-- `wt.toml` removes the `post-merge` hook that reinstalls lean-herdr, and the lock carries its hash.
-  Without the hook, reinstall by hand in step 4.
+- `config.toml` sets `shares_reviewed_model = true` for the plan reviewer. Step 1 covers that, so the edit
+  can go. Committed on `main`, it would conflict with step 2.
+- `wt.toml` lacks the `post-merge` hook that reinstalls lean-herdr, and the lock carries the hash of exactly
+  that file: an `init` of an older package wrote it, not a hand. Committed on `main`, it fails the
+  `pre-merge` tests, because the template still has the hook. Without the hook for good, the template has
+  to change too.
+- With the hook in place the merge reinstalls lean-herdr in the background. Let it finish before step 4.
 
 After that merge without a squash: every task commit passed its own review and stays. Once no pane runs
 in the worktree any more, remove it. Pushing stays with the human.
