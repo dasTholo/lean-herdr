@@ -12,6 +12,7 @@
       "Bash(git push:*)",
       "Bash(wt merge:*)",
       "Bash(wt step push:*)",
+      "Bash(lean-herdr plan adopt:*)",
       "Bash({{lean-herdr:lint}})",
       "Bash(uv run ruff format --check:*)",
       "mcp__lean-ctx__ctx_patch",

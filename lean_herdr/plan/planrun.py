@@ -64,9 +64,9 @@ def _round(orders: Sequence[Order], order: Order) -> int:
 
 
 def _planning(
-    orders: Sequence[Order], checks: Mapping[str, Sequence[dict[str, Any]]]
+    orders: Sequence[Order], checks: Mapping[str, Sequence[dict[str, Any]]], *, changed: bool
 ) -> dict[str, Any] | None:
-    """The plan and its review. None once the review said `result`.
+    """The plan and its review. None once the review said `result`, or the human approved it.
 
     Every plan step after the first carries the last plan order's `spec`: `dispatch order
     --step plan` needs `--spec`.
@@ -78,6 +78,9 @@ def _planning(
     stopped = _stopped(last)
     if stopped is not None:
         return stopped
+    if last.approved:
+        reason = {"escalate": True, "reason": "plan_changed", "task_id": last.id}
+        return reason if changed else None
     errors = list(checks.get(last.id, ()))
     if errors:
         if len(plans) >= 2 and checks.get(plans[-2].id):
@@ -170,11 +173,13 @@ def next_step(
     *,
     checks: Mapping[str, Sequence[dict[str, Any]]],
     merged: bool,
+    changed: bool = False,
 ) -> dict[str, Any]:
     """The next move of a plan run (spec section 6.4).
 
     `orders` are this plan's orders, oldest first. `checks` maps a completed plan order's
     id to the `plan check` errors at its `report done` head; an empty list is a clean plan.
+    `changed`: the plan on the branch is not the one the human approved (`adopt.plan_changed`).
     """
     if merged:
         return {"done": True}
@@ -192,7 +197,7 @@ def next_step(
         if order.step == "plan":
             answer["spec"] = order.spec
         return answer
-    answer = _planning(orders, checks)
+    answer = _planning(orders, checks, changed=changed)
     if answer is not None:
         return answer
     if plan is None:

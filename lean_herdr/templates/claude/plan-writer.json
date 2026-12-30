@@ -5,7 +5,8 @@
     "deny": [
       "Bash(git push:*)",
       "Bash(wt merge:*)",
-      "Bash(wt step push:*)"
+      "Bash(wt step push:*)",
+      "Bash(lean-herdr plan adopt:*)"
     ]
   }
 }

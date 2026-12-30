@@ -93,6 +93,42 @@ def test_new_worktree_is_created_at_repo_root_and_opens_no_workspace(h, monkeypa
     assert not proc.called_with("worktree", "open"), "wt switch alone makes the tree (M7)"
 
 
+@pytest.mark.parametrize("branch", ["feat-x", "plan/Old/x"])
+def test_a_leftover_branch_of_no_plan_stays_refused(h, monkeypatch, branch):
+    """Its old commits must not become the base of a new task."""
+    herdr, proc = h
+    proc.replies = {("worktree", "list"): EMPTY_LISTING}
+    monkeypatch.setattr("lean_herdr.adapters.worktree.shutil.which", lambda _b: "/usr/bin/wt")
+    calls: list[list[str]] = []
+
+    def runner(cmd, **kwargs):
+        calls.append(list(cmd))
+        return Completed(returncode=1, stderr=f"Branch {branch} already exists")
+
+    with pytest.raises(WorktrunkMissing, match="returned no path"):
+        ensure_worktree(branch, herdr=herdr, cwd="/repo", runner=runner)
+    assert [call[:4] for call in calls] == [["wt", "switch", "--create", branch]]
+
+
+def test_the_branch_of_a_plan_gets_a_worktree_and_is_not_made_anew(h, monkeypatch):
+    """`plan/<slug>` of an approved plan: `wt switch --create` refuses a branch that is there."""
+    herdr, proc = h
+    proc.replies = {("worktree", "list"): EMPTY_LISTING}
+    monkeypatch.setattr("lean_herdr.adapters.worktree.shutil.which", lambda _b: "/usr/bin/wt")
+    calls: list[list[str]] = []
+
+    def runner(cmd, **kwargs):
+        calls.append(list(cmd))
+        return Completed(stdout=json.dumps({"path": "/repo.plan-shop"}) if cmd[0] == "wt" else "")
+
+    target = ensure_worktree("plan/shop", herdr=herdr, cwd="/repo", runner=runner)
+    assert target == Path("/repo.plan-shop")
+    assert calls == [
+        ["git", "show-ref", "--verify", "--quiet", "refs/heads/plan/shop"],
+        ["wt", "switch", "plan/shop", "--no-cd", "--format", "json", "--yes"],
+    ]
+
+
 def test_without_wt_it_is_a_clear_error(h, monkeypatch):
     herdr, proc = h
     proc.replies = {("worktree", "list"): EMPTY_LISTING}

@@ -261,6 +261,12 @@ Three instructions from the human switch you into it:
 
 A single task without a plan runs as before. One plan per session.
 
+"Run plan `<slug>`" may name a plan the human wrote and approved without you. You get the slug
+alone: the approval stands in the order log, and `plan next` starts at task 1, without a plan
+order and without a plan review. `reason: plan_changed` means the plan on the branch is no longer
+the approved one: escalate, and order no new plan. You never run `lean-herdr plan adopt`: only the
+human or their planning session approves a plan.
+
 You count nothing yourself: the order log is the state, and one call names the next step.
 The loop is not polling — every turn of it waits inside `dispatch --await`.
 

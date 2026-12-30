@@ -71,6 +71,20 @@ A spec becomes a plan, and the plan runs task by task, serially, on one branch `
 nothing. Two failed checks or two rejections in a row end in an escalation. Every worker
 fetches its brief with `lean-herdr plan brief --task o-…`.
 
+A plan you wrote yourself, or in a planning session of your own, needs neither step 2 nor step 3.
+Commit it on `plan/<slug>`, approve it, and tell the orchestrator "Run plan `<slug>`":
+
+    lean-herdr plan adopt <slug> --spec docs/specs/<…>.md
+
+The approval goes into the order log as a completed plan order, and `plan next` starts at task 1. It
+is refused while the branch or the plan on it is missing (`no_branch`, `no_plan`), `plan check` finds
+errors (`check_failed`, with the errors), `main` does not carry the spec (`no_spec`), the slug has
+other orders than approvals (`orders_exist`) or `main` already carries the plan (`plan_merged`). When
+the plan on the branch changes before task 1 is ordered, `plan next` escalates with `plan_changed`: put
+the approved version back, or approve the new one with the same command; the newest approval counts.
+Only you run this command: the role prompts and the permissions of every agent forbid it. A Claude deny
+rule covers the Bash tool; for a command through ctx_shell only the role prompt holds.
+
 ### Dialogs in worker panes
 
 A worker waits for nobody at the keyboard. Claude Code asks whether to trust a folder the
@@ -221,6 +235,7 @@ report still succeeds. A plan run reads them:
     lean-herdr plan check <slug>          # the committed plan against the rules
     lean-herdr plan next <slug>           # the next step, one JSON line
     lean-herdr plan show <slug>           # every task with its state, rounds and orders
+    lean-herdr plan adopt <slug> --spec <path>   # yours alone: approve a finished plan
     lean-herdr plan brief --task o-…      # plain text: what a worker works from
 
 The state of every order at once, a damaged one beside the others, is one JSON line. It writes

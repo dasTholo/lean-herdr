@@ -27,7 +27,8 @@
       "mcp__lean-ctx__ctx_execute",
       "Bash(herdr agent:*)",
       "Bash(herdr pane:*)",
-      "Bash(git push:*)"
+      "Bash(git push:*)",
+      "Bash(lean-herdr plan adopt:*)"
     ]
   }
 }

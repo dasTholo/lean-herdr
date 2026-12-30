@@ -242,6 +242,24 @@ def test_no_role_reads_the_archive_of_finished_orders(path):
 
 
 @pytest.mark.parametrize("path", [*(ROLES / f"{name}.md" for name in ALL_ROLES), LITE], ids=str)
+def test_no_role_approves_a_plan(path):
+    text = " ".join(path.read_text(encoding="utf-8").split())
+    assert (
+        "You never run `lean-herdr plan adopt`: only the human or their planning session "
+        "approves a plan."
+    ) in text
+
+
+def test_orchestrator_knows_a_plan_the_human_approved():
+    text = _text("orchestrator")
+    for part in (
+        "You get the slug alone: the approval stands in the order log, and `plan next` starts at task 1",
+        "`reason: plan_changed` means the plan on the branch is no longer the approved one: escalate",
+    ):
+        assert part in text, part
+
+
+@pytest.mark.parametrize("path", [*(ROLES / f"{name}.md" for name in ALL_ROLES), LITE], ids=str)
 def test_every_role_leaves_the_board_to_lean_herdr(path):
     text = " ".join(path.read_text(encoding="utf-8").split())
     assert "mirrors" not in text and "`interrupted`" not in text

@@ -1,4 +1,4 @@
-"""`lean-herdr plan check | next | show | brief` -- a plan run as the orchestrator and its workers see it.
+"""`lean-herdr plan check | next | show | adopt | brief` -- a plan run as the orchestrator and its workers see it.
 
 One JSON line with `ok`, exit ALWAYS 0, like `dispatch` and `report`: the orchestrator reads
 `ok`, not the exit code. What comes next is `planrun`'s decision; this module reads the log,
@@ -20,10 +20,11 @@ from typing import Any
 
 from lean_herdr.adapters.bus import BusError, canonical_root
 from lean_herdr.adapters.worktree import find_worktree
-from lean_herdr.orders.ordercmd import refreshed
+from lean_herdr.orders.ordercmd import refreshed, written
 from lean_herdr.orders.orderlog import OrderLogError, read_events, state_dir, task_ids
 from lean_herdr.orders.orders import PLAN_SLUG_RE, Order, fold
 from lean_herdr.orders.report import order_text
+from lean_herdr.plan.adopt import adopt, plan_changed
 from lean_herdr.plan.plan import (
     Plan,
     PlanError,
@@ -46,7 +47,7 @@ from lean_herdr.settings import (
 )
 from lean_herdr.workers.dispatch import UsageError, _Parser
 
-SUBCOMMANDS = ("check", "next", "show", "brief")
+SUBCOMMANDS = ("check", "next", "show", "adopt", "brief")
 
 #: One brief per step, rendered whole in the worker's worktree (spec section 4).
 BRIEFS_DIR = Path(".lean-ctx") / "lean-herdr" / "briefs"
@@ -288,13 +289,13 @@ def _checks(
 
     A plan order a completed plan-review follows is not checked again: that review was only
     dispatched after a clean check, and today's `[routing]`, lean-md or branch tip must not
-    reopen a plan already under way.
+    reopen a plan already under way. Neither is one the human approved: `plan adopt` checked it.
     """
     checks: dict[str, list[dict[str, Any]]] = {}
     for position, order in enumerate(orders):
         if order.step != "plan" or order.state != "completed":
             continue
-        if any(
+        if order.approved or any(
             later.step == "plan-review" and later.state == "completed"
             for later in orders[position + 1 :]
         ):
@@ -327,6 +328,7 @@ def next_answer(
         return {"ok": True, **next_step(None, orders, checks={}, merged=True)}, None
     try:
         checks = _checks(root, slug, data, orders, runner=runner)
+        changed = plan_changed(root, slug, orders, runner=runner)
     except PlanError as exc:
         return {"ok": False, "error": str(exc)}, None
     plan: Plan | None
@@ -336,7 +338,8 @@ def next_answer(
         if not str(exc).startswith("no_plan:"):
             return {"ok": False, "error": str(exc)}, None
         plan = None
-    return {"ok": True, **next_step(plan, orders, checks=checks, merged=False)}, plan
+    step = next_step(plan, orders, checks=checks, merged=False, changed=changed)
+    return {"ok": True, **step}, plan
 
 
 def next_result(
@@ -390,10 +393,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="the plan: docs/lean-md/plans/<slug>.lmd.md on plan/<slug>",
     )
     p.add_argument("--task", default=None, help="brief: the order id")
+    p.add_argument("--spec", default=None, help="adopt: the spec of the plan, as main carries it")
     return p
 
 
 def missing_flags(args: argparse.Namespace) -> str | None:
+    if args.spec is not None and args.command != "adopt":
+        return f"{args.command} does not take --spec"
     if args.command == "brief":
         if args.slug is not None:
             return "brief takes --task, not a slug"
@@ -404,6 +410,8 @@ def missing_flags(args: argparse.Namespace) -> str | None:
         return f"{args.command} needs a slug"
     if not PLAN_SLUG_RE.fullmatch(args.slug):
         return f"{args.slug!r} is no plan slug ({PLAN_SLUG_RE.pattern})"
+    if args.command == "adopt" and not args.spec:
+        return "adopt needs --spec"
     return None
 
 
@@ -422,11 +430,16 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
     if args.command == "next":
         result = next_result(root, args.slug, data, orders_dir=state_dir(root))
         return refreshed(result, root=root, only=args.slug)
+    if args.command == "adopt":
+        orders_dir = state_dir(root)
+        orders = plan_orders(args.slug, orders_dir=orders_dir)
+        result = adopt(root, args.slug, args.spec, data, orders, orders_dir=orders_dir)
+        return written(result, root=root)
     return show_result(root, args.slug, data, orders_dir=state_dir(root))
 
 
 def main(argv: list[str] | None = None) -> int:
-    """`check`, `next`, `show`: one JSON line on stdout, exit ALWAYS 0. `brief`: see brief_main."""
+    """`check`, `next`, `show`, `adopt`: one JSON line on stdout, exit ALWAYS 0. `brief`: see brief_main."""
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments[:1] == ["brief"]:
         return brief_main(arguments)

@@ -1,0 +1,207 @@
+"""`lean-herdr plan adopt`: an approved plan starts at task 1. Git is real here."""
+
+import json
+import subprocess
+
+import pytest
+
+from lean_herdr.board.overview import view_of
+from lean_herdr.orders.orderlog import read_events, state_dir, task_ids
+from lean_herdr.orders.orders import fold
+from lean_herdr.plan import plancmd
+from lean_herdr.plan.adopt import HUMAN, adopt
+from lean_herdr.plan.plancmd import main, next_result, plan_orders, show_result
+from tests.gitrepo import SPEC, GitRepo
+from tests.test_plancmd import PLAN_FILE, order
+
+TASK_1 = {"ok": True, "step": "implement", "task": 1, "work": "implement", "round": 1}
+
+
+@pytest.fixture
+def repo(tmp_path):
+    return GitRepo(tmp_path / "repo")
+
+
+@pytest.fixture
+def log(tmp_path):
+    return tmp_path / "orders"
+
+
+def approve(repo, log, spec=SPEC):
+    orders = plan_orders("shop", orders_dir=log)
+    return adopt(repo.root, "shop", spec, {}, orders, orders_dir=log, runner=repo)
+
+
+def following(repo, log):
+    return next_result(repo.root, "shop", {}, orders_dir=log, runner=repo)
+
+
+def test_an_approved_plan_starts_at_task_1(repo, log):
+    head = repo.git("rev-parse", "plan/shop")
+    answer = approve(repo, log)
+    (task_id,) = task_ids(orders=log)
+    assert answer == {"ok": True, "task_id": task_id, "slug": "shop", "spec": SPEC, "head": head}
+    assert following(repo, log) == TASK_1
+    approval = fold(read_events(task_id, orders=log))
+    assert approval.approved is True and approval.state == "completed"
+    assert (approval.from_agent, approval.to_agent) == (HUMAN, HUMAN)
+    assert (approval.step, approval.spec, approval.done_head) == ("plan", SPEC, head)
+
+
+def test_the_approval_is_shown_like_any_other_order(repo, log):
+    task_id = approve(repo, log)["task_id"]
+    shown = show_result(repo.root, "shop", {}, orders_dir=log, runner=repo)
+    assert shown["planning"] == [{"task_id": task_id, "step": "plan", "state": "completed"}]
+    row = view_of(task_id, orders_dir=log, agents=frozenset()).row
+    assert (row["run"], row["step"], row["to_agent"]) == ("shop", "plan", HUMAN)
+    assert (row["state"], row["verdict"]) == ("completed", None)
+
+
+def test_an_approved_plan_is_not_checked_again(repo, log):
+    """The board asks `plan next` with every pass: one call of lean-md has to do."""
+    approve(repo, log)
+    calls = []
+
+    def counting(cmd, **kwargs):
+        calls.append(cmd[0])
+        return repo(cmd, **kwargs)
+
+    assert next_result(repo.root, "shop", {}, orders_dir=log, runner=counting) == TASK_1
+    assert calls.count("lean-md") == 1
+
+
+def test_a_plan_order_of_an_agent_is_no_approval(repo, log):
+    order(log, "o-1", "plan", spec=SPEC, done=repo.git("rev-parse", "plan/shop"))
+    assert following(repo, log) == {"ok": True, "step": "plan-review", "work": "plan-review"}
+
+
+def refusal(repo, log, code, spec=SPEC):
+    before = task_ids(orders=log)
+    answer = approve(repo, log, spec)
+    assert answer["ok"] is False and answer["error"].startswith(f"{code}: "), answer
+    assert task_ids(orders=log) == before, "a refusal writes nothing"
+    return answer
+
+
+def test_without_the_branch_or_the_plan_there_is_nothing_to_approve(repo, log):
+    repo.on_branch(PLAN_FILE, None)
+    refusal(repo, log, "no_plan")
+    repo.git("branch", "-D", "plan/shop")
+    refusal(repo, log, "no_branch")
+
+
+def test_the_errors_of_plan_check_stand_in_the_answer(repo, log):
+    repo.on_branch(PLAN_FILE, "broken")
+    answer = refusal(repo, log, "check_failed")
+    assert [error["kind"] for error in answer["errors"]] == ["unknown_macro"]
+
+
+@pytest.mark.parametrize("spec", ["docs/specs/other.md", "docs/specs", "/etc/hostname"])
+def test_the_spec_has_to_be_a_file_on_main(repo, log, spec):
+    repo.on_branch("docs/specs/other.md", "only on the branch")
+    refusal(repo, log, "no_spec", spec)
+
+
+@pytest.mark.parametrize("step", ["plan", "implement"])
+def test_a_slug_with_other_orders_is_refused(repo, log, step):
+    approve(repo, log)
+    order(log, "o-zzzzzzzzz-1", step, task="1" if step == "implement" else None)
+    assert refusal(repo, log, "orders_exist")["task_ids"] == ["o-zzzzzzzzz-1"]
+
+
+def test_a_merged_plan_is_refused(repo, log):
+    repo.git("merge", "-q", "--ff-only", "plan/shop")
+    refusal(repo, log, "plan_merged")
+
+
+def test_a_plan_that_changes_before_task_1_escalates(repo, log):
+    task_id = approve(repo, log)["task_id"]
+    repo.on_branch("notes.md", "another file")
+    assert following(repo, log) == TASK_1, "only the plan counts"
+    repo.on_branch(PLAN_FILE, "clean, but another text")
+    escalation = {"escalate": True, "reason": "plan_changed", "task_id": task_id}
+    assert following(repo, log) == {"ok": True, **escalation}
+    repo.on_branch(PLAN_FILE, "clean")
+    assert following(repo, log) == TASK_1
+
+
+def test_a_changed_plan_can_be_approved_again(repo, log):
+    first = approve(repo, log)
+    repo.on_branch(PLAN_FILE, "clean, but another text")
+    assert following(repo, log)["reason"] == "plan_changed"
+    second = approve(repo, log)
+    assert second["ok"] is True and second["head"] != first["head"]
+    assert following(repo, log) == TASK_1
+    repo.on_branch(PLAN_FILE, "clean")
+    answer = following(repo, log)
+    assert (answer["reason"], answer["task_id"]) == ("plan_changed", second["task_id"])
+
+
+@pytest.mark.parametrize("late", [0, 1])
+def test_a_plan_git_cannot_read_is_an_error_and_no_change(repo, log, late):
+    """The plan on the branch and the approved one are read; either call may hang."""
+    head = approve(repo, log)["head"]
+    hanging = ["git", "show", f"{('plan/shop', head)[late]}:{PLAN_FILE}"]
+
+    def runner(cmd, **kwargs):
+        if cmd == hanging:
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        return repo(cmd, **kwargs)
+
+    answer = next_result(repo.root, "shop", {}, orders_dir=log, runner=runner)
+    assert answer["ok"] is False and answer["error"].startswith("git_failed: ")
+
+
+def test_once_task_1_is_ordered_a_changed_plan_goes_on(repo, log):
+    approve(repo, log)
+    head = repo.on_branch(PLAN_FILE, "clean, but another text")
+    order(log, "o-zzzzzzzzz-1", "implement", task="1", start=head, done=head)
+    answer = following(repo, log)
+    assert (answer["step"], answer["task"]) == ("review", 1)
+
+
+def test_an_approved_plan_that_is_gone_is_no_plan(repo, log):
+    approve(repo, log)
+    repo.on_branch(PLAN_FILE, None)
+    assert following(repo, log) == {"ok": True, "escalate": True, "reason": "no_plan"}
+
+
+@pytest.fixture
+def say(repo, monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("LEAN_CTX_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(plancmd, "canonical_root", lambda cwd=None: repo.root)
+
+    def run(*argv):
+        assert main(list(argv)) == 0
+        return json.loads(capsys.readouterr().out)
+
+    return run
+
+
+@pytest.mark.parametrize(
+    ("argv", "error"),
+    [
+        (("adopt", "shop"), "adopt needs --spec"),
+        (("adopt", "--spec", SPEC), "adopt needs a slug"),
+        (("next", "shop", "--spec", SPEC), "next does not take --spec"),
+        (("adopt", "shop", "--spec", SPEC, "--task", "o-1"), "adopt does not take --task"),
+    ],
+)
+def test_a_wrong_call_is_a_usage_error(say, argv, error):
+    assert say(*argv) == {"ok": False, "error": f"usage_error: {error}"}
+
+
+def test_the_command_writes_the_log_and_reaches_the_board(repo, say, monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        "lean_herdr.board.hooks.after_write",
+        lambda task_id, *, root: (seen.append(task_id), ["w"])[1],
+    )
+    monkeypatch.setattr(
+        plancmd, "adopt", lambda *args, **kwargs: adopt(*args, **{**kwargs, "runner": repo})
+    )
+    answer = say("adopt", "shop", "--spec", SPEC)
+    assert answer["ok"] is True and answer["warnings"] == ["w"]
+    assert seen == [answer["task_id"]] == task_ids(orders=state_dir(repo.root))
+    assert say("adopt", "shop", "--spec", "docs/specs/other.md")["error"].startswith("no_spec: ")
+    assert len(seen) == 1, "a refusal reaches no board"

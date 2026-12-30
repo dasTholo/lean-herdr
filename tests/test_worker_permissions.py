@@ -67,6 +67,8 @@ LEAN_CTX_ALL = "mcp__lean-ctx__*"
 #: What stays a human gesture, whatever a role may otherwise run (plan spec 5.3).
 PUSH_AND_MERGE = ("Bash(git push:*)", "Bash(wt merge:*)", "Bash(wt step push:*)")
 
+#: Approving a plan is the human's, or their planning session's.
+ADOPT = "Bash(lean-herdr plan adopt:*)"
 #: What the orchestrator may run of herdr: find the worktree, set `esc=`.
 ORCHESTRATOR_HERDR = (
     "herdr worktree list *",
@@ -542,8 +544,27 @@ def test_the_claude_orchestrator_writes_nothing(gate_root):
         assert rule in denied, f"claude/orchestrator.json does not deny {rule}"
 
 
-def test_the_claude_builder_blocks_push_and_merge_and_nothing_else(gate_root):
-    assert claude_rules("builder", "deny", gate_root) == list(PUSH_AND_MERGE)
+def test_the_claude_builder_blocks_push_merge_and_approval_and_nothing_else(gate_root):
+    assert claude_rules("builder", "deny", gate_root) == [*PUSH_AND_MERGE, ADOPT]
+
+
+@pytest.mark.parametrize("role", CLAUDE_ROLES)
+def test_no_claude_role_may_approve_a_plan(role, gate_root):
+    assert ADOPT in claude_rules(role, "deny", gate_root), f"claude/{role}.json"
+    assert ADOPT not in claude_allow(gate_root)
+
+
+def test_the_lite_role_may_not_approve_a_plan_either():
+    """This repository's own cheap role; `init` does not ship it."""
+    path = ROOT / ".lean-ctx" / "lean-herdr" / "claude" / "lite.json"
+    assert ADOPT in json.loads(path.read_text(encoding="utf-8"))["permissions"]["deny"]
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_every_opencode_role_names_the_approval_as_denied(role, gate_root):
+    rule = {"action": "shell", "resource": "lean-herdr plan adopt *", "effect": "deny"}
+    assert rule in rules(role, gate_root), role
+    assert not may(role, "lean-herdr plan adopt shop --spec docs/specs/x.md", gate_root), role
 
 
 @pytest.mark.parametrize("role", WORKERS)

@@ -38,6 +38,9 @@
   // opencode gates an MCP tool by its own name. `ctx_shell` stays open -- a reading
   // role needs it, and lean-ctx's shell allowlist is not per role.
   //
+  // `lean-herdr plan adopt` approves a plan. That is the human's: every role names it
+  // as denied, so a wider `lean-herdr` rule before it cannot open it by accident.
+  //
   // A pattern ending in ` *` also matches the bare command; one without a space
   // before the `*` (`git status*`) matches as written.
   "agents": {
@@ -73,6 +76,7 @@
         {"action": "shell", "resource": "wt *", "effect": "allow"},
         {"action": "shell", "resource": "git status*", "effect": "allow"},
         {"action": "shell", "resource": "git log*", "effect": "allow"},
+        {"action": "shell", "resource": "lean-herdr plan adopt *", "effect": "deny"},
         {"action": "external_directory", "resource": "*", "effect": "deny"}
       ]
     },
@@ -117,6 +121,7 @@
         {"action": "shell", "resource": "git diff*", "effect": "allow"},
         {"action": "shell", "resource": "git status*", "effect": "allow"},
         {"action": "shell", "resource": "wt step commit *", "effect": "allow"},
+        {"action": "shell", "resource": "lean-herdr plan adopt *", "effect": "deny"},
         {"action": "external_directory", "resource": "*", "effect": "deny"}
       ]
     },
@@ -154,6 +159,7 @@
         {"action": "shell", "resource": "uv run ty check*", "effect": "allow"},
         {"action": "shell", "resource": "uv run ruff check", "effect": "allow"},
         {"action": "shell", "resource": "uv run ruff format --check*", "effect": "allow"},
+        {"action": "shell", "resource": "lean-herdr plan adopt *", "effect": "deny"},
         {"action": "external_directory", "resource": "*", "effect": "deny"}
       ]
     },
@@ -186,6 +192,7 @@
         {"action": "shell", "resource": "git log*", "effect": "allow"},
         {"action": "shell", "resource": "git status*", "effect": "allow"},
         {"action": "shell", "resource": "wt step commit *", "effect": "allow"},
+        {"action": "shell", "resource": "lean-herdr plan adopt *", "effect": "deny"},
         {"action": "external_directory", "resource": "*", "effect": "deny"}
       ]
     },
@@ -218,6 +225,7 @@
         {"action": "shell", "resource": "git show*", "effect": "allow"},
         {"action": "shell", "resource": "git status*", "effect": "allow"},
         {"action": "shell", "resource": "wt step diff *", "effect": "allow"},
+        {"action": "shell", "resource": "lean-herdr plan adopt *", "effect": "deny"},
         {"action": "external_directory", "resource": "*", "effect": "deny"}
       ]
     }

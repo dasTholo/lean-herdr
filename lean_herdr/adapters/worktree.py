@@ -15,8 +15,10 @@ from pathlib import Path
 from typing import Any
 
 from lean_herdr.adapters.herdr import Herdr
+from lean_herdr.orders.orders import PLAN_SLUG_RE
 
 WT_TIMEOUT_S = 120.0
+GIT_TIMEOUT_S = 5.0
 
 #: Per role, the files a worker needs from the main checkout that git does not carry into a
 #: worktree (spec B). `workspace init` writes it from templates/worktree-files.toml.
@@ -45,9 +47,17 @@ def find_worktree(worktree_list: dict[str, Any], branch: str) -> dict[str, Any] 
 
 
 def wt_switch(
-    branch: str, *, cwd: str | Path, runner: Any = subprocess.run, base: str = "@"
+    branch: str,
+    *,
+    cwd: str | Path,
+    runner: Any = subprocess.run,
+    base: str = "@",
+    create: bool = True,
 ) -> Path | None:
     """`wt switch --create <branch> --base <base> --no-cd --format json --yes` → .path.
+
+    `create=False` leaves `--create` and `--base` out: a worktree for a branch that is there.
+    `wt` refuses `--create` for such a branch (measured 2026-12-30: exit 1, no output).
 
     `--no-cd` because the script doesn't change directory; `--yes` because no
     human is sitting at the approval prompt. `base` defaults to `@` (the
@@ -78,20 +88,10 @@ def wt_switch(
     """
     if shutil.which("wt") is None:
         raise WorktrunkMissing("wt is not installed")
+    target = ["--create", branch, "--base", base] if create else [branch]
     try:
         proc = runner(
-            [
-                "wt",
-                "switch",
-                "--create",
-                branch,
-                "--base",
-                base,
-                "--no-cd",
-                "--format",
-                "json",
-                "--yes",
-            ],
+            ["wt", "switch", *target, "--no-cd", "--format", "json", "--yes"],
             cwd=str(cwd),
             capture_output=True,
             text=True,
@@ -107,21 +107,41 @@ def wt_switch(
     return Path(path) if path else None
 
 
+def branch_exists(branch: str, *, cwd: str | Path, runner: Any = subprocess.run) -> bool:
+    """Whether the repository has a local branch of this name. False when git gives no answer."""
+    try:
+        proc = runner(
+            ["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"],
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT_S,
+        )
+    except OSError, subprocess.SubprocessError:
+        return False
+    return proc.returncode == 0
+
+
 def ensure_worktree(
     branch: str, *, herdr: Herdr, cwd: str | Path, runner: Any = subprocess.run
 ) -> Path:
     """The branch's worktree path -- reuse an existing one, otherwise create it.
 
     Herdr first: `worktree list` names a tree `wt switch` made too (M6), then worktrunk
-    creates one. No workspace: the pane lands in the run's workspace (spec A 1), and the
-    worktree is only its cwd.
+    creates one. A branch `plan/<slug>` that is there, an approved plan's, is opened as it is.
+    Every other branch that is there stays refused by `wt switch --create`: old commits must
+    not become the base of a new task unseen. No workspace: the pane lands in the run's
+    workspace (spec A 1), and the worktree is only its cwd.
     """
     listing = herdr.worktree_list(cwd)
     repo_root = repo_root_from(listing) or Path(cwd)
     existing = find_worktree(listing, branch)
     if existing and existing.get("path"):
         return Path(existing["path"])
-    path = wt_switch(branch, cwd=repo_root, runner=runner)
+    prefix, _, slug = branch.partition("/")
+    of_plan = prefix == "plan" and PLAN_SLUG_RE.fullmatch(slug) is not None
+    there = of_plan and branch_exists(branch, cwd=repo_root, runner=runner)
+    path = wt_switch(branch, cwd=repo_root, runner=runner, create=not there)
     if path is None:
         raise WorktrunkMissing(f"wt switch returned no path for {branch}")
     return path

@@ -100,6 +100,8 @@ class Order:
     step: str | None = None
     plan_task: str | None = None
     spec: str | None = None
+    #: A plan order nobody worked on: the human approved the plan (`lean-herdr plan adopt`).
+    approved: bool = False
 
     #: `head` of the first `working` event -- the one that moves the order out of
     #: `created` -- None when that event carried none (or no commit id). `head` and
@@ -169,6 +171,7 @@ def _apply(order: Order, event: Event) -> Order:
             step=_text(event.payload.get("step")),
             plan_task=_text(event.payload.get("plan_task")),
             spec=_text(event.payload.get("spec")),
+            approved=event.payload.get("approved") is True,
             state=_STATE_OF["created"],
             messages=messages,
         )
