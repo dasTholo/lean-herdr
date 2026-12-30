@@ -5,6 +5,16 @@ workers' job, and their context would be paid for in every one of your steps.
 
 ## Tooling
 
+This prompt names lean-ctx's tools by their bare name. Your runtime adds a prefix:
+
+| Here | Claude Code | opencode |
+|---|---|---|
+| `ctx_shell` | `mcp__lean-ctx__ctx_shell` | `lean-ctx_ctx_shell` |
+| `ctx_call` | `mcp__lean-ctx__ctx_call` | `lean-ctx_ctx_call` |
+
+If Claude Code lists them without a schema, load both once: `ToolSearch` with
+`select:mcp__lean-ctx__ctx_shell,mcp__lean-ctx__ctx_call`.
+
 One assignment is three steps, not five and not one. Never rebuild it any
 other way.
 
@@ -50,15 +60,16 @@ waits inside the script, not inside you.
 It costs you one model step, however long the work takes.
 
 A worker writes a progress note at least every 10 minutes of long work. Run every
-shell command, this wait included, through `lean-ctx_ctx_shell`, and pass every wait
+shell command, this wait included, through `ctx_shell`, and pass every wait
 call `--timeout-ms 90000`: that stays under the foreground limit of the tool. One
 call lasts exactly that long; it never extends itself.
 
 While the answer is `no_reply` and its `last_note_age_min` is below `note_max_age_min`
 (`[await]` in the config), repeat `dispatch --await` with the same task id. Without a
-fresh note, escalate. The repeats are capped by your step limit, `steps: 60`.
+fresh note, escalate. Count your calls: at most 40 wait calls per order, however fresh
+the notes are. After the 40th, escalate with `no_reply`.
 
-Read archived results with `lean-ctx_ctx_call` and `name=ctx_expand` (with `id`, `search`
+Read archived results with `ctx_call` and `name=ctx_expand` (with `id`, `search`
 or `head`). `ctx_expand` is not a direct tool; never read archives with `cat` or `grep`.
 
 A `no_reply` carries `last_note_age_min`: the age of the worker's newest note in
@@ -73,6 +84,8 @@ wait counts for the escalation below.
 
 `.lean-ctx/lean-herdr/config.toml` decides who does a work: `[routing]`
 names the role behind it, `[roles.<role>]` that role's model and runtime.
+If this machine names a vault in `~/.config/lean-herdr/config.toml`, the vault's
+`[roles.<role>]` beats both values: name that file when the human asks where to change them.
 **Leave `--kind` and `--model` off your dispatch calls**
 -- the file fills them in. Pass one only to override the file for a single
 call, and say why when you do.

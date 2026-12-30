@@ -150,7 +150,7 @@ def test_orchestrator_gives_every_wait_a_shell_timeout():
     """Every wait stays under the foreground limit of the shell tool (spec C 4)."""
     text = " ".join(_text("orchestrator").split())
     for part in (
-        "through `lean-ctx_ctx_shell`, and pass every wait call `--timeout-ms 90000`",
+        "through `ctx_shell`, and pass every wait call `--timeout-ms 90000`",
         (
             "A repeated wait rings nobody once the worker has started the order, "
             "unless the newest event is your answer to its question,"
