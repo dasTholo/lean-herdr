@@ -346,12 +346,16 @@ repository, by the name of its directory:
     archive = "Project/Archive.md"      # read for its ids alone
     solo = "Project/Single orders.md"   # written whole by lean-herdr
 
-All three keys are required, and all three paths lie in the vault. A repository without a table has
+All three keys are required, and all three paths lie in the vault. Create the archive note before you
+enter the table; it may be empty. While it is missing, every pass warns (`ids_unreadable`) and `board
+add` refuses. A repository without a table has
 no board, and that is no error. A run names its tasks in the frontmatter of its spec, as `main`
 carries it: `tasks: [b-12, e-5]`. When it names none, or one the todo does not have, the answers about
 that run say so (`no_tasks`, `unknown_task`): a write to one of its orders, `plan next` and `dispatch
 close`. A run that cannot be read is `run_unknown`: its cards keep their column and the lines below
-them until it can be read, and `board show` and `board move` refuse such a task.
+them until it can be read, and `board show` and `board move` refuse such a task. That includes every
+run a pass did not get to: it waits at most four seconds for git and lean-md, all runs together. An
+order whose log is damaged is left out, and every pass says so (`order_damaged`).
 
 The id field counts only at the end of the task's line, among its fields: nothing but other fields,
 tags and a block link may follow it. A task line that names an id with other text behind it is no card

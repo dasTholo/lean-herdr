@@ -1,18 +1,22 @@
 """`lean-herdr board`: one pass from the log to the todo, and the four commands."""
 
 import json
+import subprocess
 from datetime import datetime
 
 import pytest
 
 from lean_herdr.board import board as module
-from lean_herdr.board import memory
+from lean_herdr.board import memory, vaultfs
 from lean_herdr.board.board import run_board
 from lean_herdr.board.columns import ACCEPTANCE, DONE, DROPPED, OPEN, PREPUSH, WORKING, title
+from lean_herdr.board.overview import AGENTS_TIMEOUT_S
+from lean_herdr.board.runs import RUNS_TIMEOUT_S
 from lean_herdr.board.texts import texts
 from lean_herdr.board.todo import Todo
 from lean_herdr.orders.orderlog import state_dir
 from tests.doubles import which_stub, write_vault
+from tests.gitrepo import GitRepo
 from tests.test_plancmd import CLEAN, PLAN_FILE, Repo, order
 
 SPEC = "docs/specs/shop-design.md"
@@ -124,6 +128,85 @@ def test_a_run_that_cannot_be_read_is_told_by_a_pass_over_all(root):
         assert answer is not None
         told = [w for w in answer.get("warnings", []) if w.startswith("run_unknown: shop: ")]
         assert len(told) == count, only
+
+
+def test_a_pass_that_runs_out_of_time_moves_nothing(root, todo):
+    """The spec could not be read, so the run may be about any card."""
+    order(state_dir(root), "o-1", "plan", spec=SPEC)
+    assert run_board(root=root, runner=git()) is not None
+    text = todo.read_text(encoding="utf-8")
+    assert cards(todo)["b-1"].mark == WORKING
+
+    def hangs(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    act = module.move_card("b-1", "open", "x")
+    answer = run_board(act, root=root, runner=hangs)
+    assert answer is not None and answer["error"] == "run_unknown: b-1"
+    late = "run_unknown: shop: git and lean-md took longer than 4 s"
+    assert (answer["moved"], answer["warnings"]) == ([], [late])
+    assert todo.read_text(encoding="utf-8") == text
+
+
+@pytest.mark.parametrize("only", [None, "", "shop"])
+def test_a_damaged_order_is_told_and_hides_no_other(root, todo, only):
+    order(state_dir(root), "o-1", "plan", spec=SPEC)
+    order(state_dir(root), "o-2", "plan", plan="other")
+    (event,) = (state_dir(root) / "o-2" / "events").glob("*.json")
+    event.write_bytes(event.read_bytes() + b" ")
+    answer = run_board(root=root, only=only, runner=git("[b-1]"))
+    assert answer is not None and answer["warnings"] == ["order_damaged: o-2"]
+    assert cards(todo)["b-1"].mark == WORKING
+
+
+def test_an_order_without_an_event_yet_is_not_damaged(root, todo):
+    """Its directory comes before its first event; a pass in between must not warn."""
+    order(state_dir(root), "o-1", "plan", spec=SPEC)
+    (state_dir(root) / "o-2" / "events").mkdir(parents=True)
+    answer = run_board(root=root, runner=git("[b-1]"))
+    assert answer is not None and answer["ok"] is True and "warnings" not in answer
+
+
+def test_two_failures_at_once_are_both_told(todo, say):
+    todo.unlink()
+    (todo.parent / "Solo.md").mkdir()
+    error = say("sync")["error"]
+    assert error.startswith("todo_missing: ") and "; solo_failed: " in error
+
+
+def test_the_lock_waits_longer_than_its_holder_may():
+    assert vaultfs.LOCK_TIMEOUT_S > AGENTS_TIMEOUT_S + RUNS_TIMEOUT_S
+
+
+def test_a_card_goes_all_the_way_with_real_git(root, todo):
+    """Open, working, prepush, acceptance, done: only lean-md and herdr are replaced."""
+    repo, log = GitRepo(root), state_dir(root)
+    head = repo.git("rev-parse", "plan/shop")
+
+    def column():
+        answer = run_board(root=root, runner=repo)
+        assert answer is not None and answer["ok"] is True and "warnings" not in answer
+        return cards(todo)["b-1"].mark
+
+    assert column() == OPEN
+    order(log, "o-1", "plan", spec=SPEC, done=head)
+    assert column() == WORKING
+    passed = "VERDIKT: result\nfine"
+    order(log, "o-2", "plan-review", done=head, message=passed)
+    for number, task in ((3, "1"), (5, "2")):
+        start, head = head, repo.on_branch(f"task-{task}.txt", "built")
+        order(log, f"o-{number}", "implement", task=task, start=start, done=head)
+        order(log, f"o-{number + 1}", "review", task=task, done=head, message=passed)
+    assert column() == WORKING, "the review of the whole branch is missing"
+    order(log, "o-7", "review", task="branch", done=head, message=passed)
+    assert column() == PREPUSH
+    repo.git("merge", "-q", "--ff-only", "plan/shop")
+    assert column() == ACCEPTANCE
+    # What a push leaves behind on this machine.
+    repo.git("update-ref", "refs/remotes/origin/main", "main")
+    assert column() == DONE
+    names = [title(mark) for mark in (OPEN, WORKING, PREPUSH, ACCEPTANCE, DONE)]
+    assert [h["to"] for h in memory.history(log.parent, "b-1")][-4:] == names[1:]
 
 
 def test_without_a_table_there_is_no_board_and_no_error(monkeypatch, tmp_path, root, todo, say):

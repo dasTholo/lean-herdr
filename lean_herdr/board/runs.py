@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import re
 import subprocess
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,8 @@ from lean_herdr.plan.plan import plan_path, run_git, show
 from lean_herdr.plan.plancmd import next_answer
 
 REMOTE_MAIN = "refs/remotes/origin/main"
+#: How long reading the runs may wait for git and lean-md, all calls of one pass together.
+RUNS_TIMEOUT_S = 4.0
 
 _ITEM = re.compile(r"\s*-\s+(.+)")
 
@@ -32,12 +35,41 @@ class Runs:
     by_task: dict[str, Run] = field(default_factory=dict)
     #: Tasks whose run gave no answer this time.
     unknown: set[str] = field(default_factory=set)
+    #: The time ran out before every spec was read: any task without a run may have one.
+    unsure: bool = False
     #: slug -> why its state could not be read.
     unread: dict[str, str] = field(default_factory=dict)
     #: slug -> the tasks its spec names, and the warning about a run whose spec names none.
     #: Both are news only to whoever asks about that run (spec 4).
     tasks: dict[str, tuple[str, ...]] = field(default_factory=dict)
     no_tasks: dict[str, str] = field(default_factory=dict)
+
+    def is_unknown(self, task_id: str) -> bool:
+        """Whether this task has, or may have, a run that could not be read."""
+        return task_id in self.unknown or (self.unsure and task_id not in self.by_task)
+
+
+class _Budget:
+    """A runner that gives every call what is left of the `limit` they share.
+
+    `expired` stays set from the first call that got no answer in time. The callers take such
+    a call for a missing file or branch, so nothing they conclude after it counts.
+    """
+
+    def __init__(self, runner: Any, limit: float, now: Callable[[], float]) -> None:
+        self._runner, self._now = runner, now
+        self._deadline = now() + limit
+        self.expired = False
+
+    def __call__(self, cmd: Sequence[str], **kwargs: Any) -> Any:
+        left = self._deadline - self._now()
+        try:
+            if left <= 0:
+                raise subprocess.TimeoutExpired(cmd, 0)
+            return self._runner(cmd, **{**kwargs, "timeout": min(left, kwargs["timeout"])})
+        except subprocess.TimeoutExpired:
+            self.expired = True
+            raise
 
 
 def spec_tasks(text: str) -> tuple[str, ...]:
@@ -132,23 +164,35 @@ def read_run(
 
 
 def read_runs(
-    views: Sequence[OrderView], data: dict[str, Any], *, root: Path, runner: Any = subprocess.run
+    views: Sequence[OrderView],
+    data: dict[str, Any],
+    *,
+    root: Path,
+    runner: Any = subprocess.run,
+    now: Callable[[], float] = time.monotonic,
 ) -> Runs:
     """Every run in the log. `views` newest first, as `overview.all_views` hands them.
 
     The newest run is the one whose first order is the newest. Of two runs on one task the
-    newest counts, so an older one is not even asked for its state.
+    newest counts, so an older one is not even asked for its state. Runs that are not read
+    within RUNS_TIMEOUT_S are unread, and so is whatever task they work on.
     """
     grouped: dict[str, list[OrderView]] = {}
     for view in views:
         if view.events and view.order.plan and PLAN_SLUG_RE.fullmatch(view.order.plan):
             grouped.setdefault(view.order.plan, []).insert(0, view)
     found = Runs()
-    ref = run_git(root, "rev-parse", "--verify", "--quiet", REMOTE_MAIN, runner=runner)
+    budget = _Budget(runner, RUNS_TIMEOUT_S, now)
+    late = f"git and lean-md took longer than {RUNS_TIMEOUT_S:g} s"
+    ref = run_git(root, "rev-parse", "--verify", "--quiet", REMOTE_MAIN, runner=budget)
     remote = ref is not None and ref.returncode == 0
     for slug, mine in sorted(grouped.items(), key=lambda kv: kv[1][0].order.id, reverse=True):
         spec = next((v.order.spec for v in reversed(mine) if v.order.spec), None)
-        text = show(root, "main", spec, runner=runner) if spec else None
+        text = show(root, "main", spec, runner=budget) if spec else None
+        if budget.expired:
+            found.unsure = True
+            found.unread[slug] = f"run_unknown: {slug}: {late}"
+            continue
         tasks = spec_tasks(text) if text is not None else ()
         found.tasks[slug] = tasks
         if not tasks:
@@ -156,7 +200,9 @@ def read_runs(
         new = [t for t in tasks if t not in found.by_task and t not in found.unknown]
         if not new:
             continue
-        run = read_run(slug, mine, data, root=root, remote=remote, runner=runner)
+        run = read_run(slug, mine, data, root=root, remote=remote, runner=budget)
+        if budget.expired:
+            run = late
         if isinstance(run, str):
             found.unknown.update(new)
             found.unread[slug] = f"run_unknown: {slug}: {run}"

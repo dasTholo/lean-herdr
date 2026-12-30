@@ -61,6 +61,8 @@ class Pass:
     ids: VaultIds
     runs: Runs
     today: str
+    #: Orders whose log cannot be read: the pass goes on without them.
+    damaged: list[str] = field(default_factory=list)
     todo: Todo = field(default_factory=lambda: Todo(""))
     memory: dict[str, dict[str, Any]] = field(default_factory=dict)
     doubled: dict[str, list[str]] = field(default_factory=dict)
@@ -95,7 +97,8 @@ def _warnings(state: Pass, only: str | None) -> list[str]:
     # First of all what no run is to blame for: nothing else tells the human.
     twice = [_double(state, task_id) for task_id in state.doubled]
     lines = [text for _, text in _refused_lines(state.todo)]
-    return [*twice, *lines, *state.ids.problems, *found]
+    damaged = [f"order_damaged: {task_id}" for task_id in state.damaged]
+    return [*twice, *lines, *state.ids.problems, *damaged, *found]
 
 
 def _refused_lines(todo: Todo) -> list[tuple[tuple[str, ...], str]]:
@@ -118,6 +121,13 @@ def _double(state: Pass, task_id: str) -> str:
     return f"duplicate_id: {task_id}: {', '.join(notes)}"
 
 
+def _damaged(view: OrderView) -> bool:
+    """Whether the log of this order cannot be read. One without an event yet is only new: its
+    directory is there a moment before its first event."""
+    error = view.row.get("error")
+    return error is not None and not error.startswith("log_empty: ")
+
+
 def update_todo(
     paths: BoardPaths,
     views: list[OrderView],
@@ -137,6 +147,7 @@ def update_todo(
         ids=vault_ids(root.name, paths),
         runs=read_runs(views, project_settings(root), root=root, runner=runner),
         today=datetime.now().astimezone().date().isoformat(),
+        damaged=[view.order.id for view in views if _damaged(view)],
     )
     answer: dict[str, Any] = {}
 
@@ -150,7 +161,7 @@ def update_todo(
             state.todo,
             state.memory,
             state.runs.by_task,
-            unknown=state.runs.unknown,
+            unknown=set(filter(state.runs.is_unknown, state.todo.cards)),
             doubled=state.doubled,
             today=state.today,
         )
@@ -192,7 +203,14 @@ def run_board(
             failed = []
         except (VaultError, OSError, UnicodeError) as exc:
             failed = [f"solo_failed: {exc}"]
-        answer = update_todo(paths, views, act, root=root, home=home, only=only, runner=runner)
+        try:
+            answer = update_todo(paths, views, act, root=root, home=home, only=only, runner=runner)
+        except (SettingsError, VaultError, OSError, UnicodeError) as exc:
+            if not failed:
+                raise
+            # The callers tell only what is raised, so it names both failures.
+            kind = SettingsError if isinstance(exc, SettingsError) else VaultError
+            raise kind("; ".join([str(exc), *failed])) from exc
     return {**answer, "warnings": [*failed, *answer.get("warnings", [])]} if failed else answer
 
 
@@ -209,7 +227,7 @@ def move_card(task_id: str, column: str, reason: str) -> Act:
         card = state.todo.cards.get(task_id)
         if card is None and (refusal := _refusal(state.todo, task_id)):
             return {"ok": False, "error": refusal}
-        if card is None or task_id in state.runs.unknown:
+        if card is None or state.runs.is_unknown(task_id):
             code = "unknown_task" if card is None else "run_unknown"
             return {"ok": False, "error": f"{code}: {task_id}"}
         if task_id in state.doubled:
@@ -280,7 +298,7 @@ def show_card(task_id: str, *, root: Path, runner: Any = subprocess.run) -> dict
     runs = read_runs(
         all_views(orders_dir=orders_dir), project_settings(root), root=root, runner=runner
     )
-    if task_id in runs.unknown:
+    if runs.is_unknown(task_id):
         # "No run" would be a guess: there is one, and it cannot be read.
         return {"ok": False, "error": f"run_unknown: {task_id}"}
     run = runs.by_task.get(task_id)

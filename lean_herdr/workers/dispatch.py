@@ -1022,7 +1022,9 @@ def main(argv: list[str] | None = None) -> int:
                 result = close_worktree(
                     args.worktree, herdr=Herdr(), root=root, raw=raw, work=args.work
                 )
-                result = refreshed(result, root=root, only=args.worktree.removeprefix("plan/"))
+                # A branch that is only named like a run is not that run's: it warns of none.
+                slug = args.worktree.removeprefix("plan/")
+                result = refreshed(result, root=root, only=slug if slug != args.worktree else "")
             elif args.waiting:
                 # Imported on the call: awaiting imports this module (spec A0 §5).
                 from lean_herdr.workers.awaiting import AwaitRequest, await_task

@@ -1,11 +1,13 @@
 """The runs behind the cards: tasks from the spec on main, state from `plan next` and git."""
 
+import subprocess
+
 import pytest
 
 from lean_herdr.board import memory
 from lean_herdr.board.columns import ACCEPTANCE, DONE, OPEN, PREPUSH, WORKING, Change, title
 from lean_herdr.board.overview import view_of
-from lean_herdr.board.runs import REMOTE_MAIN, read_runs, spec_tasks
+from lean_herdr.board.runs import REMOTE_MAIN, RUNS_TIMEOUT_S, read_runs, spec_tasks
 from lean_herdr.board.texts import texts
 from lean_herdr.board.vaultfs import VaultError
 from lean_herdr.orders.orderlog import append, task_ids
@@ -154,6 +156,73 @@ def test_a_run_that_cannot_be_read_leaves_its_tasks_unknown(tmp_path):
     assert found.by_task == {} and found.unknown == {"b-1", "c-2"}
     assert list(found.unread) == ["shop"]
     assert found.unread["shop"].startswith("run_unknown: shop: config_error: lean-md")
+
+
+class Slow:
+    """A runner whose clock moves by `costs[n]` seconds with call n, and by nothing after."""
+
+    def __init__(self, inner, *costs):
+        self.inner, self.costs, self.t, self.timeouts = inner, list(costs), 0.0, []
+
+    def __call__(self, cmd, **kwargs):
+        self.timeouts.append(kwargs["timeout"])
+        cost = self.costs.pop(0) if self.costs else 0.0
+        self.t += min(cost, kwargs["timeout"])
+        if cost > kwargs["timeout"]:
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        return self.inner(cmd, **kwargs)
+
+
+def read_slowly(orders, slow):
+    views = [view_of(t, orders_dir=orders, agents=None) for t in task_ids(orders=orders)]
+    return read_runs(views, {}, root=ROOT, runner=slow, now=lambda: slow.t)
+
+
+LATE = "git and lean-md took longer than 4 s"
+
+
+def test_every_call_gets_only_the_time_that_is_left(tmp_path):
+    planned(tmp_path)
+    slow = Slow(repo(), 1.5, 1.0)
+    assert read_slowly(tmp_path, slow).by_task["b-1"].slug == "shop"
+    assert slow.timeouts[:3] == [RUNS_TIMEOUT_S, 2.5, 1.5]
+    assert max(slow.timeouts[2:]) <= 1.5
+
+
+def test_a_run_whose_state_takes_too_long_is_unknown(tmp_path):
+    planned(tmp_path)
+    slow = Slow(repo(), 0, 0, 60)
+    found = read_slowly(tmp_path, slow)
+    assert found.by_task == {} and found.unknown == {"b-1", "c-2"} and not found.unsure
+    assert found.unread == {"shop": f"run_unknown: shop: {LATE}"}
+    assert slow.t == RUNS_TIMEOUT_S
+
+
+@pytest.mark.parametrize("costs", [(60,), (0, 60)])
+def test_a_run_whose_spec_takes_too_long_leaves_every_task_in_doubt(tmp_path, costs):
+    """It may work on any of them, and "names no tasks" would be a guess."""
+    planned(tmp_path)
+    slow = Slow(repo(), *costs)
+    found = read_slowly(tmp_path, slow)
+    assert found.unread == {"shop": f"run_unknown: shop: {LATE}"}
+    assert found.no_tasks == found.tasks == found.by_task == {}
+    assert found.is_unknown("b-1") and found.is_unknown("z-9")
+    assert slow.t == RUNS_TIMEOUT_S and len(slow.timeouts) == len(costs), "no call afterwards"
+
+
+def test_what_was_read_in_time_counts(tmp_path):
+    planned(tmp_path)
+    order(tmp_path, "o-3", "plan", plan="again", spec="docs/specs/again.md")
+    files = {"main:docs/specs/again.md": "---\ntasks: [b-1]\n---\n"}
+
+    def runner(cmd, **kwargs):
+        if cmd == ["git", "show", f"main:{SPEC}"]:
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        return repo(files)(cmd, **kwargs)
+
+    found = read_slowly(tmp_path, Slow(runner))
+    assert found.by_task["b-1"].slug == "again" and not found.is_unknown("b-1")
+    assert found.is_unknown("c-2") and list(found.unread) == ["shop"]
 
 
 def test_the_memory_survives_and_a_damaged_one_is_an_error(tmp_path):

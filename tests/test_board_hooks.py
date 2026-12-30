@@ -241,7 +241,8 @@ def test_plan_next_and_close_refresh_the_board(monkeypatch, capsys, root, passes
     monkeypatch.setattr("lean_herdr.workers.dispatch.close_worktree", lambda *a, **k: closed)
     answer = said(capsys, dispatch_main, "close", "--worktree", "plan/shop")
     assert answer == {**closed, "warnings": ["w"]}
-    assert passes == ["shop", "shop"]
+    said(capsys, dispatch_main, "close", "--worktree", "shop")
+    assert passes == ["shop", "shop", ""], "a branch named like the run is not the run's"
 
 
 @pytest.mark.parametrize(("error", "count"), [("agent_gone", 1), ("no_reply", 0)])
