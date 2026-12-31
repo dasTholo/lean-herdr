@@ -27,6 +27,7 @@ from lean_herdr.orders.orders import (
     QUIET_KINDS,
     Order,
     addenda_lines,
+    counted,
     fold,
     last_note,
     message_from,
@@ -160,6 +161,35 @@ def _result_for_state(order: Order) -> dict[str, Any] | None:
             message=message or "",
         )
     return None
+
+
+def _rounds(order: Order, orders_dir: str | Path) -> list[Order]:
+    """Every round of this order's work up to it, oldest first.
+
+    A run names its work in every order. Outside of one each round names the order before it, a
+    review of the work among them: what the same worker got is the work.
+    """
+    if order.plan is not None:
+        # On the call: plancmd imports this module.
+        from lean_herdr.plan.plancmd import same_work
+        from lean_herdr.plan.target import plan_orders
+
+        return same_work(counted(plan_orders(order.plan, orders_dir=orders_dir)), order)
+    found, one = [order], order
+    while one.after and one.after not in [seen.id for seen in found]:
+        one = fold(read_events(one.after, orders=orders_dir))
+        found.append(one)
+    return [one for one in reversed(found) if one.to_agent == order.to_agent]
+
+
+def _judged_by(order: Order, description: str, orders_dir: str | Path) -> str:
+    """What the pre-review measures the diff by. Work that follows an addendum of any round is
+    not to be rejected for it. A damaged order beside this one costs the other rounds alone."""
+    try:
+        rounds = _rounds(order, orders_dir)
+    except OrderLogError:
+        rounds = [order]
+    return "\n".join([description, *(line for one in rounds for line in addenda_lines(one))])
 
 
 def _note_age_min(note: Event | None, wall_now: float) -> int | None:
@@ -310,8 +340,7 @@ def await_task(
                         judged = {"base": order.target}
                     outcome.update(
                         llm.prereview_result(
-                            # Work that follows an addendum is not to be rejected for it.
-                            "\n".join([description, *addenda_lines(order)]),
+                            _judged_by(order, description, directory),
                             branch=req.worktree,
                             worktree_list=worktrees,
                             settings=llm_cfg,

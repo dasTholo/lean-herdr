@@ -35,7 +35,7 @@ from lean_herdr.safety.scan import MARKER, ScanError
 from lean_herdr.settings import SettingsError, project_settings, settings_for
 from lean_herdr.workspace.checkcmd import workspace_check
 from tests.doubles import FakeProc, which_stub, write_vault
-from tests.landworld import BOTH, HOOK, World
+from tests.landworld import BOTH, HOOK, World, private_word
 from tests.test_plancmd import order
 
 MERGE_ONLY = LandSettings(work="dev", merge=True)
@@ -225,9 +225,7 @@ def test_the_answer_names_files_findings_and_commits(world):
 
 
 def test_no_answer_names_a_file_with_a_private_word_in_it(world, tmp_path):
-    machine = tmp_path / "xdg/lean-herdr/config.toml"
-    machine.parent.mkdir(parents=True)
-    machine.write_text('[scan]\nprivate = ["zebra"]\n')
+    private_word(tmp_path, "zebra")
     world.work(".claude/Zebra.md", "x\n")
     world.review("o-4")
     world.git("-C", str(world.worktree), "mv", "app/1.py", "app/zebra.py")
@@ -475,6 +473,25 @@ def test_a_failed_merge_leaves_everything_and_can_be_repeated(world):
     assert world.land()["ok"] is True
 
 
+@pytest.mark.parametrize("behind", ["", "x" * 1985], ids=["short", "cut within the key"])
+@pytest.mark.parametrize("verb", ["merge", "rebase"])
+def test_no_error_of_wt_repeats_a_key_or_a_private_word(world, tmp_path, verb, behind):
+    private_word(tmp_path, "zebra")
+    if verb == "rebase":
+        world.on_target("docs/x.md", "x\n")
+    (world.bin / f"break-{verb}").write_text(f" in app/my_zebra.py, Zebra: {KEY} {behind}")
+    error = world.land()["error"]
+    assert error.startswith(f"{verb}_failed: ")
+    if not behind:
+        said = f"{verb} is broken in app/my_(withheld).py, (withheld): (withheld)"
+        assert error == f"{verb}_failed: {said}"
+    log = [
+        e.message for o in landings(world.orders) for e in read_events(o.id, orders=world.orders)
+    ]
+    told = "\n".join([error, *log])
+    assert "zebra" not in told.lower() and KEY[-10:] not in told
+
+
 def test_panes_that_do_not_close_keep_the_worktree(world):
     world.close_answer = {"ok": False, "error": "open_orders", "task_ids": ["o-9"]}
     answer = world.land()
@@ -694,7 +711,10 @@ def test_what_came_behind_a_push_waits_until_the_next_call_ends_the_landing(worl
     assert world.on_origin() == world.tip() and landings(world.orders)[0].state == "created"
     late = world.on_target("docs/late.md", "x\n")
     assert waiting(world) == [late]
-    assert [(one.state, one.end) for one in landings(world.orders)] == [("completed", late)]
+    (landing,) = landings(world.orders)
+    assert (landing.state, landing.end) == ("completed", late)
+    last = read_events(landing.id, orders=world.orders)[-1]
+    assert last.message == "broken off behind the push"
     world.on_target("docs/later.md", "x\n")
     assert waiting(world) == [late], "the landing had ended before the other one"
     assert world.land()["ok"] is True, "its own run has nothing left to do"
@@ -813,7 +833,9 @@ def test_merged_is_unknown_when_nobody_named_the_target(world):
     def merged(slug):
         return is_merged(world.root, slug, world.orders, BOTH)
 
-    assert (merged("other"), merged("shop")) == (None, False)
+    order(world.orders, "o-8", "plan", plan="gone", spec="docs/specs/x.md", target="dev")
+    append("o-8", "canceled", "orch", {"message": "no"}, orders=world.orders)
+    assert (merged("other"), merged("gone"), merged("shop")) == (None, None, False)
     world.on_target(plan_path("other"), "x\n")
     assert merged("other") is True
 
@@ -880,6 +902,17 @@ def test_next_is_done_once_a_human_pushed_a_landing_that_broke_off(world):
     world.git("fetch", "-q", "origin")
     answer = next_result(world.root, "shop", {}, orders_dir=world.orders, runner=world, cfg=BOTH)
     assert answer == {"ok": True, "target": "dev", "done": True}
+
+
+def test_a_landing_that_broke_off_at_the_cleanup_did_not_push(world):
+    (world.bin / "break-remove").touch()
+    world.land()
+    world.to_origin("dev")
+    assert waiting(world) == []
+    (landing,) = landings(world.orders)
+    last = read_events(landing.id, orders=world.orders)[-1]
+    assert last.message == "broken off at the cleanup, pushed by somebody else"
+    assert world.worktree.exists(), "the push did not come from here"
 
 
 def test_a_landing_that_broke_off_is_no_trouble_of_a_worker(world, monkeypatch):

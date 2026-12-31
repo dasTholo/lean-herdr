@@ -37,6 +37,8 @@ MESSAGE = "(commit message)"
 FILE_NAME = "(file name)"
 #: In place of a file name some rule finds.
 WITHHELD = "(name withheld)"
+#: In place of what a rule finds in the output of a program.
+MASK = "(withheld)"
 
 _START = r"(?<![A-Za-z0-9_-])"
 #: rule -> what it finds. The formats are the issuers' own prefixes.
@@ -62,6 +64,11 @@ KEY_RULES = {
         r"(?=[A-Za-z0-9+/_.=~-]*\d)(?=[A-Za-z0-9+/_.=~-]*[A-Za-z])[A-Za-z0-9+/_.=~-]{16,}+(?!\()"
     ),
 }
+
+#: A whole private key. The rule for it finds the first line alone.
+_KEY_BLOCK = re.compile(
+    KEY_RULES["private_key"].pattern + r".*?(?:-----END [A-Z0-9 ]*-----|\Z)", re.DOTALL
+)
 
 _HUNK = re.compile(rb"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -190,6 +197,21 @@ def shown(names: Iterable[str]) -> list[str]:
     return [
         WITHHELD if _hits(unicodedata.normalize("NFC", name), every) else name for name in names
     ]
+
+
+def masked(text: str) -> str:
+    """The output of a program for an answer: `MASK` in the place of whatever a rule finds.
+
+    Without a readable list of private words nobody can tell, so nothing of it is shown.
+    """
+    try:
+        rules = [_KEY_BLOCK, *KEY_RULES.values(), *private_rules().values()]
+    except SettingsError as exc:
+        return f"{MASK}: {exc}"
+    text = unicodedata.normalize("NFC", text)
+    for rule in rules:
+        text = rule.sub(MASK, text)
+    return text
 
 
 def _name(raw: bytes) -> str:

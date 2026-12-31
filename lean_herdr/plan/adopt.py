@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from lean_herdr.orders.orderlog import append, new_task_id
-from lean_herdr.orders.orders import Order
+from lean_herdr.orders.orders import Order, counted
 from lean_herdr.plan.landcfg import land_settings
 from lean_herdr.plan.plan import (
     PlanError,
@@ -54,7 +54,8 @@ def adopt(
     """Record the approval of the plan at the tip of `plan/<slug>`, or say why not.
 
     `orders` are this slug's orders. Approvals among them are no obstacle: until a task is
-    ordered the human may approve a changed plan again, and the newest approval counts.
+    ordered the human may approve a changed plan again, and the newest approval counts. Neither is
+    an order that was canceled before its start: `plan next` does not count it either.
     Refusals: `plan_merged`, `orders_exist`, `no_branch`, `no_plan`, `no_spec`,
     `check_failed` with the errors of `plan check`, `spec_outside`, `branch_conflict` and
     `no_target_branch` from `target.recorded`, and `git_failed` when git gave no answer or
@@ -84,7 +85,7 @@ def _adopt(
     for ref in target.merged_in:
         if object_at(root, f"{ref}:{path}", runner=runner) is not None:
             return _refused("plan_merged", f"{ref} already carries {path}")
-    ids = [order.id for order in orders if not order.approved]
+    ids = [order.id for order in counted(orders) if not order.approved]
     if ids:
         return _refused("orders_exist", f"plan {slug} already has orders", task_ids=ids)
     head = object_at(root, f"refs/heads/{branch}^{{commit}}", runner=runner)

@@ -48,6 +48,7 @@ from lean_herdr.safety.scan import (
     commit_of,
     git,
     is_ancestor,
+    masked,
     scan_range,
     shown,
 )
@@ -164,7 +165,7 @@ def is_merged(
         plan = f"{HEADS}{of_run(orders, cfg or LandSettings()).branch}:{plan_path(slug)}"
         if object_at(root, plan, runner=subprocess.run) is not None:
             return True
-        return False if any(order.target for order in orders) else None
+        return False if any(order.target for order in counted(orders)) else None
     except ScanError, PlanError:
         return None
 
@@ -277,7 +278,10 @@ def unclean(root: Path, branch: str) -> list[dict[str, Any]]:
 
 
 def failure(runner: Any, root: Path, code: str, *cmd: str) -> tuple[int | None, LandError]:
-    """Run one command of worktrunk: its exit code, None without one, and the error it would be."""
+    """Run one command of worktrunk: its exit code, None without one, and the error it would be.
+
+    The error goes into answers and into the log, so what the scan would find is not in it.
+    """
     try:
         done = runner(
             list(cmd),
@@ -290,8 +294,9 @@ def failure(runner: Any, root: Path, code: str, *cmd: str) -> tuple[int | None, 
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return None, LandError(code, f"{cmd[0]}: {exc}")
-    said = _ANSI.sub("", f"{done.stdout}\n{done.stderr}").strip()[-SAID_LEN:]
+        return None, LandError(code, masked(f"{cmd[0]}: {exc}"))
+    # Before the cut: half a key is one that no rule finds.
+    said = masked(_ANSI.sub("", f"{done.stdout}\n{done.stderr}")).strip()[-SAID_LEN:]
     return done.returncode, LandError(code, said or f"{cmd[0]} exited {done.returncode}")
 
 
@@ -569,7 +574,8 @@ class Lander:
         """End every landing that was killed before its merge or behind its push, of any run.
 
         Under the lock of `alone`: nobody is at work on one of them but on `mine`. One that merged
-        and that origin lacks stays open: its own run goes on with it.
+        and that origin lacks stays open: its own run goes on with it. The cleanup comes before the
+        push: where the worktree still stands, somebody else's push brought the run to origin.
         """
         for one in landings(self.orders_dir):
             if one.state != "created" or (mine and one.id == mine.id):
@@ -583,7 +589,9 @@ class Lander:
             if not on(HEADS + one.target):
                 self._end(one.id, "failed", "broken off before the merge", one.target)
             elif on(ORIGIN + one.target):
-                self._end(one.id, "completed", "broken off behind the push", one.target)
+                left = worktree_of(self.root, plan_branch(one.slug)) is not None
+                why = "at the cleanup, pushed by somebody else" if left else "behind the push"
+                self._end(one.id, "completed", f"broken off {why}", one.target)
 
     def _merge(self) -> Landing:
         approval = self.approval(self.tip)

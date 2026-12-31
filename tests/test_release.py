@@ -16,7 +16,7 @@ from lean_herdr.plan.plancmd import next_result
 from lean_herdr.plan.release import Release, main, release
 from lean_herdr.safety.scan import ScanError
 from lean_herdr.settings import SettingsError
-from tests.landworld import BOTH, HOOK, World
+from tests.landworld import BOTH, HOOK, World, private_word
 from tests.test_plancmd import order
 
 KEY = "sk-ant-" + "a1B2c3D4e5" * 4
@@ -95,6 +95,12 @@ def test_without_approval_it_names_the_state_and_changes_nothing(world):
         "problems": [],
     }
     assert state(world) == before and world.verbs() == [f"-C {world.root} {CHECKS}"]
+
+
+def test_an_order_canceled_before_its_start_names_no_spec(world):
+    order(world.orders, "o-0", "plan", spec="docs/specs/wrong.md")
+    append("o-0", "canceled", "orch", {"message": "wrong spec"}, orders=world.orders)
+    assert call(world)["cards"] == ["b-1"]
 
 
 # -- the whole way
@@ -192,6 +198,30 @@ def test_the_checks_run_on_a_clean_checkout_of_this_commit(world):
     refused(world, "dirty_worktree")
     world.git("branch", "feat/y")
     refused(world, "no_worktree", branch="feat/y")
+
+
+def test_no_answer_repeats_a_private_word_of_the_checks_or_of_a_conflict(world, tmp_path):
+    world.git("switch", "-q", "-c", "feat/x", "main")
+    world.on_target("app/1.py", "another shop\n")
+    tip = world.on_target("app/my_zebra.py", "x\n")
+    world.git("switch", "-q", "dev")
+    world.on_target("app/my_zebra.py", "y\n")
+    world.git("switch", "-q", "feat/x")
+    private_word(tmp_path, "zebra")
+    broken = world.bin / "break-hook"
+    broken.write_text(f": FAILED app/my_zebra.py {KEY}")
+    problems = {one["code"]: one["message"] for one in call(world, "feat/x")["problems"]}
+    said = "hook is broken: FAILED app/my_(withheld).py (withheld)"
+    assert problems["checks_failed"] == f"checks_failed: {said}"
+    broken.unlink()
+    # Without the scan, which would hold the name: it is not at issue here.
+    world.script(world.hook, "#!/bin/sh\n")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Release, "_scanned", lambda _self: [])
+        answer = call(world, "feat/x", tip)
+    assert answer["error"].startswith("merge_back_conflict: ")
+    assert answer["error"].endswith("dev stays as it was: app/1.py, (name withheld)")
+    assert "zebra" not in json.dumps([answer, problems]).lower()
 
 
 def test_a_branch_that_moves_during_its_checks_was_not_checked(world, monkeypatch):

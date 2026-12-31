@@ -10,8 +10,8 @@ do not, on purpose, because a hook or a program calls them:
   writes the message on stdout and exits 0; `prereview` exits 1 on `reject`.
 * `plugin` is Herdr's event and action handler: nothing on stdout, failures
   on stderr -- the plugin log -- and exit 0.
-* `guard` is Claude Code's hook before a tool call: its decision on stdout, nothing when the
-  call may go on.
+* `guard` is Claude Code's hook before a tool call. It ALWAYS prints an answer, one without a
+  decision when the call may go on: the hook refuses every call it got no answer for.
 * `scan` is a hook before a merge and a push: its JSON line, and exit 1 unless it ran to
   the end and found nothing.
 

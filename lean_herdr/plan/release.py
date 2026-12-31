@@ -29,7 +29,7 @@ from lean_herdr.orders.orderlog import (
     state_dir,
     task_ids,
 )
-from lean_herdr.orders.orders import COMMIT_RE, NOTE_KIND, RELEASE, fold
+from lean_herdr.orders.orders import COMMIT_RE, NOTE_KIND, RELEASE, counted, fold
 from lean_herdr.plan.adopt import HUMAN
 from lean_herdr.plan.land import (
     LANDER,
@@ -49,7 +49,16 @@ from lean_herdr.plan.land import (
 from lean_herdr.plan.landcfg import LandSettings, land_settings
 from lean_herdr.plan.landlock import LandError, alone
 from lean_herdr.plan.plan import one_line, plan_branch, plan_path, show, spec_tasks
-from lean_herdr.safety.scan import HEADS, ScanError, _run, commit_of, git, is_ancestor, scan_range
+from lean_herdr.safety.scan import (
+    HEADS,
+    ScanError,
+    _run,
+    commit_of,
+    git,
+    is_ancestor,
+    scan_range,
+    shown,
+)
 from lean_herdr.settings import SettingsError, project_settings
 from lean_herdr.workers.dispatch import UsageError, _Parser
 
@@ -180,8 +189,8 @@ class Release:
     def contents(self) -> dict[str, Any]:
         """The runs and cards that are new on the main branch, and the commits of no run."""
         specs: dict[str, str] = {}
-        for task_id in reversed(task_ids(orders=self.orders_dir)):
-            order = fold(read_events(task_id, orders=self.orders_dir))
+        every = reversed(task_ids(orders=self.orders_dir))
+        for order in counted(fold(read_events(one, orders=self.orders_dir)) for one in every):
             if order.plan:
                 specs[order.plan] = specs.get(order.plan) or order.spec or ""
         runs = [
@@ -301,7 +310,7 @@ class Release:
         tree, *files = done.stdout.decode("utf-8", "replace").rstrip("\0").split("\0")
         if done.returncode != 0:
             why = f"{self.cfg.main} does not merge into {branch}; {branch} stays as it was"
-            raise LandError("merge_back_conflict", f"{why}: {', '.join(files)}")
+            raise LandError("merge_back_conflict", f"{why}: {', '.join(shown(files))}")
         why = f"Merge branch '{self.cfg.main}' into {branch}"
         new = _line(self.root, "commit-tree", tree, "-p", old, "-p", one.commit, "-m", why)
         # In the log first: `plan land` must know this commit whenever the branch has it.

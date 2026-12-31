@@ -18,7 +18,8 @@ BRANCH = "plan/shop"
 BOTH = LandSettings(work="dev", merge=True, push=True)
 RESULT = "VERDIKT: result"
 
-#: What `wt` does as far as `plan land` can see it. `break-<verb>` beside it makes one fail,
+#: What `wt` does as far as `plan land` can see it. `break-<verb>` beside it makes one fail, with
+#: its own text behind the error,
 #: `before-merge` for what happens between the last check and the merge, `after-merge` for the
 #: project's post-merge hook.
 WT = """#!{python}
@@ -30,8 +31,8 @@ with (here / "wt.log").open("a") as log:
 if args[0] == "-C":
     cwd, args = args[1], args[2:]
 verb = args[1] if args[0] == "step" else args[0]
-if (here / f"break-{{verb}}").exists():
-    sys.exit(f"{{verb}} is broken")
+if (broken := here / f"break-{{verb}}").exists():
+    sys.exit(f"{{verb}} is broken{{broken.read_text()}}")
 def git(*cmd, cwd=cwd):
     return subprocess.run(["git", *cmd], cwd=cwd, check=True, capture_output=True, text=True).stdout
 rows = git("worktree", "list", "--porcelain").splitlines()
@@ -54,6 +55,13 @@ elif verb == "remove":
 """
 
 HOOK = '#!/bin/sh\nexec lean-herdr scan --push "$@"\n'
+
+
+def private_word(tmp_path, word):
+    """`[scan] private` of the machine's file, which `World` moved into `tmp_path`."""
+    machine = tmp_path / "xdg/lean-herdr/config.toml"
+    machine.parent.mkdir(parents=True, exist_ok=True)
+    machine.write_text(f'[scan]\nprivate = ["{word}"]\n', encoding="utf-8")
 
 
 class World(GitRepo):

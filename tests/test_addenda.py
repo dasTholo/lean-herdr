@@ -9,6 +9,7 @@ from lean_herdr.orders import report as report_module
 from lean_herdr.orders.orderlog import append, read_events, state_dir
 from lean_herdr.orders.orders import counted, fold
 from lean_herdr.orders.report import AGENT_ENV, ROLE_ENV, next_order, report, show_order
+from lean_herdr.plan import plancmd
 from lean_herdr.workers import dispatch
 from lean_herdr.workers.addendum import add_addendum
 from lean_herdr.workers.awaiting import AwaitRequest, await_task
@@ -200,6 +201,45 @@ def test_show_hands_it_over_and_a_look_by_hand_does_not(tmp_path, monkeypatch, c
     assert kinds(orders).count("delivered") == 1
 
 
+@pytest.mark.parametrize("command", ["start", "note", "ask", "done"])
+def test_a_report_by_hand_leaves_the_addenda_to_the_worker(tmp_path, monkeypatch, capsys, command):
+    monkeypatch.setattr(report_module, "canonical_root", lambda: tmp_path)
+    monkeypatch.setattr(report_module, "worktree_stamp", dict)
+    monkeypatch.setenv("LEAN_CTX_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv(AGENT_ENV, WORKER)
+    orders = state_dir(tmp_path)
+    order(orders, TASK, "implement", task="1", start="aaa1111")
+    add(orders)
+
+    def call(*argv):
+        word = [] if argv[0] == "start" else ["--message", "a word"]
+        assert report_module.main([*argv, "--task", TASK, *word]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    for _ in range(2):
+        answer = call(command, "--agent", WORKER)
+        assert answer["ok"] is (command != "done") and answer["addenda"], "whoever asks sees them"
+    assert "delivered" not in kinds(orders)
+    answer = call("done")
+    assert answer["error"].startswith("addenda_open: "), "the worker itself has not"
+    assert call("done")["ok"] is True
+
+
+def test_next_never_names_an_order_that_ended_behind_its_look(tmp_path, monkeypatch):
+    order(tmp_path, TASK, "implement", task="1", start="aaa1111")
+    real = report_module._folded
+
+    def look(orders_dir):
+        found = real(orders_dir)
+        if found[0].is_open:
+            append(TASK, "canceled", "orch", {"message": "no"}, orders=tmp_path)
+        return found
+
+    monkeypatch.setattr(report_module, "_folded", look)
+    answer = next_order(WORKER, orders_dir=tmp_path)
+    assert (answer["task_id"], answer["text"]) == (None, "no open order")
+
+
 def test_an_addendum_behind_an_answer_does_not_hide_it_from_the_wait(tmp_path):
     """`dispatch answer` rings nobody itself: the next wait does, unless the worker runs."""
     order(tmp_path, TASK, "implement", task="1", start="aaa1111")
@@ -259,21 +299,65 @@ def test_the_next_round_knows_the_addenda_of_the_one_before(tmp_path):
     assert text.index("## Addenda") < text.index("of round one") < text.index("## Order")
 
 
-def test_the_pre_review_judges_by_the_addenda_as_well(tmp_path, monkeypatch):
-    judged = []
+@pytest.fixture
+def judged(monkeypatch):
+    """What the pre-review measures the diff by, one entry per judgment."""
+    texts = []
     monkeypatch.setattr(
-        "lean_herdr.llm.llm.prereview_result", lambda text, **_kw: judged.append(text) or {}
+        "lean_herdr.llm.llm.prereview_result", lambda text, **_kw: texts.append(text) or {}
     )
-    order(tmp_path, TASK, "implement", plan=None, start="aaa1111")
-    add(tmp_path)
-    append(TASK, "completed", WORKER, {"message": "done"}, orders=tmp_path)
+    monkeypatch.setattr(
+        plancmd, "prereview_input", lambda *_a, **_kw: plancmd.PrereviewInput(order="the task")
+    )
+    return texts
+
+
+def wait_for(orders, task_id):
+    append(task_id, "completed", WORKER, {"message": "done"}, orders=orders)
     await_task(
-        AwaitRequest(role="builder", kind="claude", task_id=TASK, timeout_ms=1000, prereview=True),
+        AwaitRequest(
+            role="builder", kind="claude", task_id=task_id, timeout_ms=1000, prereview=True
+        ),
         herdr=herdr_with(),
         root=ROOT,
-        orders_dir=tmp_path,
+        orders_dir=orders,
     )
+
+
+def test_the_pre_review_judges_by_the_addenda_as_well(tmp_path, judged):
+    order(tmp_path, TASK, "implement", plan=None, start="aaa1111")
+    add(tmp_path)
+    wait_for(tmp_path, TASK)
     assert len(judged) == 1 and judged[0].endswith("use utf-8")
+
+
+@pytest.mark.parametrize("plan", ["shop", None])
+def test_the_pre_review_knows_the_addenda_of_every_round_of_the_same_work(tmp_path, judged, plan):
+    """Outside a plan `--after` alone tells what belongs together, across the review."""
+    task = "1" if plan else None
+    for task_id, after, text in (("o-1", None, "of round one"), ("o-3", "o-2", "of round two")):
+        order(tmp_path, task_id, "implement", plan=plan, task=task, after=after, start="aaa1111")
+        add(tmp_path, text, task=task_id)
+        if task_id == "o-1":
+            append("o-1", "completed", WORKER, {"message": "done"}, orders=tmp_path)
+            given = {"to_agent": "reviewer", "after": "o-1", "plan": plan, "step": "review"}
+            append("o-2", "created", "orch", given, orders=tmp_path)
+            add(tmp_path, "for the reviewer", task="o-2")
+    order(tmp_path, "o-0", "implement", plan=plan, task="2" if plan else None, start="aaa1111")
+    add(tmp_path, "of other work", task="o-0")
+    wait_for(tmp_path, "o-3")
+    (text,) = judged
+    assert 0 < text.index("of round one") < text.index("of round two")
+    assert "for the reviewer" not in text and "of other work" not in text
+
+
+def test_a_damaged_earlier_round_costs_the_pre_review_its_addenda_alone(tmp_path, judged):
+    order(tmp_path, "o-1", "implement", plan=None, start="aaa1111")
+    order(tmp_path, "o-3", "implement", plan=None, after="o-1", start="aaa1111")
+    add(tmp_path, "of round two", task="o-3")
+    min((tmp_path / "o-1" / "events").glob("*.json")).unlink()
+    wait_for(tmp_path, "o-3")
+    assert len(judged) == 1 and judged[0].endswith("of round two")
 
 
 def test_a_review_without_an_addendum_has_no_such_section(tmp_path):

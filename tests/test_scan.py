@@ -183,6 +183,26 @@ def test_private_words_come_from_the_machine_file_and_stay_unnamed(repo, scan, t
     assert "zebra" not in out.lower() and answer["exemptions"] == []
 
 
+@pytest.mark.parametrize("rule", [rule for rule in EXAMPLES if rule != "private_key"])
+def test_masked_takes_out_what_a_rule_finds_and_leaves_the_rest(repo, tmp_path, rule):
+    (tmp_path / "machine.toml").write_text('[scan]\nprivate = ["Zebra"]\n')
+    text = module.masked(f"3 failed\nin my_zebra.py: {EXAMPLES[rule]} and\nZebras")
+    assert not module._hits(text, KEY_RULES) and EXAMPLES[rule] not in text
+    assert text.startswith("3 failed\nin my_(withheld).py: ") and text.endswith(" and\nZebras")
+
+
+def test_masked_takes_out_a_private_key_to_its_last_line(repo):
+    start, end = EXAMPLES["private_key"], "-----END OPENSSH " + "PRIVATE KEY-----"
+    assert module.masked(f"a\n{start}\n{BODY}\n{end}\nb") == "a\n(withheld)\nb"
+    assert module.masked(f"a\n{start}\n{BODY}") == "a\n(withheld)", "cut off"
+
+
+def test_without_a_readable_word_list_masked_shows_nothing(repo, tmp_path):
+    (tmp_path / "machine.toml").write_text("[scan]\nprivate = 1\n")
+    text = module.masked("Zebra")
+    assert text.startswith("(withheld): ") and "Zebra" not in text
+
+
 @pytest.mark.parametrize("text", ["private = 'x'", "private = ['']", "privat = ['x']"])
 def test_a_broken_word_list_is_a_failed_scan(repo, scan, tmp_path, text):
     (tmp_path / "machine.toml").write_text(f"[scan]\n{text}\n")

@@ -6,7 +6,7 @@ import subprocess
 import pytest
 
 from lean_herdr.board.overview import view_of
-from lean_herdr.orders.orderlog import read_events, state_dir, task_ids
+from lean_herdr.orders.orderlog import append, read_events, state_dir, task_ids
 from lean_herdr.orders.orders import fold
 from lean_herdr.plan import plancmd
 from lean_herdr.plan.adopt import HUMAN, adopt
@@ -187,6 +187,18 @@ def test_a_slug_with_other_orders_is_refused(repo, log, step):
     approve(repo, log)
     order(log, "o-zzzzzzzzz-1", step, task="1" if step == "implement" else None)
     assert refusal(repo, log, "orders_exist")["task_ids"] == ["o-zzzzzzzzz-1"]
+
+
+def test_an_order_canceled_before_its_start_is_no_obstacle(repo, log):
+    order(log, "o-1", "plan", spec=SPEC)
+    assert refusal(repo, log, "orders_exist")["task_ids"] == ["o-1"]
+    append("o-1", "canceled", "orch", {"message": "no"}, orders=log)
+    assert approve(repo, log)["ok"] is True and following(repo, log) == TASK_1
+    order(log, "o-2", "plan", spec=SPEC, start="aaa1111", plan="other")
+    append("o-2", "canceled", "orch", {"message": "no"}, orders=log)
+    begun = plan_orders("other", orders_dir=log)
+    answer = adopt(repo.root, "other", SPEC, {}, begun, orders_dir=log, runner=repo)
+    assert answer["error"].startswith("orders_exist: "), "this one began"
 
 
 def test_a_merged_plan_is_refused(repo, log):

@@ -1,9 +1,9 @@
 """Which programs a shell line starts, with their arguments.
 
 Enough of the shell's grammar to tell a command from a text that only talks about it:
-quotes, lists, pipes, redirections, here-documents, `$(…)` and the usual wrappers. The text of a
-here-document starts what its `$(…)` and backticks say, unless its end word is quoted. No
-variables, no functions, no aliases. What does not come apart raises ValueError.
+quotes, lists, pipes, redirections, here-documents, `$(…)`, `$((…))` and the usual wrappers.
+The text of a here-document starts what its `$(…)` and backticks say, unless its end word is
+quoted. No variables, no functions, no aliases. What does not come apart raises ValueError.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass, field
 
 _REDIRECTION = re.compile(r"&>>|&>|<<<|<<-|<<|<>|<&|>&|>>|>\||<|>")
+_PLAIN_NAME = re.compile(r"\$\{\w+\}")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 _SHELLS = frozenset(("bash", "sh", "zsh", "dash", "ksh"))
 _KEYWORDS = "if then elif else while until do ! { exec command builtin"
@@ -59,8 +60,30 @@ class _Line:
         self.inner: list[str] = []
         self.end = self._cut(0, nested=False)
 
+    def _arithmetic(self, at: int) -> int | None:
+        """The index behind the `$((…))` that starts at `at`: a calculation starts no program.
+
+        None: it may be a `$( (…) … )`, or something in it may start one. The parentheses alone
+        tell the two apart, as they do for the shell, so nothing that could hide one is let through.
+        """
+        depth, at = 0, at + 3
+        while at < len(self.line):
+            if name := _PLAIN_NAME.match(self.line, at):
+                at = name.end()
+                continue
+            char = self.line[at]
+            if char in "'\"\\`{};\n" or self.line.startswith("$(", at):
+                return None
+            if char == ")" and depth == 0:
+                return at + 2 if self.line.startswith("))", at) else None
+            depth += (char == "(") - (char == ")")
+            at += 1
+        return None
+
     def _substitution(self, at: int) -> int:
-        """The index behind the `$(…)` or the backticks that start at `at`."""
+        """The index behind the `$(…)`, the `$((…))` or the backticks that start at `at`."""
+        if self.line.startswith("$((", at) and (end := self._arithmetic(at)):
+            return end
         if self.line[at] == "$":
             inner = _Line.__new__(_Line)
             inner.line, inner.parts, inner.inner = self.line, [_Part()], []

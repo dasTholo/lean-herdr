@@ -889,6 +889,31 @@ def test_answer_order_writes_nothing_behind_an_order_done_in_between(tmp_path, m
 
 
 @pytest.mark.parametrize(
+    ("command", "before", "kind"),
+    [(cancel_order, "working", "canceled"), (answer_order, "input-required", "answered")],
+    ids=["cancel", "answer"],
+)
+def test_a_note_in_between_costs_a_second_attempt_and_not_the_command(
+    tmp_path, monkeypatch, command, before, kind
+):
+    log(tmp_path, created(), (before, WORKER, {"message": "which branch?"}))
+    looks = []
+
+    def look(task_id, **kwargs):
+        events = read_events(task_id, **kwargs)
+        looks.append(len(events))
+        if len(looks) == 1:
+            append(TASK_ID, "note", WORKER, {"message": "still here"}, orders=tmp_path)
+        return events
+
+    monkeypatch.setattr("lean_herdr.orders.ordercmd.read_events", look)
+    assert command(TASK_ID, "a word", root=ROOT, orders_dir=tmp_path)["ok"] is True
+    assert looks == [2, 3]
+    kinds = [event.kind for event in read_events(TASK_ID, orders=tmp_path)]
+    assert kinds == ["created", before, "note", kind], "written once, behind the note"
+
+
+@pytest.mark.parametrize(
     ("argv", "expected"),
     [
         (["order", "--message", "x"], "order needs --to"),

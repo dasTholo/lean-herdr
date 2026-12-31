@@ -17,7 +17,7 @@ from lean_herdr.board.config import board_paths
 from lean_herdr.board.todo import Todo
 from lean_herdr.board.vaultfs import VaultError
 from lean_herdr.orders.orderlog import read_events, state_dir, task_ids
-from lean_herdr.orders.orders import PLAN_SLUG_RE, Order, fold
+from lean_herdr.orders.orders import PLAN_SLUG_RE, Order, counted, fold
 from lean_herdr.plan.landcfg import LandSettings, land_settings
 from lean_herdr.plan.plan import (
     PlanError,
@@ -45,11 +45,11 @@ class Target:
 
 
 def of_run(orders: Iterable[Order], cfg: LandSettings) -> Target:
-    """What the log says, `orders` oldest first.
+    """What the orders say that count, `orders` oldest first.
 
     A run from before the target was recorded counts as merged in `work` and in `main` alike.
     """
-    branch = next((order.target for order in orders if order.target), None)
+    branch = next((order.target for order in counted(orders) if order.target), None)
     if branch is None:
         both = tuple(dict.fromkeys((cfg.work, cfg.main)))
         return Target(cfg.work, both, both)
@@ -124,12 +124,14 @@ def recorded(
 ) -> str | None:
     """The target to write into a run's next order. None: the run is older than this record.
 
+    A run whose orders were all canceled before their start has none yet, like a new one.
     A spec outside the repository is a PlanError: git would only fail on its name.
     """
     if spec and not (root / spec).resolve().is_relative_to(root.resolve()):
         raise PlanError(f"spec_outside: {spec} lies outside the repository")
-    if orders:
-        return next((order.target for order in orders if order.target), None)
+    mine = counted(orders)
+    if mine:
+        return next((order.target for order in mine if order.target), None)
     return resolve(root, spec, runner=runner) if spec else land_settings(root.name).work
 
 
@@ -145,7 +147,7 @@ def for_worktree(
     slug = (worktree or "").removeprefix(plan_branch(""))
     if not worktree or slug == worktree:
         return cfg.work, "@"
-    orders = plan_orders(slug, orders_dir=state_dir(root))
+    orders = counted(plan_orders(slug, orders_dir=state_dir(root)))
     if not orders and not spec:
         raise PlanError(f"usage_error: the first worker of {worktree} needs --spec")
     branch = recorded(root, orders, spec, runner=runner) or cfg.work

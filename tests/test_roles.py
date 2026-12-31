@@ -205,8 +205,8 @@ def test_every_worker_writes_progress_notes(name):
 def test_orchestrator_names_the_age_of_the_last_note():
     text = _text("orchestrator")
     assert "`last_note_age_min`" in text
-    assert 'Last note: <last_note_age_min> min ago | no note, "<last_note>"' in text
-    assert "Agent: <agent_status> | herdr says nothing" in text
+    assert 'Last note: "<last_note>", <last_note_age_min> min ago, or "none written"' in text
+    assert 'Agent: <agent_status>, or "herdr says nothing"' in text
 
 
 def test_orchestrator_closes_a_plan_steps_panes_once_the_step_ends():

@@ -135,6 +135,18 @@ def test_the_newest_run_of_a_task_counts(tmp_path):
     assert found.tasks == {"again": ("b-1",), "shop": ("b-1", "c-2")}
 
 
+def test_an_order_canceled_before_its_start_names_no_spec(tmp_path):
+    order(tmp_path, "o-0", "plan", spec="docs/specs/wrong.md")
+    append("o-0", "canceled", "orch", {"message": "wrong spec"}, orders=tmp_path)
+    files = {"main:docs/specs/wrong.md": "---\ntasks: [z-9]\n---\n"}
+    alone = read(tmp_path, repo(files))
+    assert alone.tasks == alone.by_task == alone.no_tasks == {}, "nothing of the run is left"
+    planned(tmp_path)
+    order(tmp_path, "o-9", "plan", spec="docs/specs/wrong.md")
+    append("o-9", "canceled", "orch", {"message": "wrong again"}, orders=tmp_path)
+    assert read(tmp_path, repo(files)).tasks == {"shop": ("b-1", "c-2")}
+
+
 @pytest.mark.parametrize(
     ("text", "why"),
     [("# no frontmatter\n", f"{SPEC} names no tasks"), (None, f"no {SPEC} on main")],

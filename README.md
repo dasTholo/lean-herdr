@@ -119,8 +119,11 @@ targets, are a `branch_conflict`; a branch that does not exist is `no_target_bra
 neither on `work` nor on a branch a tag names is `no_spec`. No such run
 starts, and lean-herdr never creates the target. No agent pushes `main`, nor the branch `main =` names.
 
-The run's first order records the target, and it holds to the end. A tag you change later moves
-nothing: the board warns with `target_changed`. A run from before this record counts as merged once
+The run's first order records the target, and it holds to the end. An order canceled before its
+start is not that first order: its target does not count, so the next order starts the run anew and may
+name another target, while a `plan/<slug>` branch already built keeps its starting point. A tag
+you change later moves nothing: the board warns with `target_changed`. A run from before this record
+counts as merged once
 `work` or `main` carries its plan. The spec is read from the target, then from `work`; when the target
 lacks it, the first `plan brief` puts it into the worktree and the run commits it.
 
@@ -377,8 +380,10 @@ the start the worker finds it with the order, in `report next` and in the brief.
 answer of `report` carries the `addenda` the worker has not got yet, and `report done` ends nothing
 while there is one: it answers `addenda_open` with the text, and the next `report done` goes through.
 `dispatch add` also rings the worker of a begun order; `woken: false` with a `wake_note` means
-nobody was rung, and the addendum counts all the same. The next round and the review of the same
-work get all addenda in their brief. Only the orchestrator and you add to an order.
+nobody was rung, and the addendum counts all the same. In a plan the next round and the review
+of the same work get the addenda of all rounds in their brief. Outside a plan there is no brief: an
+order shows its own addenda and those of the order it follows (`--after`). The pre-review knows
+those of all rounds either way. Only the orchestrator and you add to an order.
 
 `report start` and `report done` stamp the worktree's `head` and `changes` (read from
 `wt list --format=json`) into the event; a failing `wt` leaves `wt_error` instead, and the
@@ -403,7 +408,8 @@ nothing:
 
 Nothing removes an order. A non-terminal one left lying is the evidence
 that a run broke off; `cancel` closes it. In a plan an order canceled before its worker started it
-counts neither as a round nor as a reason to stop; one canceled later ends in an escalation.
+counts neither as a round nor as a reason to stop, and neither the run's spec nor its target comes
+from it; one canceled later ends in an escalation.
 
 An order outside a plan may carry `--step implement` or `--step review`: the log then names what
 the worker does, and no plan counts it. `--plan-task` and `--spec` need `--plan`.
@@ -431,7 +437,8 @@ this way when the shell tool caps its timeout, as the orchestrator does under op
 (one line, at most 300 characters) and what herdr says of its agent as `agent_status`; each is
 `null` when there is nothing to say. When the note names something the worker waits for and its
 agent works or is ready, the orchestrator waits again, at most three times in a row; otherwise it
-escalates and names both.
+escalates and names `reason`, `last_note_age_min`, `last_note` and `agent_status`, a missing one
+as missing.
 
 A task's commit message reaches the commit through `.lean-ctx/lean-herdr/.tmp-commit-hint`: the
 builder writes it right before `wt step commit`, and `lean-herdr llm generate` takes it as the

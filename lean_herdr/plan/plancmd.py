@@ -105,19 +105,20 @@ def _diff_section(sha: str, note: str, *, cwd: Path, runner: Any) -> str:
     return "\n".join(lines)
 
 
+def same_work(orders: list[Order], order: Order) -> list[Order]:
+    """The orders of the work this one does or reviews, itself among them if it does it."""
+    step = "plan" if order.step in ("plan", "plan-review") else "implement"
+    task = None if order.plan_task == "branch" else order.plan_task
+    return [one for one in orders if one.step == step and task in (None, one.plan_task)]
+
+
 def _addenda(orders: list[Order], order: Order) -> list[str]:
     """What came in later for the other orders of the same work, oldest first; none: no section.
 
     The review of the work needs them, and so does its next round. An order's own stand with it.
     """
-    step = "plan" if order.step in ("plan", "plan-review") else "implement"
-    task = None if order.plan_task == "branch" else order.plan_task
-    lines = [
-        f"- {line}"
-        for one in orders
-        if one.id != order.id and one.step == step and task in (None, one.plan_task)
-        for line in addenda_lines(one)
-    ]
+    others = [one for one in same_work(orders, order) if one.id != order.id]
+    lines = [f"- {line}" for one in others for line in addenda_lines(one)]
     said = "The orchestrator added this to the work later. It counts like the order itself:"
     return ["\n".join(["## Addenda", "", said, "", *lines])] if lines else []
 
@@ -190,9 +191,8 @@ def compose_brief(
         raise BriefError(f"order {order.id} belongs to no plan")
     slug, step, task = order.plan, order.step, order.plan_task
     path = plan_path(slug)
-    orders = plan_orders(slug, orders_dir=orders_dir)
+    orders = counted(plan_orders(slug, orders_dir=orders_dir))
     target = of_run(orders, land_settings(root.name))
-    orders = counted(orders)
     parts = [render(cwd, BRIEFS_DIR / f"{step}.lmd.md", runner=runner)]
     if step == "implement" and task != "branch":
         parts.append(render(cwd, path, phase="constraints", runner=runner))
@@ -360,9 +360,8 @@ def next_answer(
     `rendered`, the one check that takes seconds: lean-md needs up to half a second for a phase of a
     long plan. Until the next order, a card may then say plan review where the plan goes back.
     """
-    target = of_run(orders, land_settings(root.name))
-    # The target stays the one the run's first order recorded, begun or not.
     orders = counted(orders)
+    target = of_run(orders, land_settings(root.name))
     head, merged = {"ok": True, "target": target.branch}, target.merged_in
     # Origin counts as well: a human may have merged there, or pushed from another checkout.
     carriers = (*merged, f"refs/remotes/origin/{target.branch}")

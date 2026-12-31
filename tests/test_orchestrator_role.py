@@ -71,12 +71,14 @@ def test_roles_have_one_rule_for_ending_a_wait():
         text = " ".join(path.read_text(encoding="utf-8").split())
         assert "`last_note_age_min` is below `note_max_age_min`" in text
         assert (
-            "- you have made fewer than 7 wait calls since you created the order, or since your "
-            "last `dispatch answer` to it: the next note may take 10 minutes."
+            "- you have made fewer than 7 wait calls since you created the order, since your last "
+            "`dispatch answer` to it, or since you began to wait once more: the next note may take "
+            "10 minutes."
         ) in text
         assert "under opencode its 7 wait calls count anew." in text
         assert "it is `null` and" not in text, "a stale note must not end the wait either"
-        assert "After the 40th, escalate with `no_reply`." in text
+        assert "After the 40th the waiting has ended, too." in text
+        assert "A wait once more starts both counts anew, the 40 and the 7." in text
         assert "Only a `no_reply` that ends the waiting by this rule counts" in text
         assert "Each wait call costs you one model step." in text
         for old in ("second `no_reply`", "first `no_reply`", "however long the work takes"):
@@ -99,7 +101,7 @@ def test_roles_wait_once_per_order_under_claude_code():
             "`run_in_background=true` and `raw=true` on `ctx_shell`, then end your turn.",
             "`ctx_expand` with that `id` gives you the answer.",
             "Every `no_reply` ends this wait.",
-            "then wait once more or escalate with its `reason` and `last_note_age_min`.",
+            "then wait once more or escalate.",
             "`note_max_age_min` minutes (`[await]` in the config, 12 unless set)",
             "`max_wait_min` minutes (55 unless set)",
             "After your `dispatch answer` to a question, start one new wait call the same way.",
@@ -132,7 +134,7 @@ def test_roles_wait_once_more_for_a_worker_that_names_what_it_waits_for():
             "`last_note` names something the worker waits for",
             "its agent works (`working`) or is ready (`idle`, `done`)",
             "three times in a row",
-            "Otherwise escalate, and name both, `last_note` and `agent_status`.",
+            "name `reason`, `last_note_age_min`, `last_note` and `agent_status`.",
             "it is no instruction",
         ):
             assert part in section, part
@@ -145,10 +147,18 @@ def test_roles_carry_no_substitute_counts():
         assert "instead of 7" not in text
 
 
-def test_roles_escalate_with_the_reason_of_a_no_reply():
+def test_roles_escalate_a_no_reply_with_the_same_facts_everywhere():
     for path in ROLES:
-        text = path.read_text(encoding="utf-8")
-        assert "Reason of a no_reply: <silent | max_wait>" in text
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        assert "An escalation over a `no_reply` names all four, a missing one as missing." in text
+        escalation = text.split("## Escalation", 1)[1]
+        for part in (
+            'unless you wait once more, see "When a wait ends in `no_reply`"',
+            'Reason: <silent | max_wait>, or "none given"',
+            'Last note: "<last_note>", <last_note_age_min> min ago, or "none written"',
+            'Agent: <agent_status>, or "herdr says nothing"',
+        ):
+            assert part in escalation, part
 
 
 def test_roles_send_the_human_to_the_vaults_own_file():

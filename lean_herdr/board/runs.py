@@ -16,7 +16,7 @@ from typing import Any
 from lean_herdr.board.columns import ACCEPTANCE, DONE, PREPUSH, WORKING, Run
 from lean_herdr.board.overview import OrderView
 from lean_herdr.board.texts import clean, texts
-from lean_herdr.orders.orders import LAND, PLAN_SLUG_RE
+from lean_herdr.orders.orders import LAND, PLAN_SLUG_RE, counted
 from lean_herdr.plan.landcfg import land_settings
 from lean_herdr.plan.plan import plan_path, run_git, show, spec_tasks
 from lean_herdr.plan.plancmd import next_answer
@@ -156,14 +156,16 @@ def read_runs(
 ) -> Runs:
     """Every run in the log. `views` newest first, as `overview.all_views` hands them.
 
+    An order that was canceled before its start belongs to none, as `plan next` has it.
     The newest run is the one whose first order is the newest. Of two runs on one task the
     newest counts, so an older one is not even asked for its state. Runs that are not read
     within RUNS_TIMEOUT_S are unread, and so is whatever task they work on.
     """
     grouped: dict[str, list[OrderView]] = {}
     for view in views:
-        if view.events and view.order.plan and PLAN_SLUG_RE.fullmatch(view.order.plan):
-            grouped.setdefault(view.order.plan, []).insert(0, view)
+        slug = view.order.plan or ""
+        if view.events and PLAN_SLUG_RE.fullmatch(slug) and counted([view.order]):
+            grouped.setdefault(slug, []).insert(0, view)
     found = Runs()
     budget = _Budget(runner, RUNS_TIMEOUT_S, now)
     late = f"git and lean-md took longer than {RUNS_TIMEOUT_S:g} s"

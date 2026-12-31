@@ -200,6 +200,23 @@ def test_the_first_order_records_the_target_and_a_later_tag_moves_nothing(world)
     assert runs.recorded == {"shop": "dev"} and runs.by_task["b-1"].into == "dev"
 
 
+def test_an_order_canceled_before_its_start_names_no_target(world):
+    """The spec was wrong, say. The run starts anew with the next order, wherever that goes."""
+    first = world.order()
+    assert first["target"] == "dev"
+    append(first["task_id"], "canceled", "orch", {"message": "no"}, orders=world.log)
+    world.repo.git("branch", "feat/big")
+    world.cards("#branch/feat/big", "#branch/feat/big")
+    with pytest.raises(PlanError, match="--spec"):
+        for_worktree(world.root, "plan/shop", None, runner=world.repo)
+    started = for_worktree(world.root, "plan/shop", SPEC, runner=world.repo)
+    assert started == ("feat/big", "feat/big")
+    assert world.order()["target"] == "feat/big"
+    answer = next_result(world.root, "shop", {}, orders_dir=world.log, runner=world.repo)
+    assert answer["target"] == "feat/big"
+    assert world.runs().recorded == {"shop": "feat/big"}
+
+
 def test_the_board_reports_a_tag_that_changed(world):
     from lean_herdr.board.board import all_warnings, look
 

@@ -223,6 +223,8 @@ def next_order(agent: str, *, orders_dir: str | Path, deliver: bool = True) -> d
             return {"ok": True, "agent": agent, "task_id": None, "text": "no open order"}
         events = read_events(order.id, orders=orders_dir)
         order = fold(events)
+        if not order.is_open:
+            continue  # it ended behind the look at the whole log: look again
         text = order_text(order, orders_dir=orders_dir)
         if not deliver or _handed_over(agent, events, orders_dir=orders_dir):
             return {
@@ -345,6 +347,7 @@ def report(
     *,
     orders_dir: str | Path,
     stamper: Callable[[], Mapping[str, Any]] | None = None,
+    deliver: bool = True,
 ) -> dict[str, Any]:
     """Append the event this subcommand stands for.
 
@@ -353,7 +356,8 @@ def report(
     `usage_error:` already carries those.
 
     Addenda the worker has not got yet stand in the answer. `done` then ends nothing and
-    answers `addenda_open`; the next one goes through, because the worker has them.
+    answers `addenda_open`; the next one goes through, because the worker has them. `deliver` as
+    in `next_order`: without it they stay open, and `done` ends nothing until the worker asked.
     """
     stamp: Mapping[str, Any] | None = None
     while True:
@@ -374,9 +378,11 @@ def report(
             added = [{"at": e.at, "from": e.actor, "message": e.message} for e in new]
             told = {"addenda": added, "addenda_hint": ADDENDA_HINT}
         if new and command == "done":
-            if not _handed_over(agent, events, orders_dir=orders_dir):
+            if deliver and not _handed_over(agent, events, orders_dir=orders_dir):
                 continue
-            why = f"{task_id} is not done: take the addenda into account, then report done again"
+            todo = "take the addenda into account, then report done again"
+            todo = todo if deliver else "its worker has to get the addenda first, without --agent"
+            why = f"{task_id} is not done: {todo}"
             return {
                 "ok": False,
                 "agent": agent,
@@ -389,7 +395,7 @@ def report(
         if stamper is not None and command in STAMPED:
             stamp = stamper() if stamp is None else stamp
             payload.update(stamp)
-        if new:
+        if new and deliver:
             payload[DELIVERED] = True
         kind = KIND_OF[command]
         try:
@@ -477,6 +483,7 @@ def main(argv: list[str] | None = None) -> int:
                     args.message or "",
                     orders_dir=orders_dir,
                     stamper=start_stamp if args.command == "start" else worktree_stamp,
+                    deliver=deliver,
                 )
                 result = written(result, root=root)
     except UsageError as exc:
