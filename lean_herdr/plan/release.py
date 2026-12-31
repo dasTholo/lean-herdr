@@ -47,7 +47,7 @@ from lean_herdr.plan.land import (
     worktree_of,
 )
 from lean_herdr.plan.landcfg import LandSettings, land_settings
-from lean_herdr.plan.plan import plan_branch, plan_path, show, spec_tasks
+from lean_herdr.plan.plan import one_line, plan_branch, plan_path, show, spec_tasks
 from lean_herdr.safety.scan import HEADS, ScanError, _run, commit_of, git, is_ancestor, scan_range
 from lean_herdr.settings import SettingsError, project_settings
 from lean_herdr.workers.dispatch import UsageError, _Parser
@@ -312,7 +312,7 @@ class Release:
         except LandError as exc:
             return {"ok": False, "error": str(exc), **answer}
         except ScanError as exc:
-            return {"ok": False, "error": f"git_failed: {exc}", **answer}
+            return {"ok": False, "error": f"git_failed: {one_line(str(exc))}", **answer}
         if errors:
             return {"ok": False, "error": "; ".join(errors), **answer}
         if one.state != "completed":
@@ -383,7 +383,7 @@ def release(
     except LandError as exc:
         return {"ok": False, "error": str(exc), "released": False, **exc.rest}
     except ScanError as exc:
-        return {"ok": False, "error": f"git_failed: {exc}", "released": False}
+        return {"ok": False, "error": f"git_failed: {one_line(str(exc))}", "released": False}
 
 
 def build_parser() -> argparse.ArgumentParser:

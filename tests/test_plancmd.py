@@ -7,6 +7,7 @@ from lean_herdr.adapters.bus import BusError
 from lean_herdr.orders.orderlog import append, read_events
 from lean_herdr.orders.orders import Order, fold
 from lean_herdr.plan import plancmd
+from lean_herdr.plan.plan import BRANCH_FILES
 from lean_herdr.plan.plancmd import (
     PLAN_RULES_SUMMARY,
     BriefError,
@@ -71,8 +72,9 @@ class Repo:
     `files` maps `<ref>:<path>` to what `git show` prints; `outlines` maps a plan text to
     what `lean-md outline` prints for it -- a text without one gets lean-md 0.2.3's refusal.
     `lean-md render` echoes what it was asked for. `toplevel` is what `git rev-parse
-    --show-toplevel` prints; None makes it fail. Every other git call succeeds with nothing
-    on stdout: `cat-file -e` finds the file, `diff --name-only` names no change.
+    --show-toplevel` prints; None makes it fail. `git rev-parse --verify` finds what `files`
+    has and the tooling of every branch. Every other git call succeeds with nothing on
+    stdout: `diff --name-only` names no change.
     """
 
     def __init__(
@@ -105,6 +107,9 @@ class Repo:
                 if text is not None
                 else Completed(returncode=128, stderr="fatal: bad object")
             )
+        if cmd[:3] == ["git", "rev-parse", "--verify"] and ":" in cmd[-1]:
+            there = cmd[-1] in self.files or cmd[-1].partition(":")[2] in BRANCH_FILES
+            return Completed(stdout="b10b\n") if there else Completed(returncode=1)
         if cmd[:3] == ["git", "rev-parse", "--show-toplevel"]:
             if self.toplevel is None:
                 return Completed(returncode=128, stderr="fatal: not a git repository")
@@ -555,7 +560,7 @@ def test_renders_run_in_the_worktree_and_the_plan_is_read_in_the_root(tmp_path):
     assert renders == {"/wt/shop"}
     assert others == {"/repo"}
     kinds = {tuple(cmd[:2]) for cmd, _cwd in repo.calls}
-    assert {("git", "show"), ("lean-md", "outline"), ("git", "cat-file"), ("git", "diff")} <= kinds
+    assert {("git", "show"), ("lean-md", "outline"), ("git", "rev-parse"), ("git", "diff")} <= kinds
 
 
 def test_a_failing_render_names_the_file_and_the_phase(tmp_path):

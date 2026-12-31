@@ -24,7 +24,7 @@ from lean_herdr.orders.orders import COMMIT_RE, LAND, RELEASE, Order, fold, mess
 from lean_herdr.plan import landcopy
 from lean_herdr.plan.adopt import HUMAN, for_an_agent
 from lean_herdr.plan.landcfg import LandSettings
-from lean_herdr.plan.plan import plan_branch, plan_path, show
+from lean_herdr.plan.plan import one_line, plan_branch, plan_path, show
 from lean_herdr.plan.plancmd import next_answer
 from lean_herdr.plan.target import of_run, plan_orders
 from lean_herdr.safety.scan import (
@@ -604,7 +604,7 @@ class Lander:
             failed = {"ok": False, "error": str(exc), **rest, **done, **exc.rest}
             return {**failed, **self._branch_state()}
         except ScanError as exc:
-            failed = {"ok": False, "error": f"git_failed: {exc}", **rest, **done}
+            failed = {"ok": False, "error": f"git_failed: {one_line(str(exc))}", **rest, **done}
             return {**failed, **self._branch_state()}
         if landing.state != "completed":
             said = {"message": "landed" + (" and pushed" if done["pushed"] else "")}
@@ -662,4 +662,4 @@ def land(
     except LandError as exc:
         return {"ok": False, "error": str(exc), "merged": False, **exc.rest}
     except ScanError as exc:
-        return {"ok": False, "error": f"git_failed: {exc}", "merged": False}
+        return {"ok": False, "error": f"git_failed: {one_line(str(exc))}", "merged": False}

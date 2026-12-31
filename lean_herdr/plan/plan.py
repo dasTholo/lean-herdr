@@ -25,6 +25,8 @@ REQUIRED_PHASES = ("constraints", "lanes")
 TASK_PHASE_RE = re.compile(r"task-([1-9][0-9]*)")
 
 GIT_TIMEOUT_S = 10.0
+#: The longest text of git in an answer.
+SAID_MAX = 300
 OUTLINE_TIMEOUT_S = 30.0
 
 #: What a worker renders or reads inside the plan branch's worktree (spec section 4).
@@ -118,9 +120,51 @@ def run_git(root: Path, *args: str, runner: Any) -> subprocess.CompletedProcess[
 
 
 def show(root: Path, ref: str, path: str, *, runner: Any = subprocess.run) -> str | None:
-    """`git show <ref>:<path>` -- None when the ref or the file is not there."""
+    """`git show <ref>:<path>` -- None when it is not there or git failed.
+
+    Only for a caller that may take a failure for a missing file. Others ask `read_at`.
+    """
     proc = run_git(root, "show", f"{ref}:{path}", runner=runner)
     return proc.stdout if proc is not None and proc.returncode == 0 else None
+
+
+def one_line(text: str) -> str:
+    """What git said, on one line of at most SAID_MAX characters."""
+    line = " ".join(text.split())
+    return line if len(line) <= SAID_MAX else line[: SAID_MAX - 1].rstrip() + "…"
+
+
+def git_failed(what: str, proc: subprocess.CompletedProcess[str] | None) -> PlanError:
+    """The error for a git command that failed itself, with git's own words."""
+    if proc is None:
+        return PlanError(f"git_failed: {what}: git gave no answer")
+    return PlanError(f"git_failed: {what}: {one_line(proc.stderr or f'exit {proc.returncode}')}")
+
+
+def object_at(root: Path, name: str, *, runner: Any) -> str | None:
+    """The object git knows under `name`. None: there is none, which git says with exit 1 alone.
+
+    Everything else is git's own failure, a PlanError.
+    """
+    proc = run_git(root, "rev-parse", "--verify", "--quiet", name, runner=runner)
+    if proc is not None and proc.returncode == 0:
+        return proc.stdout.strip()
+    if proc is None or proc.returncode != 1 or proc.stderr.strip():
+        raise git_failed(f"cannot look up {name}", proc)
+    return None
+
+
+def read_at(root: Path, ref: str, path: str, *, runner: Any = subprocess.run) -> str | None:
+    """`git show <ref>:<path>` -- None when it is not there, a PlanError when git failed.
+
+    `git show` ends both with the same exit code, so a second question tells them apart.
+    """
+    proc = run_git(root, "show", f"{ref}:{path}", runner=runner)
+    if proc is not None and proc.returncode == 0:
+        return proc.stdout
+    if proc is None or object_at(root, f"{ref}:{path}", runner=runner) is not None:
+        raise git_failed(f"cannot read {path} on {ref}", proc)
+    return None
 
 
 def spec_tasks(text: str) -> tuple[str, ...]:
@@ -161,7 +205,7 @@ def read_source(
     """
     refs = (ref,) if ref else (plan_branch(slug), *merged)
     for candidate in refs:
-        text = show(root, candidate, plan_path(slug), runner=runner)
+        text = read_at(root, candidate, plan_path(slug), runner=runner)
         if text is not None:
             return candidate, text
     raise PlanError(f"no_plan: {' and '.join(refs)} carry no {plan_path(slug)}")
@@ -372,13 +416,15 @@ def rule_findings(plan: Plan, data: dict[str, Any]) -> tuple[list[Finding], list
 def branch_findings(
     root: Path, plan: Plan, *, merged: Sequence[str] = MAIN, runner: Any = subprocess.run
 ) -> list[Finding]:
-    """What the plan branch lacks or changes that its workers need unchanged from its target."""
+    """What the plan branch lacks or changes that its workers need unchanged from its target.
+
+    PlanError when git cannot tell.
+    """
     if plan.ref in merged:
         return []
     errors: list[Finding] = []
     for path in BRANCH_FILES:
-        proc = run_git(root, "cat-file", "-e", f"{plan.ref}:{path}", runner=runner)
-        if proc is None or proc.returncode != 0:
+        if object_at(root, f"{plan.ref}:{path}", runner=runner) is None:
             errors.append(
                 Finding(
                     "missing_on_branch",
@@ -388,8 +434,9 @@ def branch_findings(
     proc = run_git(
         root, "diff", "--name-only", f"{merged[0]}...{plan.ref}", "--", *TOOLING_DIRS, runner=runner
     )
-    changed = proc.stdout.split() if proc is not None and proc.returncode == 0 else []
-    for path in changed:
+    if proc is None or proc.returncode != 0:
+        raise git_failed(f"cannot compare {plan.ref} with {merged[0]}", proc)
+    for path in proc.stdout.split():
         errors.append(
             Finding(
                 "branch_touches_tooling",

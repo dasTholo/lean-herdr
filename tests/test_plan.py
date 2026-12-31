@@ -5,12 +5,14 @@ import pytest
 
 from lean_herdr.plan.plan import (
     BRANCH_FILES,
+    SAID_MAX,
     Finding,
     Plan,
     PlanError,
     Task,
     branch_findings,
     load_plan,
+    object_at,
     outline,
     plan_branch,
     plan_path,
@@ -84,6 +86,7 @@ def test_main_carries_the_plan_after_the_merge():
                 returncode=128, stderr="invalid object name"
             ),
             ("show", f"main:{PLAN_FILE}"): Completed(stdout=TEXT),
+            ("rev-parse",): Completed(returncode=1),
         }
     )
     assert read_source(ROOT, SLUG, runner=proc) == ("main", TEXT)
@@ -96,9 +99,33 @@ def test_an_explicit_ref_is_the_only_one_asked():
 
 
 def test_no_ref_carrying_the_plan_is_no_plan():
+    proc = FakeProc({("rev-parse",): Completed(returncode=1)}, default=Completed(returncode=128))
     with pytest.raises(PlanError) as caught:
-        read_source(ROOT, SLUG, runner=FakeProc(default=Completed(returncode=128)))
+        read_source(ROOT, SLUG, runner=proc)
     assert str(caught.value) == f"no_plan: plan/shop and main carry no {PLAN_FILE}"
+
+
+@pytest.mark.parametrize(
+    "looked_up",
+    [
+        Completed(stdout="b10b\n"),
+        Completed(returncode=128, stderr="fatal: bad object"),
+        Completed(returncode=1, stderr="fatal: bad object"),
+    ],
+)
+def test_a_plan_that_is_there_or_may_be_and_cannot_be_read_is_git_failed(looked_up):
+    broken = Completed(returncode=128, stderr="fatal: bad object")
+    proc = FakeProc({("rev-parse",): looked_up}, default=broken)
+    with pytest.raises(PlanError, match=r"^git_failed: .*: fatal: bad object$"):
+        read_source(ROOT, SLUG, runner=proc)
+
+
+def test_the_text_of_git_is_one_short_line():
+    broken = Completed(returncode=128, stderr="error: a\nfatal: b\n" + "x" * 999)
+    with pytest.raises(PlanError) as caught:
+        object_at(ROOT, "main:x", runner=FakeProc(default=broken))
+    said = str(caught.value).removeprefix("git_failed: cannot look up main:x: ")
+    assert said.startswith("error: a fatal: b x") and len(said) == SAID_MAX and said[-1] == "…"
 
 
 def test_outline_hands_the_plan_on_stdin_and_runs_in_the_root():
@@ -315,7 +342,7 @@ def test_the_branch_must_carry_the_tooling():
     missing = BRANCH_FILES[1]
     proc = FakeProc(
         replies={
-            ("cat-file", "-e", f"plan/shop:{missing}"): Completed(returncode=128),
+            ("rev-parse", "--verify", "--quiet", f"plan/shop:{missing}"): Completed(returncode=1),
             ("diff", "--name-only"): Completed(stdout=""),
         }
     )
@@ -348,6 +375,13 @@ def test_a_branch_that_changes_the_tooling_is_refused():
         ".lean-ctx/lean-md/",
         ".lean-ctx/lean-herdr/briefs/",
     )
+
+
+@pytest.mark.parametrize("failing", ["rev-parse", "diff"])
+def test_a_branch_git_cannot_look_at_is_not_a_clean_one(failing):
+    broken = Completed(returncode=128, stderr="fatal: bad object")
+    with pytest.raises(PlanError, match=r"^git_failed: .*: fatal: bad object$"):
+        branch_findings(ROOT, plan_of(routed(1)), runner=FakeProc({(failing,): broken}))
 
 
 def test_a_plan_read_from_main_gets_no_branch_findings():

@@ -36,9 +36,9 @@ from lean_herdr.plan.plan import (
     outline,
     plan_branch,
     plan_path,
+    read_at,
     read_source,
     run_git,
-    show,
     structure,
 )
 from lean_herdr.plan.planrun import next_step, task_summary
@@ -362,9 +362,9 @@ def next_answer(
     head, merged = {"ok": True, "target": target.branch}, target.merged_in
     # Origin counts as well: a human may have merged there, or pushed from another checkout.
     carriers = (*merged, f"refs/remotes/origin/{target.branch}")
-    if any(show(root, ref, plan_path(slug), runner=runner) is not None for ref in carriers):
-        return {**head, **next_step(None, orders, checks={}, merged=True)}, None
     try:
+        if any(read_at(root, ref, plan_path(slug), runner=runner) is not None for ref in carriers):
+            return {**head, **next_step(None, orders, checks={}, merged=True)}, None
         checks = _checks(root, slug, data, orders, merged=merged, runner=runner)
         changed = plan_changed(root, slug, orders, runner=runner)
     except PlanError as exc:

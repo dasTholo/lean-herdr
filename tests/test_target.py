@@ -18,7 +18,7 @@ from lean_herdr.plan.plan import PlanError
 from lean_herdr.plan.plancmd import compose_brief, next_result, prereview_input
 from lean_herdr.plan.target import for_worktree, of_run, plan_orders, resolve
 from lean_herdr.settings import SettingsError, project_settings, settings_for
-from tests.doubles import write_vault
+from tests.doubles import Completed, write_vault
 from tests.gitrepo import SPEC, GitRepo
 from tests.test_plancmd import PLAN_FILE
 
@@ -143,6 +143,18 @@ def test_a_target_that_does_not_exist_is_refused_and_not_created(world):
     world.cards("#branch/gone", "#branch/gone")
     assert world.order()["error"].startswith("no_target_branch: ")
     assert world.repo.git("branch", "--list", "gone") == ""
+
+
+def test_a_git_that_fails_names_no_target(world):
+    """Read as a missing spec, the run would go to the work branch whatever its cards say."""
+
+    def runner(cmd, **kwargs):
+        if cmd[1] == "show":
+            return Completed(returncode=128, stderr="fatal: bad object")
+        return world.repo(cmd, **kwargs)
+
+    with pytest.raises(PlanError, match=r"^git_failed: .*: fatal: bad object$"):
+        resolve(world.root, SPEC, runner=runner)
 
 
 def test_a_spec_that_stands_on_the_feature_branch_alone_is_found(world):

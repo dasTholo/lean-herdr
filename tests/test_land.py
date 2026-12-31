@@ -18,10 +18,10 @@ from lean_herdr.orders.orderlog import append, read_events
 from lean_herdr.plan import land as module
 from lean_herdr.plan import landcopy
 from lean_herdr.plan.adopt import HUMAN
-from lean_herdr.plan.land import PROTECTED, hook_problem, landings, matches
+from lean_herdr.plan.land import PROTECTED, Lander, hook_problem, landings, matches
 from lean_herdr.plan.landcfg import LandSettings, land_settings
 from lean_herdr.plan.plancmd import main, next_result
-from lean_herdr.safety.scan import MARKER
+from lean_herdr.safety.scan import MARKER, ScanError
 from lean_herdr.settings import SettingsError, project_settings, settings_for
 from lean_herdr.workspace.checkcmd import workspace_check
 from tests.doubles import FakeProc, which_stub, write_vault
@@ -758,3 +758,14 @@ def test_wrong_arguments_are_answered_without_a_copy(monkeypatch, capsys, argv, 
     monkeypatch.setattr(landcopy, "rerun", lambda _argv: pytest.fail("copied"))
     main(argv)
     assert says in json.loads(capsys.readouterr().out)["error"]
+
+
+@pytest.mark.parametrize(("owner", "step"), [(Lander, "land"), (Lander, "_push")])
+def test_git_failed_carries_the_words_of_git_on_one_short_line(world, monkeypatch, owner, step):
+    def broken(*_args, **_kwargs):
+        raise ScanError("git fetch exited 128: fatal: a\nfatal: b " + "x" * 999)
+
+    monkeypatch.setattr(owner, step, broken)
+    error = world.land()["error"]
+    assert error.startswith("git_failed: git fetch exited 128: fatal: a fatal: b x")
+    assert len(error) < 350

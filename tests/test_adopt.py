@@ -113,7 +113,16 @@ def test_the_errors_of_plan_check_stand_in_the_answer(repo, log):
     assert [error["kind"] for error in answer["errors"]] == ["unknown_macro"]
 
 
-@pytest.mark.parametrize("spec", ["docs/specs/other.md", "docs/specs", "/etc/hostname"])
+@pytest.mark.parametrize("spec", ["../x.md", "/etc/hostname", "docs/../../x.md"])
+def test_a_spec_outside_the_repository_is_named_as_that(repo, log, spec):
+    assert refusal(repo, log, "spec_outside", spec)["error"] == (
+        f"spec_outside: {spec} lies outside the repository"
+    )
+    assert approve(repo, log)["ok"] is True
+    refusal(repo, log, "spec_outside", spec)
+
+
+@pytest.mark.parametrize("spec", ["docs/specs/other.md", "docs/specs"])
 def test_the_spec_has_to_be_a_file_on_main(repo, log, spec):
     repo.on_branch("docs/specs/other.md", "only on the branch")
     refusal(repo, log, "no_spec", spec)
@@ -145,17 +154,19 @@ def test_a_git_that_hangs_is_git_failed_at_every_call(repo, log, tmp_path):
     assert task_ids(orders=log) == []
 
 
-def test_a_git_that_fails_itself_is_git_failed(repo, log, tmp_path):
-    """What is looked up before the check of the plan, and the plan itself."""
-    for failing in git_calls(repo, tmp_path)[:8]:
+def test_a_git_that_fails_itself_is_git_failed_at_every_call(repo, log, tmp_path):
+    calls = git_calls(repo, tmp_path)
+    assert {"show", "rev-parse", "cat-file", "diff"} == {cmd[1] for cmd in calls}
+    for failing in calls:
 
         def runner(cmd, failing=failing, **kwargs):
             if cmd == failing:
-                return Completed(returncode=128, stderr="fatal: bad object")
+                return Completed(returncode=128, stderr="fatal: bad\nobject\n")
             return repo(cmd, **kwargs)
 
         answer = adopt(repo.root, "shop", SPEC, {}, [], orders_dir=log, runner=runner)
         assert answer["ok"] is False and answer["error"].startswith("git_failed: "), failing
+        assert answer["error"].endswith(": fatal: bad object"), failing
     assert task_ids(orders=log) == []
 
 
@@ -194,16 +205,19 @@ def test_a_changed_plan_can_be_approved_again(repo, log):
     assert (answer["reason"], answer["task_id"]) == ("plan_changed", second["task_id"])
 
 
+@pytest.mark.parametrize("hangs", [True, False])
 @pytest.mark.parametrize("late", [0, 1])
-def test_a_plan_git_cannot_read_is_an_error_and_no_change(repo, log, late):
-    """The plan on the branch and the approved one are read; either call may hang."""
+def test_a_plan_git_cannot_read_is_an_error_and_no_change(repo, log, late, hangs):
+    """The plan on the branch and the approved one are read; either call may hang or fail."""
     head = approve(repo, log)["head"]
-    hanging = ["git", "show", f"{('plan/shop', head)[late]}:{PLAN_FILE}"]
+    broken = ["git", "show", f"{('plan/shop', head)[late]}:{PLAN_FILE}"]
 
     def runner(cmd, **kwargs):
-        if cmd == hanging:
+        if cmd != broken:
+            return repo(cmd, **kwargs)
+        if hangs:
             raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
-        return repo(cmd, **kwargs)
+        return Completed(returncode=128, stderr="fatal: bad object")
 
     answer = next_result(repo.root, "shop", {}, orders_dir=log, runner=runner)
     assert answer["ok"] is False and answer["error"].startswith("git_failed: ")

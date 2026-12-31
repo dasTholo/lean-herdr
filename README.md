@@ -80,9 +80,11 @@ The approval goes into the order log as a completed plan order, and `plan next` 
 is refused while the branch or the plan on it is missing (`no_branch`, `no_plan`), `plan check` finds
 errors (`check_failed`, with the errors), neither the run's target nor the work branch carries the spec
 (`no_spec`), the slug has other orders than approvals (`orders_exist`), the target already carries the
-plan (`plan_merged`) or there is no single target (`branch_conflict`, `no_target_branch`).
-`git_failed` says nothing about any of them: git gave no answer in time or failed itself, so run the
-command again. When
+plan (`plan_merged`), there is no single target (`branch_conflict`, `no_target_branch`) or `--spec` names
+a file outside the repository (`spec_outside`).
+`git_failed` says nothing about any of them: git gave no answer in time or failed itself, and the answer
+ends with git's own words. `plan check` and `plan next` answer the same instead of taking such a plan for a
+missing or an unchanged one. When
 the plan on the branch changes before task 1 is ordered, `plan next` escalates with `plan_changed`: put
 the approved version back, or approve the new one with the same command; the newest approval counts.
 A plan is adopted by you or by your planning session; an agent of lean-herdr gets `human_only`, and

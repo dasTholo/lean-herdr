@@ -7,7 +7,7 @@ run's first order records it, and from then on the log alone counts: agents neve
 from __future__ import annotations
 
 import subprocess
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -18,7 +18,15 @@ from lean_herdr.board.vaultfs import VaultError
 from lean_herdr.orders.orderlog import read_events, state_dir, task_ids
 from lean_herdr.orders.orders import Order, fold
 from lean_herdr.plan.landcfg import LandSettings, land_settings
-from lean_herdr.plan.plan import PlanError, plan_branch, run_git, show, spec_tasks
+from lean_herdr.plan.plan import (
+    PlanError,
+    object_at,
+    plan_branch,
+    read_at,
+    run_git,
+    show,
+    spec_tasks,
+)
 
 #: The branch tags of every card, by its id.
 Tags = Mapping[str, tuple[str, ...]]
@@ -47,10 +55,18 @@ def of_run(orders: Iterable[Order], cfg: LandSettings) -> Target:
     return Target(branch, (branch,), tuple(dict.fromkeys((branch, cfg.work))))
 
 
-def read_spec(root: Path, spec: str, refs: Iterable[str], *, runner: Any) -> str | None:
-    """The spec out of the first of these branches that carries it."""
+def read_spec(
+    root: Path,
+    spec: str,
+    refs: Iterable[str],
+    *,
+    runner: Any,
+    read: Callable[..., str | None] = show,
+) -> str | None:
+    """The spec out of the first of these branches that carries it. `read_at` as `read`: a
+    PlanError when git fails, and not the next branch."""
     return next(
-        (text for ref in refs if (text := show(root, ref, spec, runner=runner)) is not None), None
+        (text for ref in refs if (text := read(root, ref, spec, runner=runner)) is not None), None
     )
 
 
@@ -80,17 +96,14 @@ def resolve(root: Path, spec: str, *, runner: Any = subprocess.run) -> str:
         # The name of the error alone: a decoding error would quote the note.
         raise PlanError(f"todo_unreadable: {type(exc).__name__}") from exc
     refs = dict.fromkeys([work, *sorted({name for names in tags.values() for name in names})])
-    text = read_spec(root, spec, refs, runner=runner)
+    text = read_spec(root, spec, refs, runner=runner, read=read_at)
     found = tagged(spec_tasks(text or ""), tags, work) or [work]
     if len(found) > 1:
         raise PlanError(f"branch_conflict: the cards of {spec} name {', '.join(found)}")
     (branch,) = found
-    if branch != LandSettings.main:
-        there = run_git(
-            root, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}", runner=runner
-        )
-        if there is None or there.returncode != 0:
-            raise PlanError(f"no_target_branch: there is no branch {branch}; lean-herdr makes none")
+    there = branch == LandSettings.main or object_at(root, f"refs/heads/{branch}", runner=runner)
+    if not there:
+        raise PlanError(f"no_target_branch: there is no branch {branch}; lean-herdr makes none")
     return branch
 
 
@@ -106,7 +119,12 @@ def plan_orders(slug: str, *, orders_dir: str | Path) -> list[Order]:
 def recorded(
     root: Path, orders: Sequence[Order], spec: str | None, *, runner: Any = subprocess.run
 ) -> str | None:
-    """The target to write into a run's next order. None: the run is older than this record."""
+    """The target to write into a run's next order. None: the run is older than this record.
+
+    A spec outside the repository is a PlanError: git would only fail on its name.
+    """
+    if spec and not (root / spec).resolve().is_relative_to(root.resolve()):
+        raise PlanError(f"spec_outside: {spec} lies outside the repository")
     if orders:
         return next((order.target for order in orders if order.target), None)
     return resolve(root, spec, runner=runner) if spec else land_settings(root.name).work

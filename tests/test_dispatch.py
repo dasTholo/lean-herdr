@@ -1681,6 +1681,8 @@ def test_an_agent_name_over_32_characters_is_refused_before_any_pane(monkeypatch
 def test_an_agent_name_of_exactly_32_characters_still_dispatches(monkeypatch, tmp_path, capsys):
     root = tmp_path / "repo"
     write_role_fixture(root, "builder")
+    # No repository here: git finds no spec, and the target is the work branch.
+    monkeypatch.setattr("lean_herdr.plan.target.read_at", lambda *_a, **_kw: None)
     seen = _spy_dispatch(monkeypatch)
     result = _line(
         [

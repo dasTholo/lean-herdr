@@ -13,7 +13,8 @@ from lean_herdr.plan import release as module
 from lean_herdr.plan.land import Lander
 from lean_herdr.plan.landcfg import LandSettings
 from lean_herdr.plan.plancmd import next_result
-from lean_herdr.plan.release import main, release
+from lean_herdr.plan.release import Release, main, release
+from lean_herdr.safety.scan import ScanError
 from tests.landworld import BOTH, HOOK, World
 from tests.test_plancmd import order
 
@@ -347,3 +348,14 @@ def test_wrong_arguments_are_one_json_line(world, monkeypatch, capsys, argv, say
     assert main(argv) == 0
     answer = json.loads(capsys.readouterr().out)
     assert answer["ok"] is False and says in answer["error"]
+
+
+@pytest.mark.parametrize(("owner", "step"), [(Release, "release"), (module, "push")])
+def test_git_failed_carries_the_words_of_git_on_one_short_line(world, monkeypatch, owner, step):
+    def broken(*_args, **_kwargs):
+        raise ScanError("git fetch exited 128: fatal: a\nfatal: b " + "x" * 999)
+
+    monkeypatch.setattr(owner, step, broken)
+    error = call(world, approve=world.tip("dev"))["error"]
+    assert error.startswith("git_failed: git fetch exited 128: fatal: a fatal: b x")
+    assert len(error) < 350
