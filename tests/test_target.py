@@ -16,7 +16,7 @@ from lean_herdr.plan.adopt import adopt
 from lean_herdr.plan.landcfg import LandSettings, land_settings
 from lean_herdr.plan.plan import PlanError
 from lean_herdr.plan.plancmd import compose_brief, next_result, prereview_input
-from lean_herdr.plan.target import for_worktree, of_run, plan_orders, resolve
+from lean_herdr.plan.target import for_worktree, of_checkout, of_run, plan_orders, resolve
 from lean_herdr.settings import SettingsError, project_settings, settings_for
 from tests.doubles import Completed, write_vault
 from tests.gitrepo import SPEC, GitRepo
@@ -262,6 +262,22 @@ def test_a_runs_branch_starts_from_its_target_and_a_single_one_as_ever(world):
     assert for_worktree(world.root, "plan/shop", None, runner=world.repo) == ("dev", "dev")
     assert for_worktree(world.root, "feat/x", None) == ("dev", "@")
     assert for_worktree(world.root, None, None) == ("dev", "@")
+
+
+def test_a_checkout_is_measured_from_the_target_of_its_run(world, tmp_path):
+    tree = tmp_path / "tree"
+    world.repo.git("worktree", "add", "-q", str(tree), "plan/shop")
+    assert of_checkout(tree) == "dev", "a run without an order goes to the work branch"
+    world.repo.git("branch", "feat/big")
+    world.cards("#branch/feat/big", "#branch/feat/big")
+    world.order()
+    assert of_checkout(tree) == of_checkout(tree / "docs") == "feat/big"
+    assert of_checkout(world.root) == "dev", "no run, so the work branch"
+
+
+def test_without_the_work_branch_nobody_named_one(world):
+    world.repo.git("branch", "-D", "dev")
+    assert of_checkout(world.root) is None
 
 
 def test_the_order_names_branch_target_and_worktree(world, tmp_path):

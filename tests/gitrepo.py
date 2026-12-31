@@ -70,7 +70,9 @@ class GitRepo:
         return head
 
     def __call__(self, cmd, **kwargs):
-        """`subprocess.run` for the code under test: git is real, `lean-md outline` is not."""
+        """`subprocess.run` for the code under test: git is real, lean-md is not."""
+        if cmd[:2] == ["lean-md", "render"]:
+            return Completed(stdout="rendered\n")
         if cmd[0] == "lean-md":
             data = BROKEN if kwargs["input"] == "broken" else CLEAN
             return Completed(stdout=json.dumps(data))

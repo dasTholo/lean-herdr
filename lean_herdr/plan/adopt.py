@@ -103,7 +103,9 @@ def _adopt(
     if object_at(root, f"{head}:{path}", runner=runner) is None:
         return _refused("no_plan", f"{branch} carries no {path}")
     # The commit, not the branch: what was checked is what gets approved.
-    plan = load_plan(root, slug, data, ref=head, merged=target.merged_in, runner=runner)
+    plan = load_plan(
+        root, slug, data, ref=head, merged=target.merged_in, rendered=True, runner=runner
+    )
     if plan.errors:
         why = f"plan check finds {len(plan.errors)} errors in {path}"
         return _refused("check_failed", why, errors=[error.as_json() for error in plan.errors])

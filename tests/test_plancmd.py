@@ -439,14 +439,18 @@ def brief(orders, task_id, repo, *, data=None):
 
 
 def test_an_implement_brief_is_the_brief_the_task_and_the_order(tmp_path):
-    order(tmp_path, "o-1", "implement", task="2")
+    order(tmp_path, "o-1", "implement", task="2", start="aaa1111")
     repo = Repo()
     assert brief(tmp_path, "o-1", repo) == (
         "<.lean-ctx/lean-herdr/briefs/implement.lmd.md>\n\n"
         f"<{PLAN_FILE} --phase constraints>\n\n"
         f"<{PLAN_FILE} --phase task-2>\n\n"
+        "## Your change\n\n"
+        "`wt step diff aaa1111` shows what you changed since this order began. Use it wherever this "
+        "brief says `wt step diff`: without a commit it shows the whole branch, and measures it from "
+        "the default branch.\n\n"
         "## Order\n\n"
-        "o-1  [created]  <- orch\n"
+        "o-1  [working]  <- orch\n"
         "implement of plan shop"
     )
     assert {cwd for _cmd, cwd in repo.calls} == {"/wt/shop"}
@@ -467,6 +471,7 @@ def test_a_branch_implement_brief_carries_the_constraints_and_the_findings_it_an
     assert "--phase task-" not in text
     assert "after: o-1 (builder-plan-shop, completed)" in text
     assert "app/main.py leaks a debug print" in text
+    assert "`wt step diff main` shows what you changed" in text, "no start head on this order"
 
 
 def test_a_task_review_diffs_from_the_start_head_of_the_first_implement_round(tmp_path):
@@ -555,9 +560,12 @@ def test_renders_run_in_the_worktree_and_the_plan_is_read_in_the_root(tmp_path):
     repo = Repo({f"plan/shop:{PLAN_FILE}": "clean"}, {"clean": CLEAN})
     brief(tmp_path, "o-1", repo)
     brief(tmp_path, "o-2", repo)
-    renders = {cwd for cmd, cwd in repo.calls if cmd[:2] == ["lean-md", "render"]}
+    renders = {(cwd, cmd[2]) for cmd, cwd in repo.calls if cmd[:2] == ["lean-md", "render"]}
     others = {cwd for cmd, cwd in repo.calls if cmd[:2] != ["lean-md", "render"]}
-    assert renders == {"/wt/shop"}
+    briefs = ".lean-ctx/lean-herdr/briefs"
+    named = {PLAN_FILE, f"{briefs}/review.lmd.md", f"{briefs}/plan-review.lmd.md"}
+    assert {path for cwd, path in renders if cwd == "/wt/shop"} == named
+    assert {cwd for cwd, path in renders if path not in named} == {"/repo"}, "`plan check` alone"
     assert others == {"/repo"}
     kinds = {tuple(cmd[:2]) for cmd, _cwd in repo.calls}
     assert {("git", "show"), ("lean-md", "outline"), ("git", "rev-parse"), ("git", "diff")} <= kinds

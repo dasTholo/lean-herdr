@@ -15,6 +15,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from lean_herdr.plan.rendering import Unavailable, faults
 from lean_herdr.settings import STAGES, SettingsError, role_for_work
 
 PLANS_DIR = "docs/lean-md/plans"
@@ -446,6 +447,25 @@ def branch_findings(
     return errors
 
 
+def render_findings(
+    root: Path, slug: str, text: str, data: dict[str, Any], *, runner: Any = subprocess.run
+) -> list[Finding]:
+    """Every phase the way `plan brief` renders it: one lean-md fails on is an error here.
+
+    PlanError when lean-md cannot be asked.
+    """
+    phases = [
+        (str(phase.get("name", "")), int(phase.get("line") or 1))
+        for phase in data["phases"]
+        if isinstance(phase, dict)
+    ]
+    try:
+        found = faults(root, plan_path(slug), text, phases, runner=runner)
+    except Unavailable as exc:
+        raise PlanError(f"config_error: lean-md render unavailable: {exc}") from exc
+    return [Finding("render_failed", message, line, phase) for phase, line, message in found]
+
+
 def load_plan(
     root: Path,
     slug: str,
@@ -453,12 +473,20 @@ def load_plan(
     *,
     ref: str | None = None,
     merged: Sequence[str] = MAIN,
+    rendered: bool = False,
     runner: Any = subprocess.run,
 ) -> Plan:
-    """Read, outline and check one plan. Raises PlanError when it cannot be read at all."""
+    """Read, outline and check one plan. Raises PlanError when it cannot be read at all.
+
+    `rendered` renders every phase, too. Only for a caller that answers whether the plan is good:
+    it takes lean-md up to half a second for each phase of a long plan.
+    """
     found, text = read_source(root, slug, ref=ref, merged=merged, runner=runner)
-    plan = structure(slug, found, outline(root, text, runner=runner))
+    outlined = outline(root, text, runner=runner)
+    plan = structure(slug, found, outlined)
     errors, warnings = rule_findings(plan, data)
+    if rendered:
+        errors += render_findings(root, slug, text, outlined, runner=runner)
     errors += branch_findings(root, plan, merged=merged, runner=runner)
     ordered = sorted([*plan.errors, *errors], key=lambda finding: (finding.line, finding.kind))
     return replace(plan, errors=tuple(ordered), warnings=tuple(warnings))

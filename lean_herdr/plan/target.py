@@ -12,11 +12,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from lean_herdr.adapters.bus import canonical_root
 from lean_herdr.board.config import board_paths
 from lean_herdr.board.todo import Todo
 from lean_herdr.board.vaultfs import VaultError
 from lean_herdr.orders.orderlog import read_events, state_dir, task_ids
-from lean_herdr.orders.orders import Order, fold
+from lean_herdr.orders.orders import PLAN_SLUG_RE, Order, fold
 from lean_herdr.plan.landcfg import LandSettings, land_settings
 from lean_herdr.plan.plan import (
     PlanError,
@@ -147,6 +148,23 @@ def for_worktree(
         raise PlanError(f"usage_error: the first worker of {worktree} needs --spec")
     branch = recorded(root, orders, spec, runner=runner) or cfg.work
     return branch, branch
+
+
+def of_checkout(cwd: Path, *, runner: Any = subprocess.run) -> str | None:
+    """The branch the change in this checkout goes to: its run's target, else the work branch.
+
+    None: the repository has no such branch, so nobody named one.
+    """
+    root = canonical_root(cwd)
+    cfg = land_settings(root.name)
+    here = run_git(cwd, "branch", "--show-current", runner=runner)
+    branch = here.stdout.strip() if here else ""
+    slug = branch.removeprefix(plan_branch(""))
+    of_a_run = PLAN_SLUG_RE.fullmatch(slug) and slug != branch
+    orders = plan_orders(slug, orders_dir=state_dir(root)) if of_a_run else []
+    target = of_run(orders, cfg).branch
+    known = object_at(root, f"refs/heads/{target}", runner=runner)
+    return target if known else None
 
 
 def place(order: Order, cwd: Path, *, runner: Any = subprocess.run) -> str:

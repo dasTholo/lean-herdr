@@ -593,7 +593,7 @@ def wt_diff(
     the set `wt merge` would take. `git diff` alone would miss the
     committed part, `git diff main...` the untracked one.
 
-    `base` diffs since that commit instead of since branching: in plan mode one task's
+    `base`, a commit or a branch, takes the place of the default branch: in plan mode one task's
     changes, without the plan commit and the tasks before it.
 
     Untracked is also why the decode is lenient: a single latin-1 file
@@ -751,6 +751,21 @@ def prereview_result(
     return {"prereview": ruling, "prereview_note": note}
 
 
+def _own_target(path: str) -> str | None:
+    """What the change at `path` is measured from when nobody names a base. None: ask `wt`.
+
+    A settings file or an order log nobody can read is an error of its own: the default branch
+    would bring in foreign commits, and the judge would reject them.
+    """
+    # On the call: `generate` runs on every commit and needs none of it.
+    from lean_herdr.plan.target import of_checkout
+
+    try:
+        return of_checkout(Path(path))
+    except BusError:
+        return None  # `wt` says itself that this is no repository.
+
+
 def _positive_seconds(text: str) -> float:
     """A timeout has to bound something, and zero or less bounds nothing.
 
@@ -786,7 +801,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--base",
         default=None,
-        help="prereview: diff since this commit instead of since branching",
+        help="prereview: diff since this commit instead of since the run's target, or the work "
+        "branch of [land.<repo>] outside a run",
     )
     p.add_argument(
         "--plan",
@@ -886,7 +902,13 @@ def main(argv: list[str] | None = None) -> int:
         skip = _skip("bad_base")
         sys.stdout.write(f"{skip['prereview']}\n{skip['prereview_note']}\n")
         return 0
-    diff = wt_diff(args.path, base=args.base, timeout_s=args.timeout or DIFF_TIMEOUT_S)
+    try:
+        base = args.base or _own_target(args.path)
+    except Exception as exc:  # noqa: BLE001 -- a withheld ruling, never a traceback
+        print(f"lean-herdr llm: no base: {exc}", file=sys.stderr)
+        sys.stdout.write("skipped\nno_base\n")
+        return 0
+    diff = wt_diff(args.path, base=base, timeout_s=args.timeout or DIFF_TIMEOUT_S)
     if diff is None:
         # `skipped`, exactly as prereview_result() answers the same cause
         # on the --await path: one failure, one ruling, whichever entry

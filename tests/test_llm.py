@@ -22,7 +22,7 @@ import pytest
 
 from lean_herdr.adapters import openrouter
 from lean_herdr.llm import llm
-from lean_herdr.settings import OVERLAY_PATH, SETTINGS_PATH, LlmSettings
+from lean_herdr.settings import OVERLAY_PATH, SETTINGS_PATH, LlmSettings, SettingsError
 from tests.doubles import Completed
 
 #: Every generate() call in here passes `settings=` explicitly. Without
@@ -1059,8 +1059,9 @@ def test_the_absent_prereview_flags_stay_none_and_the_defaults_differ(monkeypatc
 
     monkeypatch.setattr(llm, "wt_diff", fake_wt_diff)
     monkeypatch.setattr(llm, "prereview", fake_prereview)
+    monkeypatch.setattr("lean_herdr.plan.target.of_checkout", lambda cwd: f"target of {cwd}")
     assert llm.main(["prereview"]) == 0
-    assert fetched == {"path": ".", "base": None, "timeout_s": llm.DIFF_TIMEOUT_S}
+    assert fetched == {"path": ".", "base": "target of .", "timeout_s": llm.DIFF_TIMEOUT_S}
     assert judged_with["order"] == ""
     assert judged_with["model"] is None
     assert judged_with["effort"] is None
@@ -1169,6 +1170,19 @@ def test_the_cli_skips_a_base_that_is_no_commit_and_never_reaches_wt(monkeypatch
     captured = capsys.readouterr()
     assert captured.out == "skipped\nbad_base\n"
     assert "--base" in captured.err
+
+
+def test_the_cli_judges_nothing_when_the_target_cannot_be_read(monkeypatch, capsys):
+    """Measured from the default branch, the judge would reject foreign commits."""
+
+    def broken(_cwd):
+        raise SettingsError("land.repo.work: expected a name")
+
+    monkeypatch.setattr("lean_herdr.plan.target.of_checkout", broken)
+    monkeypatch.setattr(llm, "wt_diff", lambda *a, **kw: pytest.fail("no base, no diff"))
+    assert llm.main(["prereview", "--order", "x"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "skipped\nno_base\n" and "land.repo.work" in captured.err
 
 
 def test_the_cli_takes_base_and_plan(monkeypatch):

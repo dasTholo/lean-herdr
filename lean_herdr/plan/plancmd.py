@@ -42,6 +42,7 @@ from lean_herdr.plan.plan import (
     structure,
 )
 from lean_herdr.plan.planrun import next_step, task_summary
+from lean_herdr.plan.rendering import BriefError, render
 from lean_herdr.plan.target import Target, of_run, plan_orders, read_spec
 from lean_herdr.settings import (
     STAGES,
@@ -56,43 +57,6 @@ SUBCOMMANDS = ("check", "next", "show", "adopt", "land", "brief")
 
 #: One brief per step, rendered whole in the worker's worktree (spec section 4).
 BRIEFS_DIR = Path(".lean-ctx") / "lean-herdr" / "briefs"
-
-RENDER_TIMEOUT_S = 60.0
-
-
-class BriefError(Exception):
-    """Why no brief could be put together -- the one line `plan brief` prints on stderr."""
-
-
-def render(
-    cwd: Path, path: str | Path, *, phase: str | None = None, runner: Any = subprocess.run
-) -> str:
-    """`lean-md render <path> [--phase <phase>] --consumer=ai` in `cwd`, stripped.
-
-    `cwd` is the worker's worktree: imports and `@include` resolve against it, and a phase
-    render writes to that worktree's lean-ctx session, which is wanted (spec section 6.5).
-    """
-    where = f"{path} --phase {phase}" if phase else str(path)
-    cmd = ["lean-md", "render", str(path), *(["--phase", phase] if phase else []), "--consumer=ai"]
-    try:
-        proc = runner(
-            cmd,
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=RENDER_TIMEOUT_S,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        raise BriefError(f"render_failed: {where}: {exc}") from exc
-    text = (proc.stdout or "").strip()
-    if proc.returncode != 0 or not text:
-        lines = (proc.stderr or "").strip().splitlines()
-        raise BriefError(
-            f"render_failed: {where}: {lines[0] if lines else f'exit {proc.returncode}'}"
-        )
-    return text
 
 
 def _lines(cwd: Path, *args: str, runner: Any) -> list[str]:
@@ -139,6 +103,16 @@ def _diff_section(sha: str, note: str, *, cwd: Path, runner: Any) -> str:
     lines += ["", "Untracked files, in no commit:"]
     lines += [f"- {path}" for path in untracked] or ["- none"]
     return "\n".join(lines)
+
+
+def _own_change(order: Order, target: Target) -> str:
+    """The diff an implement order is measured by: from the head `report start` stamped on it."""
+    since = f"`wt step diff {order.start_head or target.branch}`"
+    return (
+        f"## Your change\n\n{since} shows what you changed since this order began. Use it wherever "
+        "this brief says `wt step diff`: without a commit it shows the whole branch, and measures it "
+        "from the default branch."
+    )
 
 
 def _take_over(orders: list[Order], target: Target, *, root: Path, cwd: Path, runner: Any) -> str:
@@ -205,8 +179,10 @@ def compose_brief(
     if step == "implement" and task != "branch":
         parts.append(render(cwd, path, phase="constraints", runner=runner))
         parts.append(render(cwd, path, phase=f"task-{task}", runner=runner))
+        parts.append(_own_change(order, target))
     elif step == "implement":
         parts.append(render(cwd, path, phase="constraints", runner=runner))
+        parts.append(_own_change(order, target))
     elif step == "review" and task != "branch":
         parts.append(render(cwd, path, phase="constraints", runner=runner))
         parts.append(render(cwd, path, phase=f"task-{task}", runner=runner))
@@ -301,7 +277,7 @@ def check_result(
 ) -> dict[str, Any]:
     """`plan check`: the committed plan against lean-md and spec section 3. Warnings never cost `ok`."""
     try:
-        plan = load_plan(root, slug, data, merged=merged, runner=runner)
+        plan = load_plan(root, slug, data, merged=merged, rendered=True, runner=runner)
     except PlanError as exc:
         return {"ok": False, "error": str(exc)}
     return {"ok": not plan.errors, "slug": slug, "ref": plan.ref, **_findings(plan)}
@@ -314,6 +290,7 @@ def _checks(
     orders: list[Order],
     *,
     merged: Sequence[str],
+    rendered: bool,
     runner: Any,
 ) -> dict[str, list[dict[str, Any]]]:
     """The errors of `plan check` at the head each completed plan order reported done on.
@@ -336,7 +313,10 @@ def _checks(
             checks[order.id] = []
             continue
         try:
-            plan = load_plan(root, slug, data, ref=order.done_head, merged=merged, runner=runner)
+            plan = load_plan(
+                root, slug, data,
+                ref=order.done_head, merged=merged, rendered=rendered, runner=runner,
+            )  # fmt: skip
         except PlanError as exc:
             if not str(exc).startswith("no_plan:"):
                 raise
@@ -352,11 +332,14 @@ def next_answer(
     data: dict[str, Any],
     orders: list[Order],
     *,
+    rendered: bool = False,
     runner: Any = subprocess.run,
 ) -> tuple[dict[str, Any], Plan | None]:
     """What `plan next` answers for these orders, oldest first, and the plan it was read from.
 
-    The board asks here too: a card and the orchestrator see the same state of a run.
+    The board asks here too: a card and the orchestrator see the same state of a run. It leaves out
+    `rendered`, the one check that takes seconds: lean-md needs up to half a second for a phase of a
+    long plan. Until the next order, a card may then say plan review where the plan goes back.
     """
     target = of_run(orders, land_settings(root.name))
     head, merged = {"ok": True, "target": target.branch}, target.merged_in
@@ -365,7 +348,7 @@ def next_answer(
     try:
         if any(read_at(root, ref, plan_path(slug), runner=runner) is not None for ref in carriers):
             return {**head, **next_step(None, orders, checks={}, merged=True)}, None
-        checks = _checks(root, slug, data, orders, merged=merged, runner=runner)
+        checks = _checks(root, slug, data, orders, merged=merged, rendered=rendered, runner=runner)
         changed = plan_changed(root, slug, orders, runner=runner)
     except PlanError as exc:
         return {"ok": False, "error": str(exc)}, None
@@ -394,7 +377,7 @@ def next_result(
     A merged run is done for the board. Here it is not while `plan land` has a step left.
     """
     orders = plan_orders(slug, orders_dir=orders_dir)
-    answer = next_answer(root, slug, data, orders, runner=runner)[0]
+    answer = next_answer(root, slug, data, orders, rendered=True, runner=runner)[0]
     if answer.get("done") and cfg is not None:
         # On the call: land imports this module.
         from lean_herdr.plan.land import pending

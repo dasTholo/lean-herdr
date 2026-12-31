@@ -59,7 +59,8 @@ A spec becomes a plan, and the plan runs task by task, serially, on one branch `
 1. You tell the orchestrator: "Plan spec `docs/specs/<…>.md` as `<slug>` and run it".
 2. `plan`: the plan writer writes `docs/lean-md/plans/<slug>.lmd.md` from
    `.lean-ctx/lean-md/herdr-plan-template.lmd.md` and commits it, and `lean-herdr plan check <slug>`
-   holds it to the rules. A small model pre-reviews it against the spec.
+   holds it to the rules and renders every phase as a brief does: a line lean-md cannot evaluate is
+   `render_failed`, with its phase and line. A small model pre-reviews the plan against the spec.
 3. `plan-review`: the plan reviewer rules on it.
 4. Per task: `implement` on the work its `route` names, then `review` of exactly that task's
    change -- `wt step diff` from the head the task started on.
@@ -69,7 +70,8 @@ A spec becomes a plan, and the plan runs task by task, serially, on one branch `
 
 `lean-herdr plan next <slug>` names each step from the order log, so the orchestrator counts
 nothing. Two failed checks or two rejections in a row end in an escalation. Every worker
-fetches its brief with `lean-herdr plan brief --task o-…`.
+fetches its brief with `lean-herdr plan brief --task o-…`. What the plan shows in a code block stands
+in the brief character by character; the text around it may use variables and `@call`.
 
 A plan you wrote yourself, or in a planning session of your own, needs neither step 2 nor step 3.
 Commit it on `plan/<slug>`, approve it, and tell the orchestrator "Run plan `<slug>`":
@@ -457,6 +459,9 @@ raise the commit generator's bill on every single commit.
 The same judgement by hand, without creating an order:
 
     lean-herdr llm prereview -C <worktree> --order "<what it was supposed to do>"
+
+Without `--base` it judges what the worktree changes against the target of its run, or against the
+`work` branch of `[land.<repo>]` outside a run.
 
 Exit 1 on a rejection, and on nothing else -- 0 on `pass` and on `skipped`,
 including the `skipped` a failure of its own machinery produces. Leave
