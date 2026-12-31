@@ -11,7 +11,7 @@ Herdr installs no toolchains — these things must be present:
 
 | What | What for | Installation |
 |---|---|---|
-| `lean-herdr` (this project) | two entry points: `lean-herdr`, one binary with thirteen verbs (board, dispatch, guard, llm, models, overview, plan, plugin, providers, release, report, scan, workspace), and `pylsp`, lean-ctx's Python language server, which starts `ty server`; `ty` comes as a dependency, no `uv tool install ty` of its own | `uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@dev"` — a snapshot of `dev`, the work branch of this repository, see [Updating](#updating). A python-lsp-server installed as a uv tool owns `pylsp` and makes this install refuse: `uv tool uninstall python-lsp-server` first |
+| `lean-herdr` (this project) | two entry points: `lean-herdr`, one binary with thirteen verbs (board, dispatch, guard, llm, models, overview, plan, plugin, providers, release, report, scan, workspace), and `pylsp`, lean-ctx's Python language server, which starts `ty server`; `ty` comes as a dependency, no `uv tool install ty` of its own | `uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@dev"` — a snapshot of `dev`, the work branch of this repository, see [Updating](#updating). In a fresh clone run `git switch dev` first, and name the clone's own path. A python-lsp-server installed as a uv tool owns `pylsp` and makes this install refuse: `uv tool uninstall python-lsp-server` first |
 | `herdr` >= 0.9.1 (measured on 0.9.1 in this tree) | panes, agents, workspaces; 0.9.1 takes the key `ctrl+c` | see the Herdr project |
 | `lean-ctx` >= 3.10.1 | agent bus, project memory, tool profiles | `cargo install lean-ctx` |
 | `lean-md` >= 0.2.4 | a plan's structure (`lean-herdr plan`), the briefs, the skills behind the lean-ctx gateway | by hand: the release asset under `~/.local/share/lean-ctx/addons/bin/lean-md/<version>/`, then `command` and `binary_sha256` of the `lean-md` gateway entry in `~/.config/lean-ctx/config.toml`, and a lean-ctx restart; `lean-md outline - --json` must answer |
@@ -234,7 +234,8 @@ opencode pane with `opencode_no_server`. Keep it out of the profiles the panes i
 
 `lean-herdr` on the PATH is a snapshot, not this checkout. In this repository the hook in
 `.config/wt.toml` installs `dev` after every `wt merge` into it. Everywhere else nothing reinstalls
-itself; take a snapshot of the branch you want on purpose:
+itself; take a snapshot of the branch you want on purpose. A fresh clone has no local branch `dev` yet:
+run `git switch dev` in it first, and name its own path here:
 
     uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@dev"
     lean-herdr workspace check

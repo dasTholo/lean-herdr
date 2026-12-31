@@ -228,6 +228,48 @@ def test_a_patch_cut_short_is_no_clean_patch():
         list(module._added(b"+++ b/a\n@@ -0,0 +1,2 @@\n+one\n"))
 
 
+def test_the_name_of_a_new_file_is_searched_and_never_repeated(repo, scan):
+    sha = repo.commit(f"docs/{KEY}.txt", f"{KEY}\n")
+    answer, out = scan()
+    assert answer["findings"] == [
+        {"commit": sha, "file": "(file name)", "line": None, "rule": "anthropic_key"},
+        {"commit": sha, "file": "(name withheld)", "line": 1, "rule": "anthropic_key"},
+    ]
+    assert BODY[:12] not in out
+
+
+def test_a_private_word_in_a_name_counts_once_it_is_new(repo, scan, tmp_path):
+    repo.commit("a.txt", "x\n")
+    repo.commit("Zebra/old.txt", "x\n")
+    repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+    (tmp_path / "machine.toml").write_text('[scan]\nprivate = ["zebra"]\n')
+    repo.commit("Zebra/old.txt", "y\n")
+    assert scan()[0]["ok"] is True, "origin knows the name"
+    repo.git("mv", "a.txt", "my_zebra.txt")
+    repo.git("commit", "-q", "-m", "rename")
+    moved = repo.git("rev-parse", "HEAD")
+    key = repo.commit("Zebra/old.txt", f"{KEY}\n")
+    repo.git("rm", "-q", "my_zebra.txt")
+    repo.git("commit", "-q", "-m", "gone")
+    answer, out = scan()
+    assert [(f["commit"], f["file"], f["rule"]) for f in answer["findings"]] == [
+        (moved, "(file name)", "private:1"),
+        (key, "(name withheld)", "anthropic_key"),
+    ]
+    assert "zebra" not in out.lower()
+
+
+def test_a_merge_answers_only_for_names_none_of_its_parents_has(repo, scan):
+    repo.git("switch", "-q", "-c", "side")
+    side = repo.commit(f"{KEY}-side", "x\n")
+    repo.git("switch", "-q", "main")
+    repo.commit("main.txt", "x\n")
+    repo.git("merge", "-q", "--no-ff", "--no-commit", "side")
+    merge = repo.commit(f"{KEY}-evil", "x\n")
+    found = [(f["commit"], f["file"]) for f in scan()[0]["findings"]]
+    assert sorted(found) == sorted([(side, "(file name)"), (merge, "(file name)")])
+
+
 # -- --push
 
 
@@ -282,6 +324,16 @@ def test_no_agent_pushes_the_main_branch_the_vault_names(repo, push, monkeypatch
     for name in ("main", "trunk"):
         assert f"no agent pushes {name}" in push(lines[name])["error"]
     assert push(lines["dev"])["ok"] is True
+
+
+def test_a_broken_table_holds_the_push_of_an_agent(repo, push, monkeypatch, tmp_path):
+    """Nobody can tell which branch is the human's."""
+    write_vault(monkeypatch, tmp_path, "[land.repo]\npush = true\n")
+    new = repo.commit("a.txt", "x\n")
+    monkeypatch.setenv("LEAN_HERDR_ROLE", "x")
+    answer = push(f"{new} {new} refs/heads/dev {repo.base}\n")
+    assert answer["ok"] is False and answer["error"].startswith("scan_failed: ")
+    assert "push = true needs merge = true" in answer["error"]
 
 
 def test_push_to_an_empty_remote_scans_every_commit(repo, push):

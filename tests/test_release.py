@@ -265,6 +265,12 @@ def test_an_approval_is_for_this_commit_and_from_no_agent(world, monkeypatch):
 # -- an end after every step, then the same call again
 
 
+def releases(world):
+    """The state of every release order, newest first."""
+    orders = [fold(read_events(one, orders=world.orders)) for one in task_ids(orders=world.orders)]
+    return [one.state for one in orders if one.step == "release"]
+
+
 def test_a_main_that_moved_since_the_check_stays(world, monkeypatch):
     tip, real = world.tip("dev"), module._advance
 
@@ -275,7 +281,38 @@ def test_a_main_that_moved_since_the_check_stays(world, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(module, "_advance", late)
         assert call(world, approve=tip)["error"].startswith("main_moved: ")
+    assert releases(world) == ["failed"]
     assert world.tip("main") == world.tip("dev~1") and world.on_origin("main") != world.tip("main")
+
+
+def test_a_git_that_fails_behind_the_move_of_main_ends_no_release(world, monkeypatch):
+    real = module._advance
+
+    def late(root, branch, old, new):
+        real(root, branch, old, new)
+        if branch == "main":
+            raise ScanError("git merge: TimeoutExpired")
+
+    monkeypatch.setattr(module, "_advance", late)
+    assert call(world, approve=world.tip("dev"))["ok"] is True
+    assert releases(world) == ["completed"]
+
+
+def test_a_release_killed_before_main_moved_is_ended_by_the_next_call(world, monkeypatch):
+    def killed(*_args):
+        raise Killed
+
+    tip, old = world.tip("dev"), world.tip("dev~1")
+    for approve, ok in ((None, True), (old, False), (tip, True)):
+        with monkeypatch.context() as patch:
+            patch.setattr(module, "_advance", killed)
+            with pytest.raises(Killed):
+                call(world, approve=tip)
+        left = task_ids(orders=world.orders)[0]
+        answer = call(world, approve=approve)
+        assert (answer["ok"], answer["broken_off"]) == (ok, [left]), answer
+    assert releases(world) == ["completed", "failed", "failed", "failed"]
+    assert "broken_off" not in call(world, approve=tip)
 
 
 def test_a_failed_push_is_repeated_alone(world):
@@ -324,8 +361,25 @@ def test_a_conflict_on_the_way_back_is_reported_and_left_alone(world):
     world.git("switch", "-q", "dev")
     world.git("merge", "-q", "-X", "ours", "main")
     assert call(world, "feat/x", tip)["ok"] is True, "the human merged it"
-    states = [fold(read_events(one, orders=world.orders)) for one in task_ids(orders=world.orders)]
-    assert [one.state for one in states if one.step == "release"] == ["completed"]
+    assert releases(world) == ["completed"]
+
+
+def test_a_conflict_stays_in_the_answer_when_git_fails_after_it(world, monkeypatch):
+    world.git("switch", "-q", "-c", "feat/x", "main")
+    tip = world.on_target("app/1.py", "another shop\n")
+    real = module._line
+
+    def broken(root, *args):
+        if args[0] == "commit-tree" and args[-1].startswith("Merge branch"):
+            raise ScanError("git commit-tree exited 128: fatal: no space left")
+        return real(root, *args)
+
+    monkeypatch.setattr(module, "_line", broken)
+    answer = call(world, "feat/x", tip)
+    conflict, failed = answer["error"].split("; git_failed: ")
+    assert conflict.startswith("merge_back_conflict: ") and conflict.endswith("app/1.py")
+    assert failed == "feat/x: git commit-tree exited 128: fatal: no space left"
+    assert (answer["pushed"], answer["merged_back"]) == (True, [])
 
 
 # -- the command

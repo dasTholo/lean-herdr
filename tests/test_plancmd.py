@@ -20,7 +20,7 @@ from lean_herdr.plan.plancmd import (
     prereview_input,
     show_result,
 )
-from tests.doubles import Completed
+from tests.doubles import Completed, write_vault
 
 ROOT = Path("/repo")
 SLUG = "shop"
@@ -445,6 +445,16 @@ def test_a_broken_routing_table_is_a_config_error(cwd_repo, capsys):
     config.write_text('[routing]\nimplement = "Bad Role"\n', encoding="utf-8")
     assert main(["check", "shop"]) == 0
     assert _line(capsys)["error"].startswith("config_error: routing.implement:")
+
+
+def test_next_answers_a_broken_land_table_with_config_error(
+    cwd_repo, capsys, monkeypatch, tmp_path
+):
+    write_vault(monkeypatch, tmp_path, f"[land.{tmp_path.name}]\npush = true\n")
+    assert main(["next", "shop"]) == 0
+    answer = _line(capsys)
+    assert answer["ok"] is False and answer["error"].startswith("config_error: ")
+    assert "push = true needs merge = true" in answer["error"]
 
 
 WT = Path("/wt/shop")

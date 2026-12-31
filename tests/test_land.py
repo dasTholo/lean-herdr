@@ -11,12 +11,13 @@ from pathlib import Path
 
 import pytest
 
+from lean_herdr.adapters.bus import BusError
 from lean_herdr.adapters.herdr import Herdr
 from lean_herdr.board import runs
 from lean_herdr.board.overview import all_views
-from lean_herdr.orders.orderlog import append, read_events
+from lean_herdr.orders.orderlog import OrderLogError, append, read_events
 from lean_herdr.plan import land as module
-from lean_herdr.plan import landcopy
+from lean_herdr.plan import landcopy, plancmd
 from lean_herdr.plan.adopt import HUMAN
 from lean_herdr.plan.land import PROTECTED, Lander, hook_problem, landings, matches
 from lean_herdr.plan.landcfg import LandSettings, land_settings
@@ -541,7 +542,7 @@ def test_the_push_scans_the_target_once_more(world):
     world.land()
     (world.bin / "break-remove").unlink()
     world.on_target("docs/x.md", f"{KEY}\n")
-    answer = world.land()
+    answer = world.land(approve=world.tip())
     assert answer["error"].startswith("scan_findings: ") and answer["findings"]
 
 
@@ -550,6 +551,204 @@ def test_two_landings_at_once_exclude_each_other(world):
         fcntl.flock(handle, fcntl.LOCK_EX)
         assert world.land()["error"].startswith("land_running: ")
     assert world.land()["ok"] is True
+
+
+def test_a_branch_that_moves_behind_the_checks_is_not_merged(world, monkeypatch):
+    real = Lander._rebase
+
+    def moving(lander):
+        real(lander)
+        world.work("docs/late.md", "x\n")
+
+    checked, before = world.tip(), world.tip("dev")
+    with monkeypatch.context() as patch:
+        patch.setattr(Lander, "_rebase", moving)
+        answer = world.land()
+    assert answer["error"].startswith("branch_moved: ") and checked in answer["error"]
+    assert answer["merged"] is False and world.verbs() == [] and world.tip("dev") == before
+    assert [one.state for one in landings(world.orders)] == ["failed"]
+
+
+def test_a_document_that_slips_into_the_merge_waits_for_the_human(world):
+    before = world.on_origin()
+    (world.bin / "before-merge").write_text(
+        f"cd '{world.worktree}' && mkdir -p docs && echo x > docs/late.md\n"
+        "git add -A && git commit -q -m late\n"
+    )
+    for _ in range(2):
+        answer = world.land()
+        assert answer["error"].startswith("unchecked_commits: ") and world.on_origin() == before
+        assert steps(answer) == ["merged", "closed", "removed"]
+        assert answer["problems"][0]["commits"] == [world.tip("dev")] != [answer["tip"]]
+    assert world.land(approve=answer["tip"])["ok"] is True
+    assert world.on_origin() == world.tip("dev")
+
+
+def test_the_next_run_does_not_take_such_a_document_along(world):
+    given = {"to_agent": "plan-land", "plan": "other", "step": "land", "target": "dev"}
+    merged = world.on_target("docs/other.md", "x\n")
+    tip = {"tip": merged, "commits": [merged]}
+    append("o-5", "created", "plan-land", {**given, **tip}, orders=world.orders)
+    late = world.on_target("docs/late.md", "x\n")
+    answer = world.land()
+    assert codes(answer) == ["unchecked_commits"] and answer["problems"][0]["commits"] == [late]
+    append("o-5", "completed", "plan-land", {"message": "landed"}, orders=world.orders)
+    assert waiting(world) == [late], "it does not say where the target stood, so nobody can tell"
+    world.to_origin("dev")
+    world.on_target("docs/later.md", "x\n")
+    assert world.land()["ok"] is True, "origin has that landing, so nothing waits any more"
+
+
+def test_what_came_during_a_landing_killed_before_its_merge_waits(world):
+    """The landing of another run: the next call ends it, and that is where the line is drawn."""
+    given = {"to_agent": "plan-land", "plan": "other", "step": "land", "tip": world.tip()}
+    for task_id, target in (("o-5", "dev"), ("o-6", "main")):
+        onto = {"target": target, "base": world.tip(target)}
+        append(task_id, "created", "plan-land", {**given, **onto}, orders=world.orders)
+    assert world.tip("dev") == world.on_origin(), "origin has the base, but not the landing"
+    late = world.on_target("docs/late.md", "x\n")
+    answer = world.land()
+    assert codes(answer) == ["unchecked_commits"] and answer["problems"][0]["commits"] == [late]
+    ended = {one.id: (one.state, one.end) for one in landings(world.orders)}
+    assert ended == {"o-5": ("failed", late), "o-6": ("failed", world.tip("main"))}
+    world.on_target("docs/later.md", "x\n")
+    assert waiting(world) == [late], "the landing had ended before the other one"
+    assert codes(world.land()) == ["unchecked_commits"]
+    assert world.land(approve=world.tip())["ok"] is True
+
+
+def waiting(world):
+    """What of the target a later run, `plan/other`, asks the human for."""
+    world.git("branch", "-f", "plan/other", "dev")
+    later = Lander(
+        world.root, "other", BOTH, {}, orders_dir=world.orders, close=world.close, runner=world
+    )
+    return [commit for found in later._origin() for commit in found["commits"]]
+
+
+def late_document(world, hook):
+    """Someone commits a document on the target while `wt merge` runs."""
+    (world.bin / hook).write_text(
+        f"cd '{world.root}' && mkdir -p docs && echo x > docs/late.md\n"
+        "git add -A && git commit -q -m late\n"
+    )
+
+
+def test_a_document_that_came_during_a_landing_waits_until_origin_has_it(world):
+    late_document(world, "after-merge")
+    assert world.land(MERGE_ONLY)["ok"] is True
+    late = world.tip("dev")
+    world.on_target("docs/spec.md", "x\n")
+    assert waiting(world) == [late], "the landing had ended before the other one"
+    answer = world.land()
+    assert answer["error"].startswith("unchecked_commits: ") and answer["merged"] is True
+    assert answer["problems"][0]["commits"] == [late]
+    world.to_origin("dev")
+    assert waiting(world) == []
+
+
+def test_a_document_committed_behind_a_landing_goes_along(world):
+    assert world.land(MERGE_ONLY)["ok"] is True
+    world.on_target("docs/spec.md", "x\n")
+    assert waiting(world) == []
+    assert world.land()["ok"] is True and world.on_origin() == world.tip("dev")
+
+
+def test_a_document_that_made_the_merge_fail_waits_as_well(world):
+    late_document(world, "before-merge")
+    assert world.land()["error"].startswith("merge_failed: ")
+    late = world.tip("dev")
+    (world.bin / "before-merge").unlink()
+    world.on_target("docs/spec.md", "x\n")
+    assert waiting(world) == [late]
+    assert codes(world.land()) == ["unchecked_commits"]
+    assert world.land(approve=world.tip())["ok"] is True
+    assert world.on_origin() == world.tip("dev") and waiting(world) == []
+
+
+def test_a_document_that_comes_during_the_push_stays_behind_and_waits(world, monkeypatch):
+    real, late = Lander._hook, []
+
+    def hook(lander):
+        if world.closed:
+            late.append(world.on_target("docs/late.md", "x\n"))
+        return real(lander)
+
+    monkeypatch.setattr(Lander, "_hook", hook)
+    answer = world.land()
+    assert answer["ok"] is True and world.on_origin() == answer["tip"] != world.tip("dev")
+    assert waiting(world) == late and len(late) == 1
+
+
+# -- `merged` in every answer
+
+
+def test_every_answer_about_a_merged_run_says_so(world, monkeypatch, tmp_path, capsys):
+    (world.bin / "break-remove").touch()
+    world.land()
+    loose = world.on_target("app/by_hand.py", "x\n")
+    said = {
+        "land_off": world.land(LandSettings()),
+        "usage_error": world.land(approve="HEAD"),
+        "approve_mismatch": world.land(approve=loose),
+    }
+    with monkeypatch.context() as patch:
+        patch.setenv("LEAN_HERDR_ROLE", "orchestrator")
+        said["human_only"] = world.land(approve=loose)
+    with (world.orders.parent / "land.lock").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        said["land_running"] = world.land()
+    monkeypatch.setattr(landcopy, "BIN", world.bin)
+    monkeypatch.chdir(world.root)
+    write_vault(monkeypatch, tmp_path, "[land.repo]\npush = true\n")
+    assert main(["land", "shop"]) == 0
+    said["config_error"] = json.loads(capsys.readouterr().out)
+    for code, answer in said.items():
+        assert answer["ok"] is False and answer["error"].startswith(f"{code}: "), answer
+        assert answer["merged"] is True, code
+
+
+def test_a_run_the_human_merged_is_merged_as_well(world):
+    world.git("merge", "-q", "--ff-only", "plan/shop")
+    answer = world.land()
+    assert answer["error"].startswith("land_refused: ") and answer["merged"] is True
+
+
+def test_merged_is_unknown_when_git_does_not_answer(world, monkeypatch):
+    def broken(*_args, **_kwargs):
+        raise ScanError("git rev-parse: TimeoutExpired")
+
+    (world.bin / "break-remove").touch()
+    world.land()
+    monkeypatch.setattr(module, "commit_of", broken)
+    assert world.land()["merged"] is None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OrderLogError("log_unreadable: o-9"), BusError("git exited 1"), RuntimeError("boom")],
+    ids=["log", "bus", "crash"],
+)
+def test_a_landing_that_breaks_off_says_merged_once_the_run_is_known(
+    world, monkeypatch, capsys, error
+):
+    def broken(*_args, **_kwargs):
+        raise error
+
+    def answer():
+        assert main(["land", "shop"]) == 0
+        said = json.loads(capsys.readouterr().out)
+        assert said["ok"] is False and str(error) in said["error"]
+        return said
+
+    (world.bin / "break-remove").touch()
+    world.land()
+    monkeypatch.setattr(landcopy, "BIN", world.bin)
+    monkeypatch.chdir(world.root)
+    monkeypatch.setattr(module, "land", broken)
+    assert answer()["merged"] is True
+    monkeypatch.setattr(plancmd, "canonical_root", broken)
+    assert "merged" not in answer(), "no repository, so nobody knows the run"
 
 
 # -- `plan next` and the board
@@ -708,6 +907,14 @@ def test_it_outlives_the_installation_under_the_real_wt(world, installed, tmp_pa
     """The same with worktrunk itself, whose hook runs in the background."""
     real = Path.home() / ".config/worktrunk"
     before = snapshot(real)
+    try:
+        lands_under_the_real_wt(world, installed, tmp_path, monkeypatch)
+    finally:
+        # A check that fails half-way is when it matters most.
+        assert snapshot(real) == before, "nothing was written to the real config of wt"
+
+
+def lands_under_the_real_wt(world, installed, tmp_path, monkeypatch):
     (world.bin / "wt").unlink()
     (tmp_path / "home").mkdir()
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
@@ -728,7 +935,6 @@ def test_it_outlives_the_installation_under_the_real_wt(world, installed, tmp_pa
     lands_without_its_installation(world, installed)
     pushed = world.origin / "refs/heads/dev"
     assert gone.stat().st_mtime_ns < pushed.stat().st_mtime_ns, "gone before the push"
-    assert snapshot(real) == before, "nothing was written to the real config of wt"
 
 
 def test_nothing_of_the_copy_reaches_the_tests_the_merge_starts(world, installed):
@@ -739,11 +945,22 @@ def test_nothing_of_the_copy_reaches_the_tests_the_merge_starts(world, installed
     assert "PYTHONPATH" not in seen.read_text() and "lean-herdr-land-" not in seen.read_text()
 
 
-def test_a_copy_that_dies_is_still_one_json_line(monkeypatch, capsys):
+def test_a_copy_that_dies_is_still_one_json_line(world, monkeypatch, capsys):
+    monkeypatch.chdir(world.root)
     monkeypatch.setattr(landcopy, "_LAUNCHER", "raise SystemExit('no {copy!r}')")
     assert main(["land", "shop"]) == 0
     answer = json.loads(capsys.readouterr().out)
-    assert answer["ok"] is False and answer["error"].startswith("plan_crashed: ")
+    assert answer["ok"] is False and answer["error"].startswith("plan_crashed: plan land ended ")
+    assert answer["merged"] is False
+
+
+def test_a_copy_that_dies_behind_the_merge_says_merged(world, installed):
+    """The installation is gone by then, so nothing of it can be imported any more."""
+    (world.bin / "after-merge").write_text(f"rm -r '{installed}'\n")
+    world.script(world.bin / "herdr", "#!/bin/sh\nkill -9 $PPID\n")
+    answer = call(world, installed, "land", "shop")
+    assert not installed.exists() and world.tip("dev") == world.tip()
+    assert answer["error"].startswith("plan_crashed: ") and answer["merged"] is True
 
 
 @pytest.mark.parametrize(

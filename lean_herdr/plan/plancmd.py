@@ -14,7 +14,7 @@ import argparse
 import json
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -459,6 +459,24 @@ def _settings(root: Path) -> dict[str, Any]:
     return data
 
 
+def _merged_of(slug: str) -> Callable[[], dict[str, Any]]:
+    """What an answer of `plan land` that broke off can still say: `merged`, or nothing.
+
+    Nothing when the repository or its order log cannot be read: then nobody knows the run. The
+    import comes first, because the merge may take the installed package away.
+    """
+    from lean_herdr.plan.land import is_merged
+
+    def ask() -> dict[str, Any]:
+        try:
+            root = canonical_root()
+            return {"merged": is_merged(root, slug, state_dir(root))}
+        except Exception:  # noqa: BLE001 -- the answer has its error already
+            return {}
+
+    return ask
+
+
 def _run(args: argparse.Namespace) -> dict[str, Any]:
     root = canonical_root()
     data = _settings(root)
@@ -494,13 +512,16 @@ def main(argv: list[str] | None = None) -> int:
     if arguments[:1] == ["brief"]:
         return brief_main(arguments)
     result: dict[str, Any]
+    merged: Callable[[], dict[str, Any]] = dict
     try:
         args = build_parser().parse_args(arguments)
         if args.command == "brief":
             raise UsageError("brief comes first: lean-herdr plan brief --task o-…")
         complaint = missing_flags(args)
-        if args.command == "land" and not complaint and landcopy.BIN is None:
-            return landcopy.rerun(arguments)
+        if args.command == "land" and not complaint:
+            merged = _merged_of(args.slug)
+            if landcopy.BIN is None:
+                return landcopy.rerun(arguments)
         result = {"ok": False, "error": f"usage_error: {complaint}"} if complaint else _run(args)
     except UsageError as exc:
         result = {"ok": False, "error": f"usage_error: {exc}"}
@@ -510,6 +531,8 @@ def main(argv: list[str] | None = None) -> int:
         result = {"ok": False, "error": str(exc)}
     except Exception as exc:  # noqa: BLE001 -- never abort the caller
         result = {"ok": False, "error": f"plan_crashed: {exc}"}
+    if "merged" not in result:
+        result |= merged()
     sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
     return 0
 
@@ -563,7 +586,10 @@ def prereview_input(
     if order.plan is None:
         return PrereviewInput(skip="no_plan_order")
     if order.step == "plan":
-        refs = of_run([order], land_settings(root.name)).spec_in
+        try:
+            refs = of_run([order], land_settings(root.name)).spec_in
+        except SettingsError:
+            return PrereviewInput(skip="config_error")
         spec = read_spec(root, order.spec, refs, runner=runner) if order.spec else None
         if not spec:
             return PrereviewInput(skip="spec_unreadable")

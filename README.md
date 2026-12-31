@@ -116,7 +116,8 @@ Without a word from you everything starts from `main` and is merged into `main`.
 Every run has one target: the branch it starts from and is merged into. It is `work`, unless the cards
 its spec names carry a tag `#branch/<name>`; the name may contain slashes. `branch_tag` in
 `[board.<repo>]` replaces `#branch`. A card with two such tags, or cards of one run with different
-targets, are a `branch_conflict`; a branch that does not exist is `no_target_branch`. Neither run
+targets, are a `branch_conflict`; a branch that does not exist is `no_target_branch`; a spec that stands
+neither on `work` nor on a branch a tag names is `no_spec`. No such run
 starts, and lean-herdr never creates the target. No agent pushes `main`, nor the branch `main =` names.
 
 The run's first order records the target, and it holds to the end. A tag you change later moves
@@ -157,7 +158,7 @@ the run's:
 | `protected_paths` | no commit changes a check, a right or a role prompt, and none exempts a line from the scan |
 | `hook_missing` | git's `pre-push` hook runs `lean-herdr scan --push` (with `push` alone) |
 | `remote_ahead` | the target contains `origin/<target>` after a fetch (with `push` alone) |
-| `unchecked_commits` | every commit of the target that `origin/<target>` lacks came through `plan land`, or changes only `docs/**` and `*.md` outside the protected paths; without an `origin/<target>` the distance to `origin/<main>` counts (with `push` alone) |
+| `unchecked_commits` | every commit of the target that `origin/<target>` lacks came through `plan land`, or changes only `docs/**` and `*.md` outside the protected paths and did not reach the target while a landing was running; without an `origin/<target>` the distance to `origin/<main>` counts (with `push` alone) |
 | `check_broken` | a check ran to its end |
 
 Protected are `.config/wt.toml`, `.pre-commit-config.yaml`, `pyproject.toml`, `.claude/**`,
@@ -169,14 +170,21 @@ lifts `protected_paths` and `unchecked_commits`, for the branch standing on exac
 what lay on the target at that moment, and goes on with the landing. The order log keeps it.
 
 Then it merges with `wt merge`, whose gates run as always, closes the panes, removes the worktree,
-scans every commit origin lacks once more and pushes the target. When a step fails after the merge, the
+scans every commit origin lacks once more and pushes the target. Only what was checked lands: a branch
+that moved since the checks stops the merge (`branch_moved`). What reaches the target while a landing
+is running, one that fails included, holds every push (`unchecked_commits`), a document too, until you
+approve it or origin has it. What you commit once the landing has ended is an ordinary commit. `merged`
+stands in every answer about a run, an error included: `true` once the target has the run, `null` when
+git cannot tell. Only a call that breaks off before it knows the run goes without it: a slug or a flag
+it does not take, no repository, an order log it cannot read. When a step fails after the merge, the
 answer says which of `merged`, `closed`, `removed` and `pushed` are done. The same command goes on at
 the first open step and never merges twice; until then `plan next` answers `land`. The merge may
 reinstall lean-herdr itself, so the command works from a copy of its own package.
 
 `removed` means the worktree; the answer names the branch apart, as `branch`, with `branch_removed`.
 `plan land` deletes no branch itself. `wt remove` deletes one only once the repository's default branch
-has its changes, so after a landing on `dev` the branch `plan/<slug>` stays until you delete it.
+has its changes, so after a landing on `dev` the branch `plan/<slug>` stays until you delete it:
+`git branch -d plan/<slug>` in a checkout of `dev`, which takes only a fully merged branch.
 
 ### Releasing to main
 
@@ -210,7 +218,8 @@ alone. It is yours, for each release anew: an agent gets `human_only`, and no se
 while `main` stands where the checks saw it. Then the command pushes `main`, never with `--force`, and
 merges it back into `work` and into the feature's branch. A conflict there is a `merge_back_conflict`
 that names the files: that branch stays as it was, and you merge it. The same call goes on at the first
-open step.
+open step. A release that was killed before `main` moved is over: the next call, with `--approve` or
+without, ends its order as failed and names it in `broken_off`.
 
 It pushes neither `work` nor the feature's branch, and it leaves the panes and the worktree of a run.
 Its answer names the two commands that end them in `cleanup`.
@@ -1013,7 +1022,8 @@ determined one.
 
     lean-herdr scan [<from>..<to>]        # default: origin/main..HEAD
 
-searches every added line of every single commit and every commit message: private key blocks, the
+searches every added line of every single commit, every commit message and the name of every new or
+renamed file: private key blocks, the
 key formats of Anthropic, OpenRouter, OpenAI, GitHub, GitLab, AWS, Google and Slack, JWTs, passwords
 in addresses, long values of letters and digits behind names like `password`, `secret`, `token` or
 `api_key`, and the words of `[scan] private` in `~/.config/lean-herdr/config.toml`. An author's or
@@ -1021,7 +1031,8 @@ committer's address that `origin/main` does not know yet is a finding too. What 
 out again counts: it would be pushed all the same.
 
 A finding names `commit`, `file`, `line` and `rule`, never the text it found; a private word appears
-as `private:<its number in the list>`. An example in a test is exempt from the key rules when its own
+as `private:<its number in the list>`. A finding in a name has `(file name)` as its `file`, and a file
+with such a name is `(name withheld)` in every other finding. An example in a test is exempt from the key rules when its own
 line carries the comment `lean-herdr: scan-ok`, and `exemptions` lists it. Private words know no
 exemption. The exit code is 0 only when the search ran to its end and found nothing.
 
@@ -1108,7 +1119,8 @@ Another value is a `config_error` that names the allowed ones, and under `kind =
 is `effort_unsupported`: nothing starts, instead of a worker that quietly thinks less, and the
 error says whether the value comes from the role or from `[default]`. An `effort` in
 `[default]` reaches the orchestrator as well, whose built-in runtime is opencode. `dispatch` answers
-with the `model` and `effort` it read from the settings; `lean-herdr overview` prints the ones the
+with the `effort` it read from the settings and with the `model` of the call: the one from `--model` when
+it is set, else the one from the settings. `lean-herdr overview` prints the ones the
 worker's agent was started with, which `report start` records. A reused worker keeps both.
 `[llm].effort` is a different key with values of its own.
 

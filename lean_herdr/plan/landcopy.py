@@ -66,7 +66,7 @@ def copied(package: Path = PACKAGE) -> Generator[Path]:
 
 
 def rerun(argv: list[str]) -> int:
-    """`lean-herdr plan <argv>` from a copy. Its one line becomes ours; no line is an error."""
+    """`lean-herdr plan <argv>` from a copy. Its one line becomes ours; RuntimeError without one."""
     with copied() as command:
         done = subprocess.run(
             [str(command), "plan", *argv],
@@ -78,10 +78,9 @@ def rerun(argv: list[str]) -> int:
         )
     try:
         json.loads(done.stdout)
-        line = done.stdout
     except ValueError:
         said = " ".join(done.stderr.split())[-2000:]
-        error = f"plan_crashed: plan land ended with {done.returncode} and no answer: {said}"
-        line = json.dumps({"ok": False, "error": error}, ensure_ascii=False) + "\n"
-    sys.stdout.write(line)
+        why = f"plan land ended with {done.returncode} and no answer: {said}"
+        raise RuntimeError(why) from None
+    sys.stdout.write(done.stdout)
     return 0

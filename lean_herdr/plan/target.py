@@ -98,7 +98,9 @@ def resolve(root: Path, spec: str, *, runner: Any = subprocess.run) -> str:
         raise PlanError(f"todo_unreadable: {type(exc).__name__}") from exc
     refs = dict.fromkeys([work, *sorted({name for names in tags.values() for name in names})])
     text = read_spec(root, spec, refs, runner=runner, read=read_at)
-    found = tagged(spec_tasks(text or ""), tags, work) or [work]
+    if text is None:
+        raise PlanError(f"no_spec: no {spec} on {' or '.join(refs)}")
+    found = tagged(spec_tasks(text), tags, work) or [work]
     if len(found) > 1:
         raise PlanError(f"branch_conflict: the cards of {spec} name {', '.join(found)}")
     (branch,) = found

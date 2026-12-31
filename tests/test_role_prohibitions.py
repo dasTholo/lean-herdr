@@ -353,6 +353,30 @@ MANDATORY_SENTENCES = [
     ),
     (
         "orchestrator.md",
+        (
+            "only the push is left: report that the human runs `lean-herdr plan land <slug>`, "
+            "and stop."
+        ),
+        "e-7: no agent pushes the main branch, behind a merge neither",
+    ),
+    (
+        "orchestrator.md",
+        (
+            "After a landing on any other branch than the default branch, `plan/<slug>` stays: "
+            "`branch_removed` is `false`, and that is no failure."
+        ),
+        "e-17: `wt remove` deletes only what the default branch has",
+    ),
+    (
+        "orchestrator.md",
+        (
+            "Name the command in your report, `git branch -d plan/<slug>`, which deletes only a "
+            "fully merged branch. You never delete a branch yourself: that stays with the human."
+        ),
+        "e-17: the role's permissions do not cover the deletion",
+    ),
+    (
+        "orchestrator.md",
         "`agent_blocked` means a dialog waits in a worker's pane",
         "E2: a dialog in a worker's pane is an escalation, with its text",
     ),

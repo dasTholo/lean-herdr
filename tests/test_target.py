@@ -169,6 +169,19 @@ def test_a_spec_that_stands_on_the_feature_branch_alone_is_found(world):
     assert resolve(world.root, "docs/specs/big.md", runner=world.repo) == "feat/big"
 
 
+def test_a_spec_no_branch_carries_starts_no_run(world):
+    """Its cards name the target, so without it nobody knows where the run goes."""
+    world.repo.git("branch", "feat/big")
+    world.cards("#branch/feat/big")
+    for start in (resolve, lambda root, spec, **kw: for_worktree(root, "plan/shop", spec, **kw)):
+        with pytest.raises(PlanError) as caught:
+            start(world.root, "docs/specs/none.md", runner=world.repo)
+        assert str(caught.value) == "no_spec: no docs/specs/none.md on dev or feat/big"
+    answer = world.order(spec="docs/specs/none.md")
+    assert answer["ok"] is False and answer["error"].startswith("no_spec: ")
+    assert plan_orders("shop", orders_dir=world.log) == []
+
+
 def test_a_todo_that_cannot_be_read_stops_the_run_and_quotes_nothing(world):
     (world.vault / "Todo.md").write_bytes(b"\xff secret")
     assert world.order()["error"] == "todo_unreadable: UnicodeDecodeError"
@@ -331,6 +344,15 @@ def test_the_judge_of_a_plan_reads_the_diff_since_the_target(world):
     )
     assert chosen.base == "dev" and "# Shop" in chosen.order
     assert PLAN_FILE.endswith("shop.lmd.md")
+
+
+def test_a_broken_table_costs_the_judge_and_not_the_finished_order(world, monkeypatch, tmp_path):
+    order = fold(read_events(world.order()["task_id"], orders=world.log))
+    write_vault(monkeypatch, tmp_path, "[land.repo]\npush = true\n")
+    chosen = prereview_input(
+        order, root=world.root, branch=None, worktree_list={}, runner=world.repo
+    )
+    assert chosen.skip == "config_error"
 
 
 @pytest.mark.parametrize("ref", ["refs/heads/dev", "refs/remotes/origin/dev"])

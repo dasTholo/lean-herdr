@@ -3,7 +3,9 @@
 It arrives there as one commit with the content of the branch and the old main branch as its only
 parent. Without `--approve` nothing changes: the answer names the commit, what it contains and
 every obstacle. With it the same checks run again, and then every step is asked for its trace in
-git, so a second call goes on at the first open one. One JSON line with `ok`, exit always 0.
+git, so a second call goes on at the first open one. A release that was killed before the main branch
+moved is ended by the next call, with or without `--approve`: `broken_off` names its order. One JSON
+line with `ok`, exit always 0.
 """
 
 from __future__ import annotations
@@ -55,7 +57,7 @@ from lean_herdr.workers.dispatch import UsageError, _Parser
 
 @dataclass(frozen=True)
 class Released:
-    """One `release` order whose commit the main branch carries."""
+    """One `release` order."""
 
     id: str
     state: str
@@ -117,9 +119,12 @@ class Release:
     def base(self) -> str:
         return self._tip(self.cfg.main)
 
+    def _on(self, commit: str, tip: str | None) -> bool:
+        return bool(tip and commit_of(self.root, commit) and is_ancestor(self.root, commit, tip))
+
     @cached_property
-    def released(self) -> list[Released]:
-        """Every release the main branch carries, newest first."""
+    def _orders(self) -> list[Released]:
+        """Every release in the log, newest first."""
         found = []
         for task_id in task_ids(orders=self.orders_dir):
             events = read_events(task_id, orders=self.orders_dir)
@@ -127,10 +132,32 @@ class Release:
             if given.get("step") != RELEASE:
                 continue
             (commit,) = given["commits"]
-            one = Released(task_id, fold(events).state, given["branch"], given["tip"], commit)
-            if commit_of(self.root, commit) and is_ancestor(self.root, commit, self.base):
-                found.append(one)
+            state = fold(events).state
+            found.append(Released(task_id, state, given["branch"], given["tip"], commit))
         return found
+
+    @cached_property
+    def released(self) -> list[Released]:
+        """Every release the main branch carries, newest first."""
+        return [one for one in self._orders if self._on(one.commit, self.base)]
+
+    def end_broken_off(self) -> dict[str, Any]:
+        """End every release that was killed before the main branch moved, and name its order.
+
+        Under the lock of `alone`: nobody is at work on one of them.
+        """
+        there = commit_of(self.root, ORIGIN + self.cfg.main)
+        gone = [
+            one.id
+            for one in self._orders
+            if one.state == "created"
+            and not self._on(one.commit, self.base)
+            and not self._on(one.commit, there)
+        ]
+        for task_id in gone:
+            why = {"message": f"broken off before {self.cfg.main} moved"}
+            append(task_id, "failed", LANDER, why, orders=self.orders_dir)
+        return {"broken_off": gone} if gone else {}
 
     @cached_property
     def known(self) -> list[str]:
@@ -251,8 +278,10 @@ class Release:
         try:
             _advance(self.root, self.cfg.main, self.base, self.commit)
         except ScanError as exc:
-            append(task_id, "failed", LANDER, {"message": str(exc)}, orders=self.orders_dir)
-            raise LandError("main_moved", str(exc)) from exc
+            # git may fail behind the move, a timeout for one: then the release goes on.
+            if not self._on(self.commit, HEADS + self.cfg.main):
+                append(task_id, "failed", LANDER, {"message": str(exc)}, orders=self.orders_dir)
+                raise LandError("main_moved", str(exc)) from exc
         return Released(task_id, "created", self.branch, self.tip, self.commit)
 
     def _merge_back(self, one: Released, branch: str) -> None:
@@ -309,6 +338,9 @@ class Release:
                     answer["merged_back"].append(branch)
                 except LandError as exc:
                     errors.append(str(exc))
+                except ScanError as exc:
+                    # Beside the conflict of another branch, not in its place.
+                    errors.append(f"git_failed: {branch}: {one_line(str(exc))}")
         except LandError as exc:
             return {"ok": False, "error": str(exc), **answer}
         except ScanError as exc:
@@ -376,14 +408,17 @@ def release(
     if approve is not None and for_an_agent():
         why = "--approve belongs to the human; end with the answer without it"
         return {"ok": False, "error": f"human_only: {why}"}
+    ended: dict[str, Any] = {}
     try:
         with alone(orders_dir):
             one = Release(root, branch, title, cfg, data, orders_dir=orders_dir, runner=runner)
-            return one.report() if approve is None else one.release(approve)
+            ended = one.end_broken_off()
+            answer = one.report() if approve is None else one.release(approve)
     except LandError as exc:
-        return {"ok": False, "error": str(exc), "released": False, **exc.rest}
+        answer = {"ok": False, "error": str(exc), "released": False, **exc.rest}
     except ScanError as exc:
-        return {"ok": False, "error": f"git_failed: {one_line(str(exc))}", "released": False}
+        answer = {"ok": False, "error": f"git_failed: {one_line(str(exc))}", "released": False}
+    return {**answer, **ended}
 
 
 def build_parser() -> argparse.ArgumentParser:

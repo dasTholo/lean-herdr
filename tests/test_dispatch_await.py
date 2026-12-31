@@ -1019,8 +1019,8 @@ def test_main_routes_from_and_after_through_to_the_event(main_root, capsys):
 
 
 def test_main_routes_the_plan_fields_through_to_the_event(main_root, monkeypatch, capsys):
-    # No repository here: git finds no spec, and the target is the work branch.
-    monkeypatch.setattr("lean_herdr.plan.target.read_at", lambda *_a, **_kw: None)
+    # No repository here: the spec names no card, and the target is the work branch.
+    monkeypatch.setattr("lean_herdr.plan.target.read_at", lambda *_a, **_kw: "# A spec\n")
     code = main(
         [
             "order",

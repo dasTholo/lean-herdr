@@ -31,8 +31,8 @@ carries `pane`, `agent_id`, `agent`, `role` and `target`.
 
 `target` is the branch the work is merged into. You take it from the answer of `dispatch` or of
 `plan next`; you never choose it and never read the todo for it. `--spec` goes with the first worker
-of a plan alone: its cards name the target. `branch_conflict` and `no_target_branch` mean the plan
-does not start: report them, and create no branch.
+of a plan alone: its cards name the target. `branch_conflict`, `no_target_branch` and `no_spec` (no
+branch carries the spec) mean the plan does not start: report them, and create no branch.
 
 ### 2. Create the order
 
@@ -251,7 +251,9 @@ to `agent list`: nothing was closed, and the panes stand exactly as before.
 
 **If step 6 fails, the merge is done.** Report `wt`'s own error text; never
 remove with `--force`. The removal runs in the background -- do not check for
-it.
+it. It takes the branch along only when the default branch has its commits. After a merge into any
+other `<target>` the branch stays, and deleting it is the human's: name `git branch -d <branch>` in
+your report.
 
 **`-C <path>` is not optional, it is the safeguard.** `wt merge <X>` merges
 the CURRENT worktree INTO X. You stand in the main checkout: without `-C` you
@@ -331,7 +333,10 @@ The merge and the push run the project's tests, so it takes minutes. Under Claud
 `run_in_background=true`, like a wait. Under opencode the tool may hand back a job instead of the
 answer: ask for that job with `background_action=status` and its `job_id` until it has ended.
 
-- `ok: true`: back to step 1.
+- `ok: true`: back to step 1. After a landing on any other branch than the default branch,
+  `plan/<slug>` stays: `branch_removed` is `false`, and that is no failure. Name the command in your
+  report, `git branch -d plan/<slug>`, which deletes only a fully merged branch. You never delete a
+  branch yourself: that stays with the human.
 - `ok: false`: escalate with `error`, the codes in `problems`, and which of `merged`, `closed`,
   `removed` and `pushed` are true. Repair nothing: you commit nothing, close nothing, remove nothing,
   and you do not merge by hand. Once the human has settled it, the same command goes on at the first

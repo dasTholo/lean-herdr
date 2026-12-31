@@ -1,8 +1,9 @@
 """`lean-herdr scan [<from>..<to>]`: keys and private words in commits, before they are pushed.
 
-Every added line of every single commit counts, and every commit message: what a later
-commit takes out again would be pushed all the same. A finding names the commit, the file,
-the line and the rule, NEVER the text it found: the answer lands in panes and in the log.
+Every added line of every single commit counts, every commit message and the name of every new
+file: what a later commit takes out again would be pushed all the same. A finding names the
+commit, the file, the line and the rule, NEVER the text it found: the answer lands in panes and in
+the log. A file name that is a finding itself is withheld.
 
 One JSON line on stdout. Exit 0 says "ran to the end, found nothing"; everything else is 1,
 so the command works as a hook. `--push` is the form for git's `pre-push`.
@@ -33,6 +34,9 @@ MARKER = "lean-herdr: scan-ok"
 ORIGIN_MAIN = "refs/remotes/origin/main"
 HEADS = "refs/heads/"
 MESSAGE = "(commit message)"
+FILE_NAME = "(file name)"
+#: In place of a file name some rule finds.
+WITHHELD = "(name withheld)"
 
 _START = r"(?<![A-Za-z0-9_-])"
 #: rule -> what it finds. The formats are the issuers' own prefixes.
@@ -221,9 +225,25 @@ def added_lines(root: Path, commit: str, parents: Sequence[str]) -> list[tuple[s
     return sorted(set.intersection(*rest))
 
 
+def new_names(root: Path, commit: str, parents: Sequence[str]) -> list[str]:
+    """The files this commit adds or renames. Of a merge: those none of its parents has."""
+
+    def added(*commits: str) -> set[str]:
+        out = git(
+            root, "diff-tree", "-r", "-z", "--root", "--no-commit-id", "--name-only",
+            "--no-renames", "--diff-filter=A", *commits,
+        )  # fmt: skip
+        return {_text(name) for name in out.split(b"\0") if name}
+
+    if not parents:
+        return sorted(added(commit))
+    return sorted(set.intersection(*(added(parent, commit) for parent in parents)))
+
+
 def scan_range(root: Path, tip: str, *known_tips: str) -> Scan:
     """Every commit `tip` has and none of `known_tips` has. An address none of them has is new."""
     rules = private_rules()
+    every = {**KEY_RULES, **rules}
     known: set[str] = set()
     if known_tips:
         out = git(root, "log", "--format=%ae%n%ce", *known_tips)
@@ -235,13 +255,17 @@ def scan_range(root: Path, tip: str, *known_tips: str) -> Scan:
             root, "show", "-s", "--no-show-signature", "--encoding=UTF-8",
             "--format=%P%x00%ae%x00%ce%x00%B", commit,
         )  # fmt: skip
-        parents, author, committer, message = out.split(b"\0", 3)
+        above, author, committer, message = out.split(b"\0", 3)
+        parents = above.decode("ascii").split()
         mails = {mail.decode("utf-8", "replace").lower() for mail in (author, committer)}
         scan.findings += [Finding(commit, None, None, "author_email")] * bool(mails - known)
         for number, row in enumerate(message.split(b"\n"), 1):
-            for rule in _hits(_text(row), {**KEY_RULES, **rules}):
+            for rule in _hits(_text(row), every):
                 scan.findings.append(Finding(commit, MESSAGE, number, rule))
-        for file, number, text in added_lines(root, commit, parents.decode("ascii").split()):
+        for name in new_names(root, commit, parents):
+            scan.findings += [Finding(commit, FILE_NAME, None, rule) for rule in _hits(name, every)]
+        for name, number, text in added_lines(root, commit, parents):
+            file = WITHHELD if _hits(name, every) else name
             keys = scan.exemptions if MARKER in text else scan.findings
             keys += [Finding(commit, file, number, rule) for rule in _hits(text, KEY_RULES)]
             scan.findings += [Finding(commit, file, number, rule) for rule in _hits(text, rules)]

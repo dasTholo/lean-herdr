@@ -19,7 +19,8 @@ BOTH = LandSettings(work="dev", merge=True, push=True)
 RESULT = "VERDIKT: result"
 
 #: What `wt` does as far as `plan land` can see it. `break-<verb>` beside it makes one fail,
-#: `after-merge` stands for the project's post-merge hook.
+#: `before-merge` for what happens between the last check and the merge, `after-merge` for the
+#: project's post-merge hook.
 WT = """#!{python}
 import pathlib, subprocess, sys
 here = pathlib.Path(__file__).parent
@@ -37,6 +38,8 @@ rows = git("worktree", "list", "--porcelain").splitlines()
 if verb == "rebase":
     git("rebase", args[2])
 elif verb == "merge":
+    if (here / "before-merge").exists():
+        subprocess.run(["sh", here / "before-merge"], check=True)
     tip = git("rev-parse", "HEAD").strip()
     git("merge", "--ff-only", tip, cwd=rows[0].split()[1])
     if (here / "after-merge").exists():

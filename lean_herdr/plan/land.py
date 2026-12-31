@@ -24,7 +24,14 @@ from lean_herdr.orders.orders import COMMIT_RE, LAND, RELEASE, Order, fold, mess
 from lean_herdr.plan import landcopy
 from lean_herdr.plan.adopt import HUMAN, for_an_agent
 from lean_herdr.plan.landcfg import LandSettings
-from lean_herdr.plan.plan import one_line, plan_branch, plan_path, show
+from lean_herdr.plan.plan import (
+    PlanError,
+    object_at,
+    one_line,
+    plan_branch,
+    plan_path,
+    show,
+)
 from lean_herdr.plan.plancmd import next_answer
 from lean_herdr.plan.target import of_run, plan_orders
 from lean_herdr.safety.scan import (
@@ -66,7 +73,8 @@ PROTECTED = (
     "lean_herdr/plan/target.py",
     "lean_herdr/safety/**",
 )
-#: What may reach origin without a run, outside the protected paths.
+#: What may reach origin without a run, outside the protected paths and not while a landing was
+#: running.
 DOCS = ("docs/**", "**/*.md")
 
 _HOOK_LINE = re.compile(r"^[^#\n]*\blean-herdr scan --push\b", re.MULTILINE)
@@ -96,6 +104,8 @@ class Landing:
     commits: tuple[str, ...]
     #: Up to this commit of the target the human vouched for what came through no landing.
     waived: str
+    #: Where the target stood when the order ended. Empty: it is open, or older than this field.
+    end: str
 
 
 def landings(orders_dir: str | Path) -> list[Landing]:
@@ -116,6 +126,7 @@ def landings(orders_dir: str | Path) -> list[Landing]:
                     str(given.get("base")),
                     tuple(given.get("commits") or ()),
                     str(given.get("waived") or ""),
+                    str(events[-1].payload.get("end") or ""),
                 )
             )
     return found
@@ -139,6 +150,20 @@ def _merged(root: Path, slug: str, orders_dir: str | Path) -> Landing | None:
             if tip and target and is_ancestor(root, tip, target):
                 return landing
     return None
+
+
+def is_merged(
+    root: Path, slug: str, orders_dir: str | Path, cfg: LandSettings | None = None
+) -> bool | None:
+    """Whether the run's target carries it, whoever merged it. None: git gave no answer."""
+    try:
+        if _merged(root, slug, orders_dir) is not None:
+            return True
+        target = of_run(plan_orders(slug, orders_dir=orders_dir), cfg or LandSettings()).branch
+        plan = f"{HEADS}{target}:{plan_path(slug)}"
+        return object_at(root, plan, runner=subprocess.run) is not None
+    except ScanError, PlanError:
+        return None
 
 
 def pending(root: Path, slug: str, cfg: LandSettings, orders_dir: str | Path) -> bool:
@@ -417,6 +442,25 @@ class Lander:
         why = hook_problem(self.root)
         return [problem("hook_missing", why)] if why else []
 
+    def _during_landings(self, there: str) -> set[str]:
+        """What came to the target while a landing was running, that is behind its checks.
+
+        Nobody saw it, so not even a document goes along. A landing that merged is counted from its
+        merge, any other from where the target stood before, both until their order ended. An order
+        that does not say where the target stood then counts as running until origin has the landing.
+        """
+        onto, found = HEADS + self.target, set()
+        for one in landings(self.orders_dir):
+            if one.approved or one.target != self.target:
+                continue
+            since = commit_of(self.root, one.tip) if one.state != "failed" else None
+            if since is None or not is_ancestor(self.root, since, onto):
+                since = commit_of(self.root, one.base)
+            until = commit_of(self.root, one.end) if one.end else None
+            if since and (until or not is_ancestor(self.root, since, there)):
+                found |= set(_commits(self.root, since, until or onto))
+        return found
+
     def _origin(self, landing: Landing | None = None) -> list[dict[str, Any]]:
         """What a push of the target would take along beside this run."""
         fetch(self.root)
@@ -444,13 +488,17 @@ class Lander:
         vouched += [main] if main else []
         for commit in vouched:
             landed |= set(_commits(self.root, there, commit))
+        unseen = self._during_landings(there)
         loose = [
             commit
             for commit in _commits(self.root, there, HEADS + self.target)
             if commit not in landed
-            and not all(
-                matches(name, DOCS) and not matches(name, self.protected)
-                for name in _names(self.root, commit)
+            and (
+                commit in unseen
+                or not all(
+                    matches(name, DOCS) and not matches(name, self.protected)
+                    for name in _names(self.root, commit)
+                )
             )
         ]
         if not loose:
@@ -514,11 +562,25 @@ class Lander:
         if self.scan.findings:
             raise LandError("scan_findings", "the scan finds something in the rebased commits")
 
-    def _merge(self) -> Landing:
+    def _end(self, task_id: str, kind: str, message: str, target: str = "") -> None:
+        """End a landing's order, and keep where its target stood then."""
+        said = {"message": message, "end": commit_of(self.root, HEADS + (target or self.target))}
+        append(task_id, kind, LANDER, said, orders=self.orders_dir)
+
+    def _end_broken_off(self) -> None:
+        """End every landing that was killed before its merge, whatever run it belongs to.
+
+        Under the lock of `alone`: nobody is at work on one of them. One that merged stays open: its
+        own run goes on with it.
+        """
         for one in landings(self.orders_dir):
-            if one.slug == self.slug and one.state == "created":
-                gone = {"message": "broken off before the merge"}
-                append(one.id, "failed", LANDER, gone, orders=self.orders_dir)
+            if one.state != "created":
+                continue
+            tip, onto = commit_of(self.root, one.tip), commit_of(self.root, HEADS + one.target)
+            if not (tip and onto and is_ancestor(self.root, tip, onto)):
+                self._end(one.id, "failed", "broken off before the merge", one.target)
+
+    def _merge(self) -> Landing:
         approval = self.approval(self.tip)
         self._rebase()
         task_id = new_task_id()
@@ -535,13 +597,18 @@ class Lander:
         }
         append(task_id, "created", LANDER, given, orders=self.orders_dir)
         path = worktree_of(self.root, self.branch)
+        now = commit_of(self.root, HEADS + self.branch)
+        if now != self.tip:
+            moved = LandError("branch_moved", f"{self.branch} is on {now}, checked was {self.tip}")
+            self._end(task_id, "failed", str(moved))
+            raise moved
         # `--no-rebase`: exactly these commits, or none when the target moved again.
         _, failed = self._run(
             "merge_failed", "wt", "-C", str(path), "merge", self.target, "--yes",
             "--no-commit", "--no-remove", "--no-rebase",
         )  # fmt: skip
         if not is_ancestor(self.root, self.tip, HEADS + self.target):
-            append(task_id, "failed", LANDER, {"message": str(failed)}, orders=self.orders_dir)
+            self._end(task_id, "failed", str(failed))
             raise failed
         return next(one for one in landings(self.orders_dir) if one.id == task_id)
 
@@ -552,6 +619,8 @@ class Lander:
 
     def _push(self, landing: Landing) -> None:
         """The target to origin, in a plain step forward and with git's own hook."""
+        # Before the checks: what comes to the target behind them is not pushed.
+        new = commit_of(self.root, HEADS + self.target) or ""
         found = [*self._origin(landing), *self._hook()]
         there = commit_of(self.root, ORIGIN + self.target)
         if there and is_ancestor(self.root, landing.tip, there):
@@ -562,7 +631,6 @@ class Lander:
             raise LandError("needs_release", why, problems=[problem("needs_release", why)])
         if found:
             raise LandError(found[0]["code"], found[0]["message"], problems=found)
-        new = commit_of(self.root, HEADS + self.target) or ""
         scan = scan_range(self.root, new, *origin_tips(self.root))
         if scan.findings:
             rest = [finding.as_dict() for finding in scan.findings]
@@ -607,11 +675,12 @@ class Lander:
             failed = {"ok": False, "error": f"git_failed: {one_line(str(exc))}", **rest, **done}
             return {**failed, **self._branch_state()}
         if landing.state != "completed":
-            said = {"message": "landed" + (" and pushed" if done["pushed"] else "")}
-            append(landing.id, "completed", LANDER, said, orders=self.orders_dir)
+            said = "landed" + (" and pushed" if done["pushed"] else "")
+            self._end(landing.id, "completed", said)
         return {"ok": True, **rest, **done, **self._branch_state()}
 
     def land(self, approve: str | None = None) -> dict[str, Any]:
+        self._end_broken_off()
         landing = _merged(self.root, self.slug, self.orders_dir)
         if approve is not None:
             self.approve(approve, landing.tip if landing else self.tip)
@@ -619,8 +688,7 @@ class Lander:
             _ = self.tip  # no branch: nothing to check
             found = self.problems()
             if found:
-                error = refusal(found, "land_refused")
-                return {"ok": False, "error": error, "merged": False, "problems": found}
+                return {"ok": False, "error": refusal(found, "land_refused"), "problems": found}
             landing = self._merge()
         return self._finish(landing)
 
@@ -643,23 +711,28 @@ def land(
     close: Callable[[str], dict[str, Any]] | None = None,
     runner: Any = subprocess.run,
 ) -> dict[str, Any]:
-    """`plan land`: one landing at a time per repository."""
+    """`plan land`: one landing at a time per repository. Every answer says `merged`."""
     if not cfg.merge:
-        why = f"the vault's config.toml has no [land.{root.name}] with merge = true"
-        return {"ok": False, "error": f"land_off: {why}", "merged": False}
-    if approve is not None and not COMMIT_RE.fullmatch(approve):
-        return {"ok": False, "error": f"usage_error: --approve {approve!r} is no commit id"}
-    if approve is not None and for_an_agent():
-        why = "--approve belongs to the human; report what needs the approval"
-        return {"ok": False, "error": f"human_only: {why}", "merged": False}
-    lander = Lander(
-        root, slug, cfg, data,
-        orders_dir=orders_dir, close=close or _close(root, data), runner=runner,
-    )  # fmt: skip
-    try:
-        with alone(orders_dir):
-            return lander.land(approve)
-    except LandError as exc:
-        return {"ok": False, "error": str(exc), "merged": False, **exc.rest}
-    except ScanError as exc:
-        return {"ok": False, "error": f"git_failed: {one_line(str(exc))}", "merged": False}
+        why = f"land_off: the vault's config.toml has no [land.{root.name}] with merge = true"
+    elif approve is not None and not COMMIT_RE.fullmatch(approve):
+        why = f"usage_error: --approve {approve!r} is no commit id"
+    elif approve is not None and for_an_agent():
+        why = "human_only: --approve belongs to the human; report what needs the approval"
+    else:
+        why = ""
+    answer: dict[str, Any] = {"ok": False, "error": why}
+    if not why:
+        lander = Lander(
+            root, slug, cfg, data,
+            orders_dir=orders_dir, close=close or _close(root, data), runner=runner,
+        )  # fmt: skip
+        try:
+            with alone(orders_dir):
+                answer = lander.land(approve)
+        except LandError as exc:
+            answer = {"ok": False, "error": str(exc), **exc.rest}
+        except ScanError as exc:
+            answer = {"ok": False, "error": f"git_failed: {one_line(str(exc))}"}
+    if "merged" not in answer:
+        answer["merged"] = is_merged(root, slug, orders_dir, cfg)
+    return answer
