@@ -85,7 +85,8 @@ plan (`plan_merged`) or there is no single target (`branch_conflict`, `no_target
 command again. When
 the plan on the branch changes before task 1 is ordered, `plan next` escalates with `plan_changed`: put
 the approved version back, or approve the new one with the same command; the newest approval counts.
-Only you run this command: the role prompts and the permissions of every agent forbid it. A Claude deny
+A plan is adopted by you or by your planning session; an agent of lean-herdr gets `human_only`, and
+its role prompt and permissions forbid the command besides. A Claude deny
 rule covers the Bash tool. `lean-herdr guard` refuses the same command where a claude agent starts it
 through Bash, Monitor or a lean-ctx tool that starts a shell. That is not every way: indirect forms can
 pass, such as a shell fed through a pipe, an alias or a command inside another tool, and an installed

@@ -22,7 +22,7 @@ from typing import Any
 from lean_herdr.orders.orderlog import append, new_task_id, read_events, task_ids
 from lean_herdr.orders.orders import COMMIT_RE, LAND, RELEASE, Order, fold, message_from
 from lean_herdr.plan import landcopy
-from lean_herdr.plan.adopt import HUMAN
+from lean_herdr.plan.adopt import HUMAN, for_an_agent
 from lean_herdr.plan.landcfg import LandSettings
 from lean_herdr.plan.plan import plan_branch, plan_path, show
 from lean_herdr.plan.plancmd import next_answer
@@ -37,7 +37,6 @@ from lean_herdr.safety.scan import (
     scan_range,
 )
 from lean_herdr.workers.awaiting import verdict
-from lean_herdr.workers.dispatch import AGENT_ENV, ROLE_ENV
 
 #: Who writes and who receives a landing's order. No agent runs under this name.
 LANDER = "plan-land"
@@ -288,10 +287,6 @@ def push(root: Path, branch: str, commit: str) -> None:
     fetch(root)
     if commit_of(root, ORIGIN + branch) != commit:
         raise LandError("push_unconfirmed", f"origin/{branch} does not stand on {commit}")
-
-
-def for_an_agent() -> bool:
-    return bool(os.environ.get(AGENT_ENV) or os.environ.get(ROLE_ENV))
 
 
 @contextmanager

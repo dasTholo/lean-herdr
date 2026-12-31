@@ -30,6 +30,13 @@ def repo(tmp_path):
     return GitRepo(tmp_path / "repo")
 
 
+@pytest.fixture(autouse=True)
+def a_human(monkeypatch):
+    """Adopt is the human's, and this suite may itself run in an agent's pane."""
+    for name in ("LEAN_HERDR_AGENT", "LEAN_HERDR_ROLE"):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture
 def log(tmp_path):
     return tmp_path / "orders"
@@ -260,3 +267,11 @@ def test_the_command_writes_the_log_and_reaches_the_board(repo, say, monkeypatch
     assert seen == [answer["task_id"]] == task_ids(orders=state_dir(repo.root))
     assert say("adopt", "shop", "--spec", "docs/specs/other.md")["error"].startswith("no_spec: ")
     assert len(seen) == 1, "a refusal reaches no board"
+
+
+@pytest.mark.parametrize("name", ["LEAN_HERDR_AGENT", "LEAN_HERDR_ROLE"])
+def test_an_agent_is_refused_and_nothing_is_written(repo, say, monkeypatch, tmp_path, name):
+    monkeypatch.setenv(name, "x")
+    answer = say("adopt", "shop", "--spec", SPEC)
+    assert answer["ok"] is False and answer["error"].startswith("human_only: ")
+    assert not (tmp_path / "data").exists(), "not even the log's directory"

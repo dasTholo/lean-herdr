@@ -144,7 +144,7 @@ PLAN_SKILLS = (
     ".claude/skills/lmd-rendering-skills/SKILL.md",
 )
 
-#: What a worker in a worktree of `plan/<slug>` needs from main (plan spec, section 4):
+#: What a worker in a worktree of `plan/<slug>` needs from its target (plan spec, section 4):
 #: every file init writes, the template lock, lean-md's lock, the hard-rules overlay
 #: the briefs include, the seed the recipes import, and the skill stubs.
 COMMITTED_FILES = (
@@ -959,7 +959,7 @@ def _check_gateway(environ: Mapping[str, str]) -> str | None:
 
 
 def _check_committed(root: Path, runner: Any) -> str | None:
-    """Files init and lean-md wrote that git does not track: a plan branch off main lacks them."""
+    """Files init and lean-md wrote that git does not track: a plan branch off its target lacks them."""
     present = [path for path in COMMITTED_FILES if (root / path).is_file()]
     if not present:
         return None

@@ -7,6 +7,7 @@ order` can write, and it is addressed to the human: no worker and no pane belong
 
 from __future__ import annotations
 
+import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -24,9 +25,15 @@ from lean_herdr.plan.plan import (
     show,
 )
 from lean_herdr.plan.target import Target, of_run, read_spec, recorded
+from lean_herdr.workers.dispatch import AGENT_ENV, ROLE_ENV
 
 #: Sender and addressee of an approval. No agent of lean-herdr runs under this name.
 HUMAN = "human"
+
+
+def for_an_agent() -> bool:
+    """Whether an agent of lean-herdr runs this. What is the human's asks here: adopt, land, release."""
+    return bool(os.environ.get(AGENT_ENV) or os.environ.get(ROLE_ENV))
 
 
 def _refused(code: str, why: str, **rest: Any) -> dict[str, Any]:

@@ -26,7 +26,7 @@ from lean_herdr.orders.orderlog import OrderLogError, read_events, state_dir
 from lean_herdr.orders.orders import LAND, PLAN_SLUG_RE, Order, fold
 from lean_herdr.orders.report import order_text
 from lean_herdr.plan import landcopy
-from lean_herdr.plan.adopt import adopt, plan_changed
+from lean_herdr.plan.adopt import adopt, for_an_agent, plan_changed
 from lean_herdr.plan.landcfg import LandSettings, land_settings
 from lean_herdr.plan.plan import (
     MAIN,
@@ -494,6 +494,10 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
         result = land(root, args.slug, cfg, data, approve=args.approve, orders_dir=orders_dir)
         return refreshed(result, root=root, only=args.slug)
     if args.command == "adopt":
+        # Before the log: resolving its directory already creates files.
+        if for_an_agent():
+            why = "only the human or their planning session approves a plan"
+            return {"ok": False, "error": f"human_only: {why}"}
         orders_dir = state_dir(root)
         orders = plan_orders(args.slug, orders_dir=orders_dir)
         result = adopt(root, args.slug, args.spec, data, orders, orders_dir=orders_dir)
