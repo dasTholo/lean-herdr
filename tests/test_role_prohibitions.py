@@ -327,7 +327,7 @@ MANDATORY_SENTENCES = [
     ),
     (
         "orchestrator.md",
-        "wt -C <path> step squash --stage none --yes",
+        "wt -C <path> step squash <target> --stage none --yes",
         (
             "`merge --no-commit` skips the squash, so this is the ONLY place "
             "it still happens -- drop it and the commits land unsquashed"

@@ -219,10 +219,14 @@ you only notice in operation.
        nothing else; beyond that only `wt`, `git`, `lean-herdr dispatch` and
        `lean-herdr plan next | show | land`
        and `lean-herdr release` without `--approve`.
-    3. wt -C <path> step squash --stage none --yes
+    3. wt -C <path> step squash <target> --stage none --yes
     4. wt -C <path> merge <target> --yes --no-commit --no-remove
     5. lean-herdr dispatch close --worktree <branch>
     6. wt -C <repo_root> remove <branch> --yes
+
+**`<target>` in steps 3 and 4 is the `target` of that worker's `dispatch` answer** ("Build the
+worker" above). Step 3 needs it as much as step 4: without it `wt` squashes against the default
+branch and folds the commits the target has on top of that branch into yours.
 
 **`--no-commit` skips the commit AND the squash.** That is why step 3 is not
 a luxury: it is the only place the squash still happens, and from two commits

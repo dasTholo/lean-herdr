@@ -573,7 +573,10 @@ def test_an_editable_install_is_named(tmp_path):
         direct_url='{"url": "file:///home/x/lean-herdr", "dir_info": {"editable": true}}',
     )
     assert install["editable"] is True
-    assert any("editable" in line for line in lines), lines
+    [line] = [line for line in lines if "editable" in line]
+    # Which branch to install is INSTALL.md's to say: `main` may lag behind the work branch.
+    assert "see INSTALL.md, Updating" in line
+    assert "main" not in line
 
 
 def test_a_package_outside_the_prefix_names_pythonpath_when_it_is_set(tmp_path):

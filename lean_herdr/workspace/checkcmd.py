@@ -536,7 +536,7 @@ def install_report(
     if editable:
         lines.append(
             "lean-herdr is installed editable -- every project runs whatever branch the "
-            "checkout has; reinstall the snapshot from main, see INSTALL.md, Updating"
+            "checkout has; reinstall the snapshot, see INSTALL.md, Updating"
         )
     if not here.is_relative_to(base):
         shadow = env.get("PYTHONPATH")

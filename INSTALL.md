@@ -11,7 +11,7 @@ Herdr installs no toolchains — these things must be present:
 
 | What | What for | Installation |
 |---|---|---|
-| `lean-herdr` (this project) | two entry points: `lean-herdr`, one binary with thirteen verbs (board, dispatch, guard, llm, models, overview, plan, plugin, providers, release, report, scan, workspace), and `pylsp`, lean-ctx's Python language server, which starts `ty server`; `ty` comes as a dependency, no `uv tool install ty` of its own | `uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@main"` — a snapshot of `main`, see [Updating](#updating). A python-lsp-server installed as a uv tool owns `pylsp` and makes this install refuse: `uv tool uninstall python-lsp-server` first |
+| `lean-herdr` (this project) | two entry points: `lean-herdr`, one binary with thirteen verbs (board, dispatch, guard, llm, models, overview, plan, plugin, providers, release, report, scan, workspace), and `pylsp`, lean-ctx's Python language server, which starts `ty server`; `ty` comes as a dependency, no `uv tool install ty` of its own | `uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@dev"` — a snapshot of `dev`, the work branch of this repository, see [Updating](#updating). A python-lsp-server installed as a uv tool owns `pylsp` and makes this install refuse: `uv tool uninstall python-lsp-server` first |
 | `herdr` >= 0.9.1 (measured on 0.9.1 in this tree) | panes, agents, workspaces; 0.9.1 takes the key `ctrl+c` | see the Herdr project |
 | `lean-ctx` >= 3.10.1 | agent bus, project memory, tool profiles | `cargo install lean-ctx` |
 | `lean-md` >= 0.2.4 | a plan's structure (`lean-herdr plan`), the briefs, the skills behind the lean-ctx gateway | by hand: the release asset under `~/.local/share/lean-ctx/addons/bin/lean-md/<version>/`, then `command` and `binary_sha256` of the `lean-md` gateway entry in `~/.config/lean-ctx/config.toml`, and a lean-ctx restart; `lean-md outline - --json` must answer |
@@ -105,7 +105,7 @@ in a temporary directory.
 The commit generator lives in worktrunk's **user** config. This one file is
 not optional bookkeeping: without `[commit.generation]` worktrunk writes
 `Changes to a.txt` from the file names, and that is the message the
-orchestrator's `wt step squash` then carries into `main`.
+orchestrator's `wt step squash` then carries into the target branch.
 
     # ~/.config/worktrunk/config.toml
     [commit]
@@ -236,15 +236,19 @@ opencode pane with `opencode_no_server`. Keep it out of the profiles the panes i
 `.config/wt.toml` installs `dev` after every `wt merge` into it. Everywhere else nothing reinstalls
 itself; take a snapshot of the branch you want on purpose:
 
-    uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@main"
+    uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@dev"
     lean-herdr workspace check
+
+`@main` in place of `@dev` installs the last released state, which may lack what these pages already
+describe.
 
 Then, in every project that uses it:
 
     lean-herdr workspace init --update
 
 It also runs `lean-md skill install` again for `lmd-writing-plans` and `lmd-brainstorm`;
-lean-md refreshes only the seeds nobody edited. Commit what it changed, on `main`.
+lean-md refreshes only the seeds nobody edited. Commit what it changed, on the project's work
+branch (`main` unless `[land.<repo>]` names another, see the README).
 
 A role of your own whose claude file copies an older `builder.json` needs its `hooks` block as well;
 `workspace check` names every role without it. It also needs the lint command's and the
