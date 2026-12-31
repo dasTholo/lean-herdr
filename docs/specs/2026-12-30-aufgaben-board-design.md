@@ -97,7 +97,7 @@ lean-herdr pflegt unter der Aufgabe höchstens diese Zeilen und lässt alle ande
 
 ### 5.4 Schreiben
 
-- Welches Todo zu welchem Repo gehört, steht in der `config.toml` des Vaults. So kann später auch Noosphere ein eigenes Board bekommen:
+- Welches Todo zu welchem Repo gehört, steht in der `config.toml` des Vaults. So kann später auch Noo-Kugel ein eigenes Board bekommen:
 
 ```toml
 [board.lean-herdr]

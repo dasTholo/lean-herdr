@@ -68,15 +68,15 @@ Der Befehl liest nur. Er ändert weder Todo noch Gedächtnis noch Verlauf. Die A
 Neuer, freiwilliger Schlüssel in der `config.toml` des Vaults:
 
 ```toml
-[board.noosphere]
-todo = "Noosphere/Noosphere Todo.md"
-archive = "Noosphere/Noosphere Todo Erledigt.md"
-solo = "Noosphere/Einzelaufträge.md"
-tag = "#lh/noosphere"
+[board.noo-kugel]
+todo = "Noo-Kugel/Noo-Kugel Todo.md"
+archive = "Noo-Kugel/Noo-Kugel Todo Erledigt.md"
+solo = "Noo-Kugel/Einzelaufträge.md"
+tag = "#lh/noo-kugel"
 ```
 
 1. Ohne `tag` gilt `#lh`. Vorhandene Einträge funktionieren unverändert.
-2. Erlaubt sind `#lh` und genau eine Stufe darunter: `#lh/<name>` mit Buchstaben, Ziffern, `-` und `_`, davon mindestens ein Zeichen keine Ziffer. Alles andere ist ein Fehler der Konfiguration, der Schlüssel und Wert nennt. So findet `tag includes #lh` immer alle Projekte und `tag includes #lh/noosphere` nur eines.
+2. Erlaubt sind `#lh` und genau eine Stufe darunter: `#lh/<name>` mit Buchstaben, Ziffern, `-` und `_`, davon mindestens ein Zeichen keine Ziffer. Alles andere ist ein Fehler der Konfiguration, der Schlüssel und Wert nennt. So findet `tag includes #lh` immer alle Projekte und `tag includes #lh/noo-kugel` nur eines.
 3. Der Abgleich setzt den eingestellten Tag. Steht an der Aufgabe schon `#lh` oder ein anderer Tag unter `#lh/`, ersetzt er ihn an derselben Stelle. Mehrere davon werden zu einem. Andere Tags des Menschen bleiben unberührt.
 4. Zitate im Text der Aufgabe sind keine Tags: `` `#lh` `` in einem Code-Span bleibt stehen und zählt nicht.
 5. `board add` und die Notiz der Einzelaufträge benutzen denselben Tag. Titel in Antworten enthalten keinen Tag dieser Familie.

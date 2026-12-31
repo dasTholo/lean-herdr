@@ -136,7 +136,7 @@ What the code decides where the spec leaves room:
     @@ -24,4 +24,29 @@ def test_the_three_notes_lie_in_the_vault(monkeypatch, tmp_path):
 
 
-    +@pytest.mark.parametrize("tag", ["#lh", "#lh/noosphere", "#lh/lean-herdr_2", "#lh/2b", "#lh/7-"])
+    +@pytest.mark.parametrize("tag", ["#lh", "#lh/noo-kugel", "#lh/lean-herdr_2", "#lh/2b", "#lh/7-"])
     +def test_a_board_may_have_a_tag_of_its_own(monkeypatch, tmp_path, tag):
     +    write_vault(monkeypatch, tmp_path, TABLE)
     +    paths = board_paths("repo")

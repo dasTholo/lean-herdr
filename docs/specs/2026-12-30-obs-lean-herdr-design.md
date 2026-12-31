@@ -58,7 +58,7 @@ Der Vault-Pfad steht nicht im Repo, weil er nur auf diesem Rechner stimmt.
 
 Angabe beim Aufruf, dann Vault, dann Repo, dann eingebauter Standard. Entschieden wird je Schlüssel. Der Vault führt, weil von dort aus in die Repos gearbeitet wird.
 
-**Später:** Ein Projektordner im Vault, z. B. `Noosphere/`, kann eine eigene `.lean-ctx/lean-herdr/config.toml` mit denselben Schlüsseln haben. Sie gilt nur für das Repo dieses Projekts und steht zwischen Aufruf und Vault: Der Vault liefert die Standards, der Projektordner die Anpassungen. Offen ist, wo die Zuordnung von Ordner und Repo steht. Aus dem Namen ableiten lässt sie sich nicht sicher.
+**Später:** Ein Projektordner im Vault, z. B. `Noo-Kugel/`, kann eine eigene `.lean-ctx/lean-herdr/config.toml` mit denselben Schlüsseln haben. Sie gilt nur für das Repo dieses Projekts und steht zwischen Aufruf und Vault: Der Vault liefert die Standards, der Projektordner die Anpassungen. Offen ist, wo die Zuordnung von Ordner und Repo steht. Aus dem Namen ableiten lässt sie sich nicht sicher.
 
 ### 4.3 Fehlerfälle
 
