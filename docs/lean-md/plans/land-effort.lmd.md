@@ -7551,7 +7551,6 @@ New file `tests/test_release.py`:
 
 
     def test_plan_land_knows_what_a_release_brought_back(world):
-        world.git("branch", "plan/shop", "dev")
         world.git("switch", "-q", "-c", "feat/x", "main")
         assert call(world, "feat/x", world.on_target("app/x.py", "x\n"))["ok"] is True
         assert world.tip("dev") != world.on_origin(), "a merge that touches code is not pushed yet"
