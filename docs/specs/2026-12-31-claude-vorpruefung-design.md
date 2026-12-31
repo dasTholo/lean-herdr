@@ -21,7 +21,7 @@ Stellt sich ein Punkt beim Planen als schon behoben oder falsch beschrieben hera
 
 ## 2. `d-4`: Claude statt OpenRouter
 
-1. **Schalter:** `[llm]` in der `config.toml` bekommt den Schlüssel `provider` mit den Werten `claude` und `openrouter`. Vorgabe ist `claude`. Ein anderer Wert ist ein `config_error`; auf dem Weg eines Commits kostet er wie bisher nur die Einstellung, nie den Commit.
+1. **Schalter:** `[llm]` in der `config.toml` bekommt den Schlüssel `provider` mit den Werten `claude` und `openrouter`. Vorgabe ist `claude`, auch ohne `config.toml`. Ein anderer Wert ist ein `config_error`. Auf dem Weg eines Commits gilt: Ist die `config.toml` nicht lesbar oder falsch, weiß niemand, welchen Anbieter der Mensch gewählt hat. Dann wird keiner gefragt, und der Text kommt wie in Punkt 4 ohne Modell zustande.
 2. **Aufruf:** Mit `claude` startet lean-herdr das Programm `claude` einmal ohne Oberfläche. Der Prompt geht über stdin, nie über die Befehlszeile. Der Aufruf hat keine Werkzeuge, keine MCP-Server, keine Hooks, lädt keine Einstellungen und keine `CLAUDE.md`, speichert keine Sitzung und läuft in einem leeren temporären Ordner. Er erbt nichts von der Rolle des Agents, in dessen Pane er läuft.
 3. **Modell und Effort:** Vorgabe ist `haiku` für beide Aufgaben. Die Reihenfolge der Quellen in `llm.py` bleibt. Ein Modellname, der nur zum anderen Anbieter passt, wird nicht verschickt: Mit `claude` zählen `models.auto.toml` und Namen mit Schrägstrich nicht, und es gilt die nächste Quelle. Ein Effort-Wert, den Claude nicht kennt, wird weggelassen.
 4. **Fehler:** Fehlt `claude`, ist es nicht angemeldet, läuft die Zeit ab oder ist die Antwort leer, gilt das bisherige Verhalten: Commit-Text aus der Vorgabe des Builders oder aus den Dateinamen, Vorab-Review `skipped`. Eine Fehlermeldung von Claude wird nie zum Commit-Text.
@@ -46,7 +46,7 @@ Gemessen am 2026-12-31 mit dem Commit `3d30867`, je Aufruf 2,3 bis 4,0 Sekunden,
 
 ## 4. `c-17`: Karten anderer Projekte
 
-Hängt eine Karte von einer offenen Karte in der Todo eines anderen Projekts ab, zählt diese als offen und wird mit ihrer Spalte genannt. Nur eine ID, die in keiner Todo des Vaults als Aufgabe steht, gilt als erledigt. Archivnotizen werden dafür nicht gelesen.
+Hängt eine Karte von einer offenen Karte in der Todo eines anderen Projekts ab, zählt diese als offen und wird mit ihrer Spalte genannt. Als erledigt gilt eine ID, die in keiner Todo des Vaults als offene Aufgabe steht, aber im Vault vorkommt. Eine ID, die es nirgends gibt, bleibt `unknown_dependency`. In den Archiven sucht lean-herdr dafür nur nach der ID, Texte gibt es von dort nicht aus.
 
 ## 5. Entscheidungen der Planungssitzung
 
