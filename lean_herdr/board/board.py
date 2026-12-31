@@ -167,6 +167,10 @@ def look(
     )
 
 
+def _read(text: str, ids: VaultIds) -> Todo:
+    return Todo(text, elsewhere=ids.elsewhere, open_elsewhere=ids.open_marks)
+
+
 def update_todo(
     paths: BoardPaths,
     views: list[OrderView],
@@ -189,11 +193,11 @@ def update_todo(
         nonlocal answer
         if old is None:
             raise VaultError(f"todo_missing: {paths.todo}")
-        state.todo = Todo(old, elsewhere=state.ids.elsewhere)
+        state.todo = _read(old, state.ids)
         if state.todo.cards.lost:
             # The other notes were read before the runs. A card may have gone to one since.
             state.ids = vault_ids(root.name, paths)
-            state.todo = Todo(old, elsewhere=state.ids.elsewhere)
+            state.todo = _read(old, state.ids)
         state.memory = memory.load(home)
         state.doubled = state.ids.doubled(state.todo)
         unread = set(filter(state.runs.is_unknown, state.todo.cards))

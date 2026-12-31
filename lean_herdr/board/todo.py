@@ -81,7 +81,8 @@ class Cards(dict[str, Card]):
         self, cards: Mapping[str, Card], open_marks: Mapping[str, str], lost: Iterable[str]
     ) -> None:
         super().__init__(cards)
-        #: The mark of every task that is not done, by its id. Subtasks count, though no cards.
+        #: The mark of every task that is not done, by its id: those of this note, and those of the
+        #: other todos whose id this note does not have. Subtasks count, though no cards.
         self.open_marks = dict(open_marks)
         self.unsettled = frozenset(open_marks)
         #: The dependencies whose id no note of the vault has.
@@ -100,7 +101,7 @@ class Todo:
 
     `read_tags`: a title leaves out the tags below these, `<tag>/<name>`. `elsewhere`: every id
     in the other notes of the vault; None while one of them cannot be read, and then no
-    dependency counts as lost.
+    dependency counts as lost. `open_elsewhere`: the `open_marks` of the other todos.
     """
 
     def __init__(
@@ -108,9 +109,11 @@ class Todo:
         text: str,
         read_tags: Sequence[str] = (),
         elsewhere: Collection[str] | None = None,
+        open_elsewhere: Mapping[str, str] | None = None,
     ) -> None:
         self._read_tags = tuple(read_tags)
         self._elsewhere = elsewhere
+        self._open_elsewhere = dict(open_elsewhere or {})
         # Each line keeps its own end: a note may mix them.
         parts = _LINE_END.split(text)
         self._lines = parts[::2]
@@ -144,13 +147,10 @@ class Todo:
             elif ids:
                 self.ambiguous.append(tuple(ids))
             self.misplaced += [(i, number + 1) for i in _misplaced_ids(task[4])]
-        open_marks: dict[str, str] = {}
-        for mark, task_id in _marked_ids(self.text):
-            if mark != _SETTLED:
-                open_marks.setdefault(task_id, mark)
-        cards = {i: twins[0] for i, twins in self._twins.items()}
-        self.cards = Cards(cards, open_marks, self._lost(cards.values()))
         used = Counter(task_ids(self.text))
+        others = {i: mark for i, mark in self._open_elsewhere.items() if i not in used}
+        cards = {i: twins[0] for i, twins in self._twins.items()}
+        self.cards = Cards(cards, others | open_marks(self.text), self._lost(cards.values()))
         #: Cards whose id another task of this note carries too: nobody can tell which is meant.
         self.duplicates: set[str] = {task_id for task_id in self.cards if used[task_id] > 1}
 
@@ -457,6 +457,15 @@ def _marked_ids(text: str) -> Iterator[tuple[str, str]]:
 def task_ids(text: str) -> list[str]:
     """The id of every task of a note that carries one, subtasks included."""
     return [task_id for _, task_id in _marked_ids(text)]
+
+
+def open_marks(text: str) -> dict[str, str]:
+    """The mark of every task of a note that is not done, by its id; the first of twins counts."""
+    found: dict[str, str] = {}
+    for mark, task_id in _marked_ids(text):
+        if mark != _SETTLED:
+            found.setdefault(task_id, mark)
+    return found
 
 
 def ids_in(text: str) -> list[str]:

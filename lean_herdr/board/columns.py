@@ -75,8 +75,8 @@ def mark_of(name: str) -> str | None:
 def waiting(card: Card, cards: Cards) -> list[str]:
     """The dependencies of this card that are not settled, each once.
 
-    One is settled when it stands on done or its id is only in another note of the vault. An id
-    that is in none of them is not.
+    One is settled when it stands on done, in this todo or in another one of the vault, or when no
+    todo has it as a task but an archive has its id. An id that is in no note at all is not.
     """
     return [d for d in dict.fromkeys(card.depends) if d in cards.unsettled or d in cards.lost]
 

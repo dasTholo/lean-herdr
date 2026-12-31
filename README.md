@@ -588,7 +588,8 @@ move. Behind the title of a task that
 waits for others stands which ones, each with its column, and how many of all are done (`[waits]` in
 `de.toml`): the first five in the order of `dependsOn`, the rest as a number. The pass keeps it current and takes it away with
 the last open one; a task on `done` or `dropped` has none, and one with a doubled id keeps its line as it
-is. No answer shows it as part of a title, and your own text in parentheses stays. Below a task lean-herdr keeps
+is. A task in the todo of another project counts as well, with its column there; what moves there shows
+here with this project's next pass. Archives are not asked whether a task is done. No answer shows it as part of a title, and your own text in parentheses stays. Below a task lean-herdr keeps
 at most four lines of its own: the run, a question, a trouble and that reason. Every other line is
 yours, and so are tasks without an id, subtasks and `ent-` tasks. It also sets the board's
 `tag`, on `ent-` tasks too. A tag `#lh` or one below `#lh/` that stands there already is replaced in its
@@ -607,7 +608,7 @@ archive note is never rewritten.
 `board list` changes nothing. `counts` has the number of tasks per column, `tasks` one entry per task in
 the order of the todo: its heading (`section`), its run, the dependencies that are not done (`waits_for`),
 the same with everything those wait for (`waits_for_all`), and every task that waits for this one
-(`blocks_all`). A run that cannot be read is `run_unknown: true` in place of `run`. `type`, `priority` and
+(`blocks_all`). The first two name tasks of other projects too, but not what those wait for. A run that cannot be read is `run_unknown: true` in place of `run`. `type`, `priority` and
 `areas` are the card's own; `priority_effective` is the highest priority among it and all open tasks in
 `blocks_all`, so what holds up an urgent task is urgent, too. `--column`, `--section`, `--type` and
 `--priority` (the task's own) choose the entries and go together; counts, chains and ranks stay those of

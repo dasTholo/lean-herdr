@@ -171,15 +171,55 @@ def test_while_a_note_cannot_be_read_no_id_counts_as_gone(todo, say):  # noqa: F
     assert not any(w.startswith("unknown_dependency") for w in answer["warnings"])
 
 
-def test_a_task_in_another_todo_counts_as_before(monkeypatch, tmp_path, todo, say):  # noqa: F811
+@pytest.fixture
+def noo(monkeypatch, tmp_path, root, todo):  # noqa: F811
+    """The notes of another project in the same vault, both empty. `root` wrote its table first."""
     write_vault(monkeypatch, tmp_path, TABLE + OTHER)
-    noo = todo.parents[1] / "Noo"
-    noo.mkdir()
-    (noo / "Todo.md").write_text("- [ ] theirs  [id:: x-9]\n", encoding="utf-8")
-    (noo / "Archive.md").write_text("", encoding="utf-8")
+    folder = todo.parents[1] / "Noo"
+    folder.mkdir()
+    for name in ("Todo.md", "Archive.md"):
+        (folder / name).write_text("", encoding="utf-8")
+    return folder
+
+
+@pytest.mark.parametrize("mark", [OPEN, WORKING, DROPPED])
+def test_an_open_task_in_another_todo_holds_a_card_back(noo, todo, say, mark):  # noqa: F811
+    (noo / "Todo.md").write_text(f"- [{mark}] theirs  [id:: x-9]\n", encoding="utf-8")
+    todo.write_text(WAITING, encoding="utf-8")
+    refused = say("move", "b-2", "ready", "--reason", "x")
+    ids = f"b-1 ({title(OPEN)}), x-9 ({title(mark)})"
+    assert refused["error"] == f"not_yet: {texts()['missing']['depends'].format(ids=ids)}"
+    assert waits(1, 3, "b-1  ", f"x-9 {mark}") in todo.read_text(encoding="utf-8")
+    answer = say("list")
+    assert answer["tasks"][0]["waits_for"] == answer["tasks"][0]["waits_for_all"] == ["b-1", "x-9"]
+    assert "warnings" not in answer and "theirs" not in str(answer)
+    (noo / "Todo.md").write_text("- [x] theirs  [id:: x-9]\n", encoding="utf-8")
+    say("sync")
+    assert waits(2, 3, "b-1  ") in todo.read_text(encoding="utf-8")
+
+
+def test_a_task_in_archives_alone_is_done_whatever_its_mark_there(noo, todo, say):  # noqa: F811
+    (noo / "Archive.md").write_text("- [ ] theirs  [id:: x-9]\n", encoding="utf-8")
+    (noo / "Todo.md").write_text("It only names `[id:: x-9]`\n", encoding="utf-8")
     todo.write_text(WAITING, encoding="utf-8")
     say("sync")
     assert waits(2, 3, "b-1  ") in todo.read_text(encoding="utf-8")
+
+
+def test_an_open_task_elsewhere_counts_beside_a_note_that_cannot_be_read(noo, todo, say):  # noqa: F811
+    (noo / "Todo.md").write_text("- [/] theirs  [id:: x-9]\n", encoding="utf-8")
+    (noo / "Archive.md").unlink()
+    todo.write_text(WAITING, encoding="utf-8")
+    say("sync")
+    assert waits(1, 3, "b-1  ", "x-9 /") in todo.read_text(encoding="utf-8")
+
+
+def test_the_mark_in_the_own_todo_counts_before_one_elsewhere():
+    text = card(DONE, "a-1") + card(OPEN, fields=needs("a-1", "a-2"))
+    read = Todo(text, open_elsewhere={"a-1": OPEN, "a-2": WORKING})
+    assert read.cards.open_marks == {"a-2": WORKING, "b-1": OPEN}
+    read.set_mark("a-1", OPEN)
+    assert read.cards.open_marks["a-1"] == OPEN and read.cards.open_marks["a-2"] == WORKING
 
 
 def test_a_move_by_command_reaches_the_cards_that_wait(todo, say):  # noqa: F811

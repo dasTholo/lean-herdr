@@ -54,6 +54,7 @@ def test_every_todo_and_archive_of_the_vault_counts(vault):
     assert found.taken == {"b-1", "b-2", "b-3", "b-9"} and found.problems == []
     todo = Todo((vault / "Lean" / "Todo.md").read_text(encoding="utf-8"))
     assert found.doubled(todo) == {"b-1": ["Noo/Todo", "Noo/Archive"]}
+    assert found.open_marks == {"b-1": " "}, "the other todo alone, not its archive"
     assert "secret" not in repr(found)
 
 

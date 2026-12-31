@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import subprocess
 from collections import deque
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from lean_herdr.board.board import NO_BOARD, all_warnings, look, no_column, run_json, told
 from lean_herdr.board.columns import COLUMNS, DONE, mark_of, title, waiting
 from lean_herdr.board.config import BoardPaths, board_paths
+from lean_herdr.board.ids import VaultIds
 from lean_herdr.board.overview import all_views
 from lean_herdr.board.ranking import order_key, own_types, read_ranks, read_traits, refusal
 from lean_herdr.board.todo import Todo, TodoError, task_ids
@@ -24,18 +25,17 @@ from lean_herdr.orders.orderlog import state_dir
 Steps = Mapping[str, Sequence[str]]
 
 
-def _note(
-    name: str, path: Path, paths: BoardPaths, elsewhere: Collection[str] | None = None
-) -> Todo:
+def _note(name: str, path: Path, paths: BoardPaths, ids: VaultIds | None = None) -> Todo:
     """A note of the board. The error names no text of it: a decoding error would quote some."""
+    others = (None, None) if ids is None else (ids.elsewhere, ids.open_marks)
     try:
-        return Todo(path.read_text(encoding="utf-8"), paths.read_tags, elsewhere)
+        return Todo(path.read_text(encoding="utf-8"), paths.read_tags, *others)
     except (OSError, UnicodeError) as exc:
         raise VaultError(f"{name}_unreadable: {type(exc).__name__}") from exc
 
 
 def _waits(todo: Todo) -> dict[str, list[str]]:
-    """What each card still waits for, in the note's order, an id no note has at the end.
+    """What each card still waits for, in the note's order, an id that is not in it at the end.
 
     A card on done waits for nothing, whatever another task with its id does.
     """
@@ -143,7 +143,7 @@ def list_tasks(
     if refused is not None:
         return {"ok": False, "error": refused}
     state = look(paths, all_views(orders_dir=state_dir(root)), root=root, runner=runner)
-    todo = _note("todo", paths.todo, paths, state.ids.elsewhere)
+    todo = _note("todo", paths.todo, paths, state.ids)
     try:
         cards = list(todo.cards.values()) if section is None else todo.inside(section)
     except TodoError as exc:
