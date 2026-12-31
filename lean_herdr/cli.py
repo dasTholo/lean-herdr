@@ -1,19 +1,21 @@
-"""One binary, ten verbs: `lean-herdr board | dispatch | llm | models | overview | plan | plugin | providers | report | workspace`.
+"""One binary, eleven verbs: `lean-herdr board | dispatch | llm | models | overview | plan | plugin | providers | report | scan | workspace`.
 
 A router, nothing more. Every verb hands off to a `main(argv) -> int` that
 already exists and already keeps its own contract. Eight keep the house
 contract: one JSON line on stdout, `ok` as the only truth, exit ALWAYS 0 --
-`plan brief` aside, the one plain-text answer a worker reads. Two
-do not, on purpose, because nobody reading JSON calls them:
+`plan brief` aside, the one plain-text answer a worker reads. Three
+do not, on purpose, because a hook or a program calls them:
 
 * `llm` is worktrunk's commit generator and the manual pre-review. `generate`
   writes the message on stdout and exits 0; `prereview` exits 1 on `reject`.
 * `plugin` is Herdr's event and action handler: nothing on stdout, failures
   on stderr -- the plugin log -- and exit 0.
+* `scan` is a hook before a merge and a push: its JSON line, and exit 1 unless it ran to
+  the end and found nothing.
 
 The one rung this file keeps is the one no delegate can reach: the import
 itself, which runs before that delegate's own `except` clauses exist. For the
-two plain verbs that rung writes NO JSON line -- on `llm generate` it would
+plain verbs that rung writes NO JSON line -- on `llm generate` it would
 become the commit message.
 
 The verb modules are imported ON THE CALL, not up here.
@@ -44,23 +46,25 @@ VERBS = {
     "plugin": "lean_herdr.herdrplugin.main",
     "providers": "lean_herdr.providers.cli",
     "report": "lean_herdr.orders.report",
+    "scan": "lean_herdr.safety.scan",
     "workspace": "lean_herdr.workspace.workspace",
 }
 
-#: The two verbs outside the JSON contract, and the exit code an import crash
+#: The verbs outside the JSON contract, and the exit code an import crash
 #: ends them with. `llm` 1: a broken install is loud at the first commit.
-#: `plugin` 0: a handler never breaks anything.
-PLAIN_VERBS = {"llm": 1, "plugin": 0}
+#: `plugin` 0: a handler never breaks anything. `scan` 1: a scan that cannot run holds the push.
+PLAIN_VERBS = {"llm": 1, "plugin": 0, "scan": 1}
 
 USAGE = (
     "usage: lean-herdr "
-    "{board|dispatch|llm|models|overview|plan|plugin|providers|report|workspace} ...\n"
+    "{board|dispatch|llm|models|overview|plan|plugin|providers|report|scan|workspace} ...\n"
     "  board, dispatch, models, overview, plan, providers, report, workspace: "
     "one JSON line on stdout, exit 0\n"
     "  llm generate: the commit message on stdout, exit 0\n"
     "  llm prereview: the ruling on stdout, exit 1 on reject\n"
     "  plan brief: the brief on stdout, exit 1 with one line on stderr on failure\n"
     "  plugin <sub>: Herdr's handlers -- nothing on stdout, errors on stderr, exit 0\n"
+    "  scan [<from>..<to> | --push]: one JSON line, exit 1 on a finding or an error\n"
 )
 
 
@@ -88,7 +92,7 @@ def _crashed(verb: str, exc: BaseException) -> int:
     because the traceback it replaces is the only other thing that
     would have said which import died.
 
-    The two plain verbs get a stderr line instead, and their own exit
+    The plain verbs get a stderr line instead, and their own exit
     code (PLAIN_VERBS).
     """
     if verb in PLAIN_VERBS:

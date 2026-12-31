@@ -11,7 +11,7 @@ Herdr installs no toolchains — these things must be present:
 
 | What | What for | Installation |
 |---|---|---|
-| `lean-herdr` (this project) | two entry points: `lean-herdr`, one binary with ten verbs (board, dispatch, llm, models, overview, plan, plugin, providers, report, workspace), and `pylsp`, lean-ctx's Python language server, which starts `ty server`; `ty` comes as a dependency, no `uv tool install ty` of its own | `uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@main"` — a snapshot of `main`, see [Updating](#updating). A python-lsp-server installed as a uv tool owns `pylsp` and makes this install refuse: `uv tool uninstall python-lsp-server` first |
+| `lean-herdr` (this project) | two entry points: `lean-herdr`, one binary with eleven verbs (board, dispatch, llm, models, overview, plan, plugin, providers, report, scan, workspace), and `pylsp`, lean-ctx's Python language server, which starts `ty server`; `ty` comes as a dependency, no `uv tool install ty` of its own | `uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@main"` — a snapshot of `main`, see [Updating](#updating). A python-lsp-server installed as a uv tool owns `pylsp` and makes this install refuse: `uv tool uninstall python-lsp-server` first |
 | `herdr` >= 0.9.1 (measured on 0.9.1 in this tree) | panes, agents, workspaces; 0.9.1 takes the key `ctrl+c` | see the Herdr project |
 | `lean-ctx` >= 3.10.1 | agent bus, project memory, tool profiles | `cargo install lean-ctx` |
 | `lean-md` >= 0.2.4 | a plan's structure (`lean-herdr plan`), the briefs, the skills behind the lean-ctx gateway | by hand: the release asset under `~/.local/share/lean-ctx/addons/bin/lean-md/<version>/`, then `command` and `binary_sha256` of the `lean-md` gateway entry in `~/.config/lean-ctx/config.toml`, and a lean-ctx restart; `lean-md outline - --json` must answer |
@@ -63,6 +63,39 @@ of this project's `.config/wt.toml` -- read them before you grant it.
 `opencode.jsonc` and `.claude/settings.json`: `lean-herdr plan brief | check | next | show`
 and `wt step diff`, all of them reading only. A claude worker's role file denies
 `git push`, `wt merge` and `wt step push`.
+
+## Local hooks against keys and private words
+
+`lean-herdr scan` reads every added line of every commit that `origin/main` lacks, and the commit
+messages. It ends with 1 on a finding and on every error, so it holds whatever calls it as a hook.
+Words of your own stand outside every repository, because the list is private itself:
+
+    # ~/.config/lean-herdr/config.toml, beside `vault`
+    [scan]
+    private = ["<a name>", "<a place>"]
+
+Two hooks call it. Both stay on this machine; no repository can carry them for you.
+
+Before every merge of this one project, in worktrunk's **user** config. The table's name is what
+`wt config show` prints as the project's identifier:
+
+    # ~/.config/worktrunk/config.toml
+    [projects."<identifier>".pre-merge]
+    scan = "lean-herdr scan"
+
+Before every push, in the main checkout's `.git/hooks/`. `pre-commit install` owns the file
+`pre-push` there, and runs an executable `pre-push.legacy` beside it first, with the same input. So
+write `.git/hooks/pre-push.legacy` and make it executable:
+
+    #!/bin/sh
+    exec lean-herdr scan --push "$@"
+
+In a clone without pre-commit the same two lines are `.git/hooks/pre-push` itself. `--push`
+scans every commit `origin` has on no branch yet. It refuses a branch `plan/*`, a tag, a deletion and
+an overwrite; started by an agent of lean-herdr it refuses `main`, too.
+
+Try both on a throwaway branch with an invented key, against an `origin` that is a bare repository
+in a temporary directory.
 
 ## The commit generator
 

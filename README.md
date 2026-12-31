@@ -823,6 +823,25 @@ Unlike the `ctx_task` path this replaced, the name is a claim, not a proof:
 the log stamps what the writer passes. The rule catches a stray order, not a
 determined one.
 
+## Keys and private words
+
+    lean-herdr scan [<from>..<to>]        # default: origin/main..HEAD
+
+searches every added line of every single commit and every commit message: private key blocks, the
+key formats of Anthropic, OpenRouter, OpenAI, GitHub, GitLab, AWS, Google and Slack, JWTs, passwords
+in addresses, long values of letters and digits behind names like `password`, `secret`, `token` or
+`api_key`, and the words of `[scan] private` in `~/.config/lean-herdr/config.toml`. An author's or
+committer's address that `origin/main` does not know yet is a finding too. What a later commit takes
+out again counts: it would be pushed all the same.
+
+A finding names `commit`, `file`, `line` and `rule`, never the text it found; a private word appears
+as `private:<its number in the list>`. An example in a test is exempt from the key rules when its own
+line carries the comment `lean-herdr: scan-ok`, and `exemptions` lists it. Private words know no
+exemption. The exit code is 0 only when the search ran to its end and found nothing.
+
+`lean-herdr scan --push` is the form for git's `pre-push`; [INSTALL.md](INSTALL.md#local-hooks-against-keys-and-private-words)
+sets both hooks up.
+
 ## Configuration
 
 `.lean-ctx/lean-herdr/config.toml` ships fully commented out: without an
@@ -833,7 +852,7 @@ Precedence is **CLI flag > vault > file > built-in default**, decided key by key
 The vault keeps runtime, model, effort and tool profile of every role in one place for all projects of
 this machine. Two files:
 
-    # ~/.config/lean-herdr/config.toml -- nothing but this one key
+    # ~/.config/lean-herdr/config.toml -- beside it only [scan], see Keys and private words
     vault = "/absolute/path/to/the/vault"
 
     # <vault>/.lean-ctx/lean-herdr/config.toml -- role tables, and the boards

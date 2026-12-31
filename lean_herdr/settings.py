@@ -874,9 +874,10 @@ def vault_dir() -> Path | None:
     if not path.is_file():
         raise SettingsError(f"{path}: is no readable file")
     data = read_settings(path)
-    unknown = sorted(set(data) - {"vault"})
+    # `scan` is `safety.scan`'s table: private words, and so in no repository and no vault.
+    unknown = sorted(set(data) - {"vault", "scan"})
     if unknown:
-        raise SettingsError(f"{path}: unknown keys {unknown}; allowed: ['vault']")
+        raise SettingsError(f"{path}: unknown keys {unknown}; allowed: ['scan', 'vault']")
     if "vault" not in data:
         return None
     vault = data["vault"]

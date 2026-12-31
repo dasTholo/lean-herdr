@@ -26,6 +26,7 @@ PACKAGES = {
     "orders",
     "plan",
     "providers",
+    "safety",
     "workers",
     "workspace",
 }
