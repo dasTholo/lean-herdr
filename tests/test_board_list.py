@@ -265,7 +265,13 @@ def test_the_run_stands_beside_its_task(root):
     merged = git("[a-1]", **{f"main:{PLAN_FILE}": "clean"})
     runs = {task["id"]: task["run"] for task in list_tasks(root=root, runner=merged)["tasks"]}
     phase = texts()["phase"]["merged"]
-    assert runs.pop("a-1") == {"slug": "shop", "phase": phase, "question": None, "trouble": None}
+    assert runs.pop("a-1") == {
+        "slug": "shop",
+        "phase": phase,
+        "question": None,
+        "trouble": None,
+        "target": "main",
+    }
     assert set(runs.values()) == {None}
     assert title(ACCEPTANCE) not in {t["column"] for t in list_tasks(root=root)["tasks"]}
 

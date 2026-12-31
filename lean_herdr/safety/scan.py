@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NoReturn
 
+from lean_herdr.adapters.bus import canonical_root
+from lean_herdr.plan.landcfg import land_settings
 from lean_herdr.settings import SettingsError, machine_settings_path, read_settings
 from lean_herdr.workers.dispatch import AGENT_ENV, ROLE_ENV
 
@@ -260,7 +262,9 @@ def push_scan(root: Path, remote: str | None, lines: str) -> Scan:
     """What git tells a `pre-push` hook: `<local ref> <local sha> <remote ref> <remote sha>`."""
     if remote not in (None, "origin"):
         raise ScanError(f"push refused: only to origin, not to {remote}")
-    agent = bool(os.environ.get(AGENT_ENV) or os.environ.get(ROLE_ENV))
+    # The main branch is the human's: `main`, and what the vault calls it.
+    agent = os.environ.get(AGENT_ENV) or os.environ.get(ROLE_ENV)
+    closed = {"main", land_settings(canonical_root(root).name).main} if agent else set()
     there = git(root, "for-each-ref", "--format=%(objectname)", "refs/remotes/origin/")
     total = Scan()
     for line in lines.splitlines():
@@ -273,7 +277,7 @@ def push_scan(root: Path, remote: str | None, lines: str) -> Scan:
             raise ScanError(f"push refused: only branches, not {target}")
         if branch.startswith("plan/"):
             raise ScanError(f"push refused: {branch} is a run's own branch and stays here")
-        if agent and branch == "main":
+        if branch in closed:
             raise ScanError(f"push refused: no agent pushes {branch}")
         if not new.strip("0"):
             raise ScanError(f"push refused: it deletes {branch}")

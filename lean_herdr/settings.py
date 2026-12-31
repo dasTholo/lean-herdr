@@ -261,6 +261,8 @@ def _check_root(table: Any) -> dict[str, Any]:
     """
     if not isinstance(table, dict):
         raise SettingsError(f"settings: root is not a table, but {type(table).__name__}")
+    if "land" in table:
+        raise SettingsError("settings: [land] belongs into the vault's config.toml, not here")
     unknown = sorted(set(table) - set(ROOT_KEYS))
     if unknown:
         raise SettingsError(
@@ -849,7 +851,7 @@ VAULT_KEYS = ("kind", "model", "effort", "profile", "shares_reviewed_model")
 
 #: The tables of the vault's file. `board` is checked where the board is read
 #: (`board.config`): a broken one must not stop a dispatch.
-VAULT_TABLES = ("board", "roles")
+VAULT_TABLES = ("board", "land", "roles")
 
 
 def machine_settings_path() -> Path:

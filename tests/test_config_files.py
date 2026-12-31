@@ -72,6 +72,12 @@ def test_wt_toml_has_the_pre_merge_gate_with_test_and_lint():
     assert "list" not in cfg, "wt ignores list.json-schema in a project config"
 
 
+def test_the_reinstall_follows_the_work_branch_of_this_repository():
+    cfg = tomllib.loads((ROOT / ".config" / "wt.toml").read_text(encoding="utf-8"))
+    hook = cfg["post-merge"]["snapshot"]
+    assert '= dev ]; then uv tool install --reinstall "lean-herdr @ git+file://$PWD@dev"' in hook
+
+
 def test_install_names_every_runtime_dependency():
     text = (ROOT / "INSTALL.md").read_text(encoding="utf-8")
     for requirement in (

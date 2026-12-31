@@ -123,7 +123,12 @@ def branch_exists(branch: str, *, cwd: str | Path, runner: Any = subprocess.run)
 
 
 def ensure_worktree(
-    branch: str, *, herdr: Herdr, cwd: str | Path, runner: Any = subprocess.run
+    branch: str,
+    *,
+    herdr: Herdr,
+    cwd: str | Path,
+    base: str = "@",
+    runner: Any = subprocess.run,
 ) -> Path:
     """The branch's worktree path -- reuse an existing one, otherwise create it.
 
@@ -131,7 +136,7 @@ def ensure_worktree(
     creates one. A branch `plan/<slug>` that is there, an approved plan's, is opened as it is.
     Every other branch that is there stays refused by `wt switch --create`: old commits must
     not become the base of a new task unseen. No workspace: the pane lands in the run's
-    workspace (spec A 1), and the worktree is only its cwd.
+    workspace (spec A 1), and the worktree is only its cwd. `base` is what a new branch starts from.
     """
     listing = herdr.worktree_list(cwd)
     repo_root = repo_root_from(listing) or Path(cwd)
@@ -141,7 +146,7 @@ def ensure_worktree(
     prefix, _, slug = branch.partition("/")
     of_plan = prefix == "plan" and PLAN_SLUG_RE.fullmatch(slug) is not None
     there = of_plan and branch_exists(branch, cwd=repo_root, runner=runner)
-    path = wt_switch(branch, cwd=repo_root, runner=runner, create=not there)
+    path = wt_switch(branch, cwd=repo_root, runner=runner, base=base, create=not there)
     if path is None:
         raise WorktrunkMissing(f"wt switch returned no path for {branch}")
     return path

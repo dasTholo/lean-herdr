@@ -11,22 +11,28 @@ from lean_herdr.board.todo import TAG
 from lean_herdr.board.vaultfs import VaultError, inside
 from lean_herdr.settings import SettingsError, vault_dir, vault_tables
 
+BRANCH_TAG = "#branch"
+
 
 @dataclass(frozen=True)
 class BoardPaths:
-    """The three notes of one board, each inside the vault, and the tag of its cards."""
+    """The three notes of one board, each inside the vault, and the tags of its cards."""
 
     todo: Path
     archive: Path
     solo: Path
     tag: str = TAG
+    #: `<branch_tag>/<branch>` on a card names the branch its run is merged into.
+    branch_tag: str = BRANCH_TAG
 
 
-#: The keys every table needs. `tag` may stand beside them.
+#: The keys every table needs, and those that may stand beside them.
 KEYS = ("todo", "archive", "solo")
+EXTRA = ("tag", "branch_tag")
 #: One level below `#lh` at most: `tag includes #lh` finds every project, `#lh/<name>` one. Digits
 #: alone are no tag to Obsidian.
 _TAG = re.compile(rf"{TAG}(?:/(?=.*[^\d])[\w-]+)?")
+_BRANCH_TAG = re.compile(r"#(?=[^/]*[^\d/])[\w-]+(?:/[\w-]+)*")
 
 
 def _boards() -> tuple[Path, Path, dict[str, Any]] | None:
@@ -42,9 +48,9 @@ def _boards() -> tuple[Path, Path, dict[str, Any]] | None:
 
 
 def _paths(vault: Path, path: Path, repo: str, table: object) -> BoardPaths:
-    if not isinstance(table, dict) or set(table) - {"tag"} != set(KEYS):
+    if not isinstance(table, dict) or set(table) - set(EXTRA) != set(KEYS):
         raise SettingsError(f"{path}: board.{repo} needs exactly the keys {list(KEYS)}")
-    notes = {key: value for key, value in table.items() if key != "tag"}
+    notes = {key: value for key, value in table.items() if key not in EXTRA}
     for key, value in notes.items():
         if not isinstance(value, str) or not value.endswith(".md"):
             raise SettingsError(f"{path}: board.{repo}.{key}: {value!r} is no path of a note")
@@ -54,8 +60,14 @@ def _paths(vault: Path, path: Path, repo: str, table: object) -> BoardPaths:
     tag = table.get("tag", TAG)
     if not isinstance(tag, str) or not _TAG.fullmatch(tag):
         raise SettingsError(f"{path}: board.{repo}.tag: {tag!r} is neither {TAG} nor {TAG}/<name>")
+    branch_tag = table.get("branch_tag", BRANCH_TAG)
+    of_family = isinstance(branch_tag, str) and f"{branch_tag}/".startswith(f"{TAG}/")
+    if not isinstance(branch_tag, str) or not _BRANCH_TAG.fullmatch(branch_tag) or of_family:
+        raise SettingsError(
+            f"{path}: board.{repo}.branch_tag: {branch_tag!r} is no tag, or one of {TAG}"
+        )
     found = {key: inside(vault, "", value.split("/")) for key, value in notes.items()}
-    return BoardPaths(**found, tag=tag)
+    return BoardPaths(**found, tag=tag, branch_tag=branch_tag)
 
 
 def board_paths(repo: str) -> BoardPaths | None:

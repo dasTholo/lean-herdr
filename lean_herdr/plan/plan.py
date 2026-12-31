@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,10 @@ BRANCH_FILES = (
 #: A plan branch leaves these alone: `plan check` resolves them against the repository
 #: root, a worker against the worktree, and both must read the same files.
 TOOLING_DIRS = (".lean-ctx/lean-md/", ".lean-ctx/lean-herdr/briefs/")
+
+#: Where a merged plan stands when nobody names the target of its run.
+MAIN = ("main",)
+_ITEM = re.compile(r"\s*-\s+(.+)")
 
 
 class PlanError(Exception):
@@ -118,14 +123,43 @@ def show(root: Path, ref: str, path: str, *, runner: Any = subprocess.run) -> st
     return proc.stdout if proc is not None and proc.returncode == 0 else None
 
 
-def read_source(
-    root: Path, slug: str, *, ref: str | None = None, runner: Any = subprocess.run
-) -> tuple[str, str]:
-    """`(ref, text)` of the plan: `ref` when given, else `plan/<slug>`, else `main`.
+def spec_tasks(text: str) -> tuple[str, ...]:
+    """`tasks` out of a spec's frontmatter: `[a-1, b-2]`, or one `- a-1` per line."""
+    lines = text.removeprefix("\ufeff").splitlines()
+    if not lines or lines[0].rstrip() != "---":
+        return ()
+    head = []
+    for line in lines[1:]:
+        if line.rstrip() == "---":
+            break
+        head.append(line)
+    at = next((n for n, line in enumerate(head) if line.startswith("tasks:")), None)
+    if at is None:
+        return ()
+    value = head[at].removeprefix("tasks:").partition(" #")[0].strip()
+    found = value.strip("[]").split(",") if value else []
+    if not value:
+        for line in head[at + 1 :]:
+            item = _ITEM.fullmatch(line)
+            if item is None:
+                break
+            found.append(item[1])
+    return tuple(dict.fromkeys(filter(None, (name.strip().strip("\"'") for name in found))))
 
-    `main` carries the plan once the branch is merged and gone.
+
+def read_source(
+    root: Path,
+    slug: str,
+    *,
+    ref: str | None = None,
+    merged: Sequence[str] = MAIN,
+    runner: Any = subprocess.run,
+) -> tuple[str, str]:
+    """`(ref, text)` of the plan: `ref` when given, else `plan/<slug>`, else one of `merged`.
+
+    The run's target carries the plan once the branch is merged and gone.
     """
-    refs = (ref,) if ref else (plan_branch(slug), "main")
+    refs = (ref,) if ref else (plan_branch(slug), *merged)
     for candidate in refs:
         text = show(root, candidate, plan_path(slug), runner=runner)
         if text is not None:
@@ -335,9 +369,11 @@ def rule_findings(plan: Plan, data: dict[str, Any]) -> tuple[list[Finding], list
     return errors, warnings
 
 
-def branch_findings(root: Path, plan: Plan, *, runner: Any = subprocess.run) -> list[Finding]:
-    """What the plan branch lacks or changes that its workers need unchanged from main."""
-    if plan.ref == "main":
+def branch_findings(
+    root: Path, plan: Plan, *, merged: Sequence[str] = MAIN, runner: Any = subprocess.run
+) -> list[Finding]:
+    """What the plan branch lacks or changes that its workers need unchanged from its target."""
+    if plan.ref in merged:
         return []
     errors: list[Finding] = []
     for path in BRANCH_FILES:
@@ -346,18 +382,18 @@ def branch_findings(root: Path, plan: Plan, *, runner: Any = subprocess.run) -> 
             errors.append(
                 Finding(
                     "missing_on_branch",
-                    f"{plan.ref} carries no {path} -- commit the output of `lean-herdr workspace init` on main",
+                    f"{plan.ref} carries no {path} -- commit the output of `lean-herdr workspace init` on {merged[0]}",
                 )
             )
     proc = run_git(
-        root, "diff", "--name-only", f"main...{plan.ref}", "--", *TOOLING_DIRS, runner=runner
+        root, "diff", "--name-only", f"{merged[0]}...{plan.ref}", "--", *TOOLING_DIRS, runner=runner
     )
     changed = proc.stdout.split() if proc is not None and proc.returncode == 0 else []
     for path in changed:
         errors.append(
             Finding(
                 "branch_touches_tooling",
-                f"{plan.ref} changes {path}; plan branches leave the tooling to main",
+                f"{plan.ref} changes {path}; plan branches leave the tooling to {merged[0]}",
             )
         )
     return errors
@@ -369,12 +405,13 @@ def load_plan(
     data: dict[str, Any],
     *,
     ref: str | None = None,
+    merged: Sequence[str] = MAIN,
     runner: Any = subprocess.run,
 ) -> Plan:
     """Read, outline and check one plan. Raises PlanError when it cannot be read at all."""
-    found, text = read_source(root, slug, ref=ref, runner=runner)
+    found, text = read_source(root, slug, ref=ref, merged=merged, runner=runner)
     plan = structure(slug, found, outline(root, text, runner=runner))
     errors, warnings = rule_findings(plan, data)
-    errors += branch_findings(root, plan, runner=runner)
+    errors += branch_findings(root, plan, merged=merged, runner=runner)
     ordered = sorted([*plan.errors, *errors], key=lambda finding: (finding.line, finding.kind))
     return replace(plan, errors=tuple(ordered), warnings=tuple(warnings))

@@ -32,6 +32,7 @@ import lean_herdr
 from lean_herdr.adapters.bus import BusError, GitUnusable, canonical_root
 from lean_herdr.adapters.dialogs import claude_trusts
 from lean_herdr.orders.orderlog import lean_ctx_config_dir
+from lean_herdr.plan.landcfg import land_settings
 from lean_herdr.settings import (
     OPENCODE_CONFIG,
     OPENCODE_V1,
@@ -672,6 +673,7 @@ def _config_errors(root: Path) -> tuple[list[str], dict[str, Any], bool]:
     else:
         try:
             data = project_settings(root)
+            land_settings(root.name)
             for role in dict.fromkeys((*ROLES, *work_roles(data).values())):
                 cfg = settings_for(role, data)
                 # Without a kind nothing is known yet: `--kind` names it on the call.
@@ -970,7 +972,7 @@ def _check_committed(root: Path, runner: Any) -> str | None:
         return None
     return (
         f"not committed: {', '.join(missing)} -- a worker's worktree of plan/<slug> "
-        "branches off main and lacks them; commit them on main"
+        "branches off its target and lacks them; commit them there"
     )
 
 

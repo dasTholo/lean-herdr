@@ -14,6 +14,7 @@ from lean_herdr import cli
 from lean_herdr.safety import scan as module
 from lean_herdr.safety.scan import KEY_RULES, MARKER, main
 from lean_herdr.settings import SettingsError, vault_dir
+from tests.doubles import write_vault
 
 BODY = "a1B2c3D4e5" * 4
 KEY = "sk-ant-" + BODY
@@ -270,6 +271,17 @@ def test_an_agent_pushes_every_branch_but_main(repo, push, monkeypatch):
             patch.setenv(name, "x")
             assert "no agent pushes main" in push(main)["error"]
             assert push(dev)["ok"] is True
+
+
+def test_no_agent_pushes_the_main_branch_the_vault_names(repo, push, monkeypatch, tmp_path):
+    write_vault(monkeypatch, tmp_path, "[land.repo]\nwork = 'dev'\nmain = 'trunk'\n")
+    new = repo.commit("a.txt", "x\n")
+    lines = {to: f"{new} {new} refs/heads/{to} {repo.base}\n" for to in ("main", "trunk", "dev")}
+    assert push(lines["trunk"])["ok"] is True, "the human may"
+    monkeypatch.setenv("LEAN_HERDR_ROLE", "x")
+    for name in ("main", "trunk"):
+        assert f"no agent pushes {name}" in push(lines[name])["error"]
+    assert push(lines["dev"])["ok"] is True
 
 
 def test_push_to_an_empty_remote_scans_every_commit(repo, push):

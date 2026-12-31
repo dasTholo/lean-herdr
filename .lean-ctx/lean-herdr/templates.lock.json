@@ -1,7 +1,7 @@
 {
   "files": {
     ".claude/settings.json": "06ae6cbe8ac5e91067f37aca75d25ecf2753023325033fdfd57c5931f031f86f",
-    ".config/wt.toml": "ed7e6cd9282271c648e226273b72979d3a0083cd67a2095f4825bc362e733fdd",
+    ".config/wt.toml": "87b32ded67397c08bb58e11872a607d7da0897df92637fdb44d970496aa55474",
     ".lean-ctx/lean-herdr/briefs/implement.lmd.md": "5f2ca7e6d31fb8f96e354fb42dfe6ca23a69e32c1566315d80dda3a0df7572c4",
     ".lean-ctx/lean-herdr/briefs/plan-review.lmd.md": "c6200b11718f52a52cf3a0da0e66bac92ecaad0ab9c14cc5c3b12c03b7f2587c",
     ".lean-ctx/lean-herdr/briefs/plan.lmd.md": "7b54e3b07a67cd35750b19ec49b2a80e10c3deb7da66cacee617819749c541aa",
@@ -13,7 +13,7 @@
     ".lean-ctx/lean-herdr/claude/reviewer.json": "738117c3eed9a331c7f0626284a8627f9d65fa907c95a8e3d81259de7fe6ff86",
     ".lean-ctx/lean-herdr/config.toml": "a00248aeb4239da213ce7a7fa78d3dc60f1119f59e690b6878d2037d49b9bbc3",
     ".lean-ctx/lean-herdr/roles/builder.md": "3f47e9a15fcf061e4d57bf28e22103c691aed9e0ab710f71bf0487d8c21c51c0",
-    ".lean-ctx/lean-herdr/roles/orchestrator.md": "f082a36a71883c7b83b2bf64f1a06958c80fdb1c78a397b9230cafbd4b889449",
+    ".lean-ctx/lean-herdr/roles/orchestrator.md": "8ca71551734b2fcb3d27972b4c1b19ebd92394a7d73324da90757c959c958d80",
     ".lean-ctx/lean-herdr/roles/plan-reviewer.md": "a3899a73c8869ce1400a3bb08854795eba1839b131291eb52223bd9d23795018",
     ".lean-ctx/lean-herdr/roles/plan-writer.md": "1c44210f847759257c70f9df006e2f080ea4c9ecf68c0ec82a23673030539be3",
     ".lean-ctx/lean-herdr/roles/reviewer.md": "aa85fd2a917a36600dba6f0a5eda2f9764135b177c19b07da2606f46fe9f3dcc",

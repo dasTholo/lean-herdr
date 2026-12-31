@@ -102,6 +102,8 @@ class Order:
     spec: str | None = None
     #: A plan order nobody worked on: the human approved the plan (`lean-herdr plan adopt`).
     approved: bool = False
+    #: The branch this work is merged into. None: written before the log recorded it.
+    target: str | None = None
 
     #: `head` of the first `working` event -- the one that moves the order out of
     #: `created` -- None when that event carried none (or no commit id). `head` and
@@ -175,6 +177,7 @@ def _apply(order: Order, event: Event) -> Order:
             plan_task=_text(event.payload.get("plan_task")),
             spec=_text(event.payload.get("spec")),
             approved=event.payload.get("approved") is True,
+            target=_text(event.payload.get("target")),
             state=_STATE_OF["created"],
             messages=messages,
         )

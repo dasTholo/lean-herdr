@@ -199,6 +199,7 @@ def test_a_planless_order_with_a_step_stays_out_of_every_plan(tmp_path):
     assert plan_orders(SLUG, orders_dir=tmp_path) == []
     assert next_result(ROOT, SLUG, {}, orders_dir=tmp_path, runner=Repo()) == {
         "ok": True,
+        "target": "main",
         "step": "plan",
         "work": "plan",
         "round": 1,
@@ -235,6 +236,7 @@ def test_check_without_a_plan_names_both_refs():
 def test_next_starts_with_the_plan(tmp_path):
     assert next_result(ROOT, SLUG, {}, orders_dir=tmp_path, runner=Repo()) == {
         "ok": True,
+        "target": "main",
         "step": "plan",
         "work": "plan",
         "round": 1,
@@ -246,6 +248,7 @@ def test_next_is_done_once_main_carries_the_plan(tmp_path):
     repo = Repo({f"main:{PLAN_FILE}": "clean"}, {"clean": CLEAN})
     assert next_result(ROOT, SLUG, {}, orders_dir=tmp_path, runner=repo) == {
         "ok": True,
+        "target": "main",
         "done": True,
     }
 
@@ -258,6 +261,7 @@ def test_next_checks_a_plan_order_at_the_head_it_reported_done_on(tmp_path):
     )
     assert next_result(ROOT, SLUG, {}, orders_dir=tmp_path, runner=repo) == {
         "ok": True,
+        "target": "main",
         "step": "plan",
         "work": "plan",
         "reason": "check",
@@ -276,6 +280,7 @@ def test_next_hands_a_clean_plan_to_the_plan_review(tmp_path):
     )
     assert next_result(ROOT, SLUG, {}, orders_dir=tmp_path, runner=repo) == {
         "ok": True,
+        "target": "main",
         "step": "plan-review",
         "work": "plan-review",
     }
@@ -305,6 +310,7 @@ def test_next_does_not_recheck_a_plan_its_plan_review_passed(tmp_path, monkeypat
     refs = _load_plan_refs(monkeypatch)
     assert next_result(ROOT, SLUG, {}, orders_dir=tmp_path, runner=repo) == {
         "ok": True,
+        "target": "main",
         "step": "review",
         "task": 1,
         "work": "review",
@@ -324,6 +330,7 @@ def test_a_plan_round_after_a_rejected_review_is_still_checked(tmp_path, monkeyp
     refs = _load_plan_refs(monkeypatch)
     assert next_result(ROOT, SLUG, {}, orders_dir=tmp_path, runner=repo) == {
         "ok": True,
+        "target": "main",
         "step": "plan",
         "work": "plan",
         "reason": "check",
@@ -500,7 +507,7 @@ def test_a_branch_review_lists_the_tasks_and_diffs_the_whole_branch(tmp_path):
     repo = Repo({f"plan/shop:{PLAN_FILE}": "clean"}, {"clean": CLEAN})
     text = brief(tmp_path, "o-1", repo)
     assert "## Tasks\n\n- Task 1: models\n- Task 2: api" in text
-    assert "`wt step diff` -- everything since the branch left main" in text
+    assert "`wt step diff main` -- everything since the branch left main" in text
 
 
 def test_a_plan_brief_names_the_plan_the_spec_and_the_works_with_their_models(tmp_path):

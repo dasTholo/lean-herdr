@@ -160,6 +160,23 @@ class Todo:
 
     # -- changes of one card -------------------------------------------------------
 
+    def branch_tags(self, prefix: str) -> dict[str, tuple[str, ...]]:
+        """The branches each card's tags `<prefix>/<branch>` name. A code span only quotes."""
+        tag = re.compile(rf"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|(?<!\S){re.escape(prefix)}/([\w/-]+)")
+        return {
+            task_id: tuple(
+                sorted(
+                    {
+                        name
+                        for card in twins
+                        for found in tag.finditer(self._lines[card.start])
+                        if found[2] and (name := found[2].strip("/"))
+                    }
+                )
+            )
+            for task_id, twins in self._twins.items()
+        }
+
     def _line(self, task_id: str) -> str:
         return self._lines[self.cards[task_id].start]
 

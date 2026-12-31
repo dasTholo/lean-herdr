@@ -37,7 +37,7 @@ One task, start to finish:
    the builder into a second round before any reviewer is built -- it can
    reject, never approve.
 5. The reviewer runs on the same branch (`--work review`). On `result` the orchestrator
-   squashes and merges into `main` with `wt merge --no-remove`, whose pre-merge gate runs
+   squashes and merges into the [work branch](#the-work-branch) with `wt merge --no-remove`, whose pre-merge gate runs
    the project's test and lint commands. Only then does `lean-herdr dispatch close
    --worktree <branch>` close the branch's panes, and only after that does `wt remove`
    take the worktree -- no pane ever loses its directory, and a merge that fails leaves
@@ -63,7 +63,7 @@ A spec becomes a plan, and the plan runs task by task, serially, on one branch `
 3. `plan-review`: the plan reviewer rules on it.
 4. Per task: `implement` on the work its `route` names, then `review` of exactly that task's
    change -- `wt step diff` from the head the task started on.
-5. A review of the whole branch, then the merge into `main`, without a squash: every task
+5. A review of the whole branch, then the merge into the run's target, without a squash: every task
    commit passed its own review. The teardown keeps the same order: merge, close the
    branch's panes, remove the worktree.
 
@@ -78,8 +78,9 @@ Commit it on `plan/<slug>`, approve it, and tell the orchestrator "Run plan `<sl
 
 The approval goes into the order log as a completed plan order, and `plan next` starts at task 1. It
 is refused while the branch or the plan on it is missing (`no_branch`, `no_plan`), `plan check` finds
-errors (`check_failed`, with the errors), `main` does not carry the spec (`no_spec`), the slug has
-other orders than approvals (`orders_exist`) or `main` already carries the plan (`plan_merged`).
+errors (`check_failed`, with the errors), neither the run's target nor the work branch carries the spec
+(`no_spec`), the slug has other orders than approvals (`orders_exist`), the target already carries the
+plan (`plan_merged`) or there is no single target (`branch_conflict`, `no_target_branch`).
 `git_failed` says nothing about any of them: git gave no answer in time or failed itself, so run the
 command again. When
 the plan on the branch changes before task 1 is ordered, `plan next` escalates with `plan_changed`: put
@@ -93,6 +94,29 @@ the order with the `task_id` of that answer, then approve the plan again:
 
     lean-herdr dispatch cancel --task-id o-… --message "adopt broke off"
     lean-herdr plan adopt <slug> --spec docs/specs/<…>.md
+
+### The work branch
+
+Without a word from you everything starts from `main` and is merged into `main`. The vault's
+`config.toml` names other branches, never the repository's, where a run could write it:
+
+    [land.<repo>]                # <repo>: the directory name of the main checkout
+    work = "dev"                 # where finished work is merged to
+    main = "main"                # what a release goes to
+
+Every run has one target: the branch it starts from and is merged into. It is `work`, unless the cards
+its spec names carry a tag `#branch/<name>`; the name may contain slashes. `branch_tag` in
+`[board.<repo>]` replaces `#branch`. A card with two such tags, or cards of one run with different
+targets, are a `branch_conflict`; a branch that does not exist is `no_target_branch`. Neither run
+starts, and lean-herdr never creates the target. No agent pushes `main`, nor the branch `main =` names.
+
+The run's first order records the target, and it holds to the end. A tag you change later moves
+nothing: the board warns with `target_changed`. A run from before this record counts as merged once
+`work` or `main` carries its plan. The spec is read from the target, then from `work`; when the target
+lacks it, the first `plan brief` puts it into the worktree and the run commits it.
+
+Every order names the branch, the target and the worktree to its worker. `dispatch`, `plan next`,
+`overview` and `board list` answer the target, too. An order without a plan has the target `work`.
 
 ### Dialogs in worker panes
 
@@ -297,7 +321,7 @@ pre-review itself -- no key, timeout, an unresolvable worktree -- is
 `skipped` with a reason, never a rejection.
 
 An order of a plan gives the judge a sharper picture: a `plan` order is judged against the
-spec, read from `main`, and the plan rules; an `implement` order of a task against that
+spec and the plan rules; an `implement` order of a task against that
 task's rendered phase, on the diff since the task's own `report start` head. By hand:
 `lean-herdr llm prereview --base <sha>`, and `--plan` for the plan prompt.
 
@@ -355,13 +379,14 @@ repository, by the name of its directory:
     archive = "Project/Archive.md"      # read for its ids alone
     solo = "Project/Single orders.md"   # written whole by lean-herdr
     tag = "#lh/<name>"                  # optional; without it `#lh`
+    branch_tag = "#branch"              # optional; see The work branch
 
 The three paths are required, and all of them lie in the vault. `tag` is `#lh` or exactly one level
 below it, `#lh/<name>`: letters, digits, `-` and `_`, and not digits alone. Create the archive note before you
 enter the table; it may be empty. While it is missing, every pass warns (`ids_unreadable`) and `board
 add` refuses. A repository without a table has
-no board, and that is no error. A run names its tasks in the frontmatter of its spec, as `main`
-carries it: `tasks: [b-12, e-5]`. When it names none, or one the todo does not have, the answers about
+no board, and that is no error. A run names its tasks in the frontmatter of its spec:
+`tasks: [b-12, e-5]`. When it names none, or one the todo does not have, the answers about
 that run say so (`no_tasks`, `unknown_task`): a write to one of its orders, `plan next` and `dispatch
 close`. A run that cannot be read is `run_unknown`: its cards keep their column and the lines below
 them until it can be read, and `board show` and `board move` refuse such a task. That includes every
@@ -380,7 +405,7 @@ backticks or double quotes is only quoted and counts for neither; single quotes 
 | `ready` | `[>]` | a done-when line below the task, every `dependsOn` done | you |
 | `working` | `[/]` | nothing | lean-herdr, or you without a run |
 | `prepush` | `[p]` | `plan next` answers `merge` | lean-herdr |
-| `acceptance` | `[a]` | `main` carries the plan, `origin/main` does not | lean-herdr |
+| `acceptance` | `[a]` | the run's target carries the plan, `origin/main` does not | lean-herdr |
 | `done` | `[x]` | `origin/main` carries the plan; without a run nothing | lean-herdr, or you without a run |
 | `dropped` | `[-]` | a line with the reason below the task | you |
 
@@ -388,8 +413,8 @@ backticks or double quotes is only quoted and counts for neither; single quotes 
 which `board move` takes as well (`[columns]`), and how the done-when line and the line with the
 reason start (`[todo]`).
 
-`origin/main` is read as this machine knows it, without the network. Your push is the acceptance: the
-next pass moves the card to `done` and dates it. In a repository without an `origin/main` you move it
+`origin/main` is read as this machine knows it, without the network. `main` is here the
+branch `[land.<repo>]` names. Your push is the acceptance: the next pass moves the card to `done` and dates it. In a repository without an `origin/main` you move it
 yourself.
 
 A pass runs after each write into the order log, with `plan next`, `dispatch close` and `workspace
@@ -701,8 +726,8 @@ lean-md on PATH the templates land all the same. `--update` runs the installatio
 and lean-md refreshes only the seeds nobody edited. `--lang python`, the default and so far
 the only choice, names the language of the plan files.
 
-Commit what `init` wrote, on `main`, before the first plan run: a worker renders its brief
-in a worktree of `plan/<slug>`, which branches off `main`.
+Commit what `init` wrote, on the [work branch](#the-work-branch), before the first plan run: a worker renders its brief
+in a worktree of `plan/<slug>`, which branches off the run's target.
 
 `lean-herdr workspace check` answers, without starting or writing anything,
 whether `up` and `dispatch` will run here and what gets quietly worse: the

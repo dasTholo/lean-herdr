@@ -43,6 +43,8 @@ from lean_herdr.board.texts import clean, texts
 from lean_herdr.board.todo import Todo, TodoError
 from lean_herdr.board.vaultfs import VaultError, vault_lock, write_note
 from lean_herdr.orders.orderlog import OrderLogError, state_dir
+from lean_herdr.plan.landcfg import land_settings
+from lean_herdr.plan.target import tagged
 from lean_herdr.settings import SettingsError, project_settings
 from lean_herdr.workers.dispatch import UsageError, _Parser
 
@@ -64,6 +66,9 @@ class Pass:
     today: str
     #: The tag every card of this board carries.
     tag: str
+    #: What a card's tag for its branch starts with, and the branch of a card without one.
+    branch_tag: str
+    work: str
     #: Orders whose log cannot be read: the pass goes on without them.
     damaged: list[str] = field(default_factory=list)
     todo: Todo = field(default_factory=lambda: Todo(""))
@@ -97,11 +102,27 @@ def all_warnings(state: Pass, only: str | None) -> list[str]:
             for t in runs.tasks.get(only, ())
             if t not in state.todo.cards and _refusal(state.todo, t) is None
         ]
+    found += _redirected(state, only)
     # First of all what no run is to blame for: nothing else tells the human.
     twice = [_double(state, task_id) for task_id in state.doubled]
     lines = [text for _, text in _refused_lines(state.todo)]
     damaged = [f"order_damaged: {task_id}" for task_id in state.damaged]
     return [*twice, *lines, *state.ids.problems, *damaged, *found]
+
+
+def _redirected(state: Pass, only: str | None) -> list[str]:
+    """Runs whose cards name another branch by now. The recorded target holds to the end."""
+    tags = state.todo.branch_tags(state.branch_tag)
+    named = {
+        slug: tagged(state.runs.tasks.get(slug, ()), tags, state.work)
+        for slug in state.runs.recorded
+        if only in (None, slug)
+    }
+    return [
+        f"target_changed: {slug} stays on {state.runs.recorded[slug]}, its cards name {', '.join(now)}"
+        for slug, now in named.items()
+        if now and now != [state.runs.recorded[slug]]
+    ]
 
 
 def _refused_lines(todo: Todo) -> list[tuple[tuple[str, ...], str]]:
@@ -140,6 +161,8 @@ def look(
         runs=read_runs(views, project_settings(root), root=root, runner=runner),
         today=datetime.now().astimezone().date().isoformat(),
         tag=paths.tag,
+        branch_tag=paths.branch_tag,
+        work=land_settings(root.name).work,
         damaged=[view.order.id for view in views if _damaged(view)],
     )
 
@@ -236,7 +259,8 @@ def run_json(run: Run | None) -> dict[str, Any] | None:
     """A task's run, as `show` and `list` answer it."""
     if run is None:
         return None
-    return {key: getattr(run, key) for key in ("slug", "phase", "question", "trouble")}
+    said = {key: getattr(run, key) for key in ("slug", "phase", "question", "trouble")}
+    return {**said, "target": run.into}
 
 
 def move_card(task_id: str, column: str, reason: str) -> Act:

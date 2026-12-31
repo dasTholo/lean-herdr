@@ -39,8 +39,10 @@ class Run:
     phase: str
     question: str | None = None
     trouble: str | None = None
-    #: `origin/main` is known here. Without it the merge is all lean-herdr can see.
+    #: `origin/<main>` is known here. Without it the merge is all lean-herdr can see.
     remote: bool = True
+    #: The branch it is merged into.
+    into: str = ""
 
 
 @dataclass(frozen=True)

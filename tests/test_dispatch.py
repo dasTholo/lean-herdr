@@ -1691,12 +1691,15 @@ def test_an_agent_name_of_exactly_32_characters_still_dispatches(monkeypatch, tm
             "sonnet",
             "--worktree",
             "plan/a-slug-far-too-long",
+            "--spec",
+            "docs/specs/x.md",
         ],
         root,
         monkeypatch,
         capsys,
     )
     assert result["ok"] is True
+    assert result["target"] == seen[0].base == "main"
     assert len(seen) == 1
 
 

@@ -117,7 +117,7 @@ def test_files_nobody_committed_are_named(ready):
     assert warnings(ready, {("ls-files",): STUB + "\n"}) == [
         (
             "not committed: .lean-ctx/lean-herdr/config.toml -- a worker's worktree of plan/<slug> "
-            "branches off main and lacks them; commit them on main"
+            "branches off its target and lacks them; commit them there"
         )
     ]
 

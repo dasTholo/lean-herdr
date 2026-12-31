@@ -138,6 +138,8 @@ class DispatchRequest:
     worktree: str | None = None
     profile: str | None = None
     effort: str = ""
+    #: What git starts a new branch from.
+    base: str = "@"
 
 
 def profile_for(
@@ -348,7 +350,7 @@ def dispatch(
         # not carry into it -- ignored skills, an uncommitted config -- comes from the main
         # checkout, before any pane exists (spec B).
         try:
-            target_cwd = ensure_worktree(req.worktree, herdr=herdr, cwd=root)
+            target_cwd = ensure_worktree(req.worktree, herdr=herdr, cwd=root, base=req.base)
             provision(root, target_cwd, role_files(root, req.role))
         except WorktrunkMissing:
             return _result(False, None, None, error="worktrunk_missing")
@@ -680,7 +682,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--plan-task", default=None, help="only with `order --plan`: the task number, or branch"
     )
-    p.add_argument("--spec", default=None, help="only with `order --step plan`: the spec to plan")
+    p.add_argument(
+        "--spec",
+        default=None,
+        help="the spec to plan: `order --step plan`, and a run's first worker",
+    )
     return p
 
 
@@ -848,7 +854,7 @@ def missing_flags(args: argparse.Namespace) -> str | None:
         ("--plan", args.plan),
         ("--step", args.step),
         ("--plan-task", args.plan_task),
-        ("--spec", args.spec),
+        ("--spec", args.spec if args.waiting else None),
     )
     if stray:
         return f"{stray} belongs to a log command"
@@ -902,6 +908,10 @@ def _build(
     problem = effort_problem(args.kind, settings.effort, args.command, raw)
     if problem:
         return {"ok": False, "error": problem}
+    # On the call: the target reads the board, and the board's modules reach this one.
+    from lean_herdr.plan.plan import PlanError
+    from lean_herdr.plan.target import for_worktree
+
     name = agent_name(args.command, args.worktree, settings=settings)
     if len(name) > HERDR_NAME_MAX:
         return {
@@ -920,6 +930,10 @@ def _build(
     # not set `shares_reviewed_model` -- otherwise it returns before touching
     # them. Only then can a broken routed table stop the call while no pane
     # exists yet, instead of costing the answer of a worker already started.
+    try:
+        target, base = for_worktree(root, args.worktree, args.spec)
+    except (PlanError, OrderLogError) as exc:
+        return {"ok": False, "error": str(exc)}
     checkers = {role_for_work("review", raw), role_for_work("plan-review", raw)}
     marker = f"[roles.{args.command}]"
     notes = (
@@ -934,6 +948,7 @@ def _build(
             worktree=args.worktree,
             profile=args.profile,
             effort=settings.effort,
+            base=base,
         ),
         herdr=Herdr(),
         root=root,
@@ -949,6 +964,7 @@ def _build(
         "role": args.command,
         "model": args.model,
         "effort": settings.effort or None,
+        "target": target,
     }
     if notes:
         result = {**result, "warnings": notes}

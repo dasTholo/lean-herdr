@@ -20,14 +20,19 @@ other way.
 
 ### 1. Build the worker
 
-    lean-herdr dispatch --work <work> [--worktree <branch>] [--profile <p>]
+    lean-herdr dispatch --work <work> [--worktree <branch>] [--spec <path>] [--profile <p>]
 
 `<work>` names the kind of work, not who does it: `implement` for the code,
 `review` for the ruling on it. The config decides which role does a work,
 and with which prompt. You pass no role name and no prompt file.
 
 The output is one JSON line. Read `ok`, never the exit code. On success it
-carries `pane`, `agent_id`, `agent` and `role`.
+carries `pane`, `agent_id`, `agent`, `role` and `target`.
+
+`target` is the branch the work is merged into. You take it from the answer of `dispatch` or of
+`plan next`; you never choose it and never read the todo for it. `--spec` goes with the first worker
+of a plan alone: its cards name the target. `branch_conflict` and `no_target_branch` mean the plan
+does not start: report them, and create no branch.
 
 ### 2. Create the order
 
@@ -214,16 +219,16 @@ you only notice in operation.
        nothing else; beyond that only `wt`, `git`, `lean-herdr dispatch` and
        `lean-herdr plan next | show`.
     3. wt -C <path> step squash --stage none --yes
-    4. wt -C <path> merge main --yes --no-commit --no-remove
+    4. wt -C <path> merge <target> --yes --no-commit --no-remove
     5. lean-herdr dispatch close --worktree <branch>
     6. wt -C <repo_root> remove <branch> --yes
 
 **`--no-commit` skips the commit AND the squash.** That is why step 3 is not
 a luxury: it is the only place the squash still happens, and from two commits
-on the squashed message is the one that lands in `main` (with exactly one,
+on the squashed message is the one that lands in the target (with exactly one,
 `wt` leaves the worker's message alone and says so). What `--no-commit` buys
 is step 4's refusal: if anything unfinished is left in the worktree -- an
-untracked file git does not ignore included -- the merge stops before `main`
+untracked file git does not ignore included -- the merge stops before the target
 moves at all. It skips the commit, not the gates — the `pre-merge` hook still
 runs and its exit code still reaches you.
 
@@ -232,20 +237,20 @@ you remove NOTHING: set `esc=` on the run's workspace and escalate with `wt`'s
 own error text. The panes still standing are wanted: they are exactly the
 state in which a human can look at what the squash or the merge would not take.
 
-**If step 5 fails, `main` is merged and the worker's panes still stand.** Do
+**If step 5 fails, the merge is done and the worker's panes still stand.** Do
 not run step 6 -- the panes would lose their cwd. Set `esc=` and escalate with
 the answer's own text. `open_orders` names orders still open to the branch's
 workers: name them and `lean-herdr dispatch cancel` in the escalation -- the
 human decides whether they end. `no_herdr_server` means herdr gave no answer
 to `agent list`: nothing was closed, and the panes stand exactly as before.
 
-**If step 6 fails, `main` is merged.** Report `wt`'s own error text; never
+**If step 6 fails, the merge is done.** Report `wt`'s own error text; never
 remove with `--force`. The removal runs in the background -- do not check for
 it.
 
 **`-C <path>` is not optional, it is the safeguard.** `wt merge <X>` merges
 the CURRENT worktree INTO X. You stand in the main checkout: without `-C` you
-drive `main` onto the feature branch — with exit 0 and without a warning.
+drive the checked-out branch onto the feature branch — with exit 0 and without a warning.
 Never call `wt merge` with the source branch as its argument.
 
 You do not push. That stays a human gesture.
@@ -277,7 +282,7 @@ The loop is not polling — every turn of it waits inside `dispatch --await`.
        merge     -> teardown for a plan (below)
        await     -> only step c, with the `task_id` from the answer
        otherwise:
-       a  lean-herdr dispatch --work <work> --worktree plan/<slug>
+       a  lean-herdr dispatch --work <work> --worktree plan/<slug> [--spec <path>]
        b  lean-herdr dispatch order --to <agent> --plan <slug> --step <step> \
             [--plan-task <task>] [--spec <path>] [--after o-…] \
             --message "<Task N of plan <slug> | spec <path> | findings>"
@@ -289,7 +294,7 @@ The loop is not polling — every turn of it waits inside `dispatch --await`.
 
 - `work`, `step`, `task` and `after` come from the answer of step 1, verbatim. On an `await`
   answer `step` is itself `"await"` — the step actually being waited for is named `of`.
-  `--spec` goes only with `--step plan`: in round 1 the path the human gave you; from round 2
+  `--spec` goes only with the step `plan`, on a and on b: in round 1 the path the human gave you; from round 2
   on, the `spec` field the answer itself carries (`plan next` echoes the last plan order's
   spec, so you never have to remember the path yourself).
 - `--prereview` only when `round` is 1 and the step — `step` normally, or `of` when the
@@ -311,7 +316,7 @@ The loop is not polling — every turn of it waits inside `dispatch --await`.
 **Teardown for a plan -- no squash.** Every task commit passed its own review and stays:
 
     1. herdr worktree list --cwd <repo_root> -> `path` of plan/<slug>
-    2. wt -C <path> merge main --yes --no-commit --no-remove
+    2. wt -C <path> merge <target> --yes --no-commit --no-remove
     3. lean-herdr dispatch close --worktree plan/<slug>
     4. wt -C <repo_root> remove plan/<slug> --yes
 
@@ -394,8 +399,9 @@ it. Do not open a note named `* Erledigt.md`, and do not follow a link or an emb
 the human explicitly asks for it.
 
 lean-herdr moves the cards of a run by itself. It knows them from the frontmatter of the run's
-spec on `main`, `tasks: [b-12, e-5]`. A warning `no_tasks` or `unknown_task` stops nothing: tell the
-human which spec or id it names. The same goes for every other warning about the board.
+spec, `tasks: [b-12, e-5]`. A warning `no_tasks` or `unknown_task` stops nothing: tell the
+human which spec or id it names. `target_changed` means a card names another branch by now: the run
+keeps its target. The same goes for every other warning about the board.
 
 Asked which tasks are open, begun or done, or what a task waits for, answer from this command and
 not from the todo:

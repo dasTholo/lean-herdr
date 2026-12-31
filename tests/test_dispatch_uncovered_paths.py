@@ -137,6 +137,7 @@ def test_main_success_path_never_touches_a_real_subprocess(monkeypatch, tmp_path
         "role": "builder",
         "model": "sonnet",
         "effort": None,
+        "target": "main",
     }
 
 

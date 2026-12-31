@@ -325,15 +325,15 @@ MANDATORY_SENTENCES = [
     ),
     (
         "orchestrator.md",
-        "wt -C <path> merge main --yes --no-commit",
+        "wt -C <path> merge <target> --yes --no-commit",
         (
             "--no-commit is what makes the merge refuse an unfinished "
-            "worktree; without it `main` moves before anyone can look"
+            "worktree; without it the target moves before anyone can look"
         ),
     ),
     (
         "orchestrator.md",
-        "wt -C <path> merge main --yes --no-commit --no-remove",
+        "wt -C <path> merge <target> --yes --no-commit --no-remove",
         "E4: the checkout stays through the merge -- no pane loses its cwd",
     ),
     (
@@ -395,9 +395,9 @@ def test_mandatory_sentence_is_present_verbatim(role_file: str, sentence: str, c
 def test_merge_sequence_carries_c_flag():
     """W1: the teardown sequence names `wt -C <path> merge`, never `wt merge main`."""
     text = _normalized("orchestrator.md")
-    assert "wt -C <path> merge main --yes" in text, (
+    assert "wt -C <path> merge <target> --yes" in text, (
         "The merge instruction in the orchestrator prompt lost its -C form. "
-        "Without -C, worktrunk fast-forwards main onto the feature branch and reports exit 0 (W1)."
+        "Without -C, worktrunk fast-forwards the checked-out branch onto the feature branch and reports exit 0 (W1)."
     )
 
 
@@ -453,6 +453,6 @@ def test_the_teardown_merges_with_the_panes_standing_and_removes_after_closing_t
 ):
     """A 3.4: merge with `--no-remove`, `dispatch close`, only then `wt remove` -- in both."""
     section = _normalized("orchestrator.md").split(start, 1)[1].split(end, 1)[0]
-    merge = section.index("wt -C <path> merge main --yes --no-commit --no-remove")
+    merge = section.index("wt -C <path> merge <target> --yes --no-commit --no-remove")
     assert merge < section.index(close) < section.index(remove), section
     assert "herdr workspace close" not in section

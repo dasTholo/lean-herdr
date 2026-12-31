@@ -15,7 +15,14 @@ from tests.doubles import Completed
 from tests.gitrepo import SPEC, GitRepo
 from tests.test_plancmd import PLAN_FILE, order
 
-TASK_1 = {"ok": True, "step": "implement", "task": 1, "work": "implement", "round": 1}
+TASK_1 = {
+    "ok": True,
+    "target": "main",
+    "step": "implement",
+    "task": 1,
+    "work": "implement",
+    "round": 1,
+}
 
 
 @pytest.fixture
@@ -41,7 +48,8 @@ def test_an_approved_plan_starts_at_task_1(repo, log):
     head = repo.git("rev-parse", "plan/shop")
     answer = approve(repo, log)
     (task_id,) = task_ids(orders=log)
-    assert answer == {"ok": True, "task_id": task_id, "slug": "shop", "spec": SPEC, "head": head}
+    given = {"task_id": task_id, "slug": "shop", "spec": SPEC, "head": head}
+    assert answer == {"ok": True, **given, "target": "main"}
     assert following(repo, log) == TASK_1
     approval = fold(read_events(task_id, orders=log))
     assert approval.approved is True and approval.state == "completed"
@@ -73,7 +81,8 @@ def test_an_approved_plan_is_not_checked_again(repo, log):
 
 def test_a_plan_order_of_an_agent_is_no_approval(repo, log):
     order(log, "o-1", "plan", spec=SPEC, done=repo.git("rev-parse", "plan/shop"))
-    assert following(repo, log) == {"ok": True, "step": "plan-review", "work": "plan-review"}
+    answer = {"step": "plan-review", "work": "plan-review"}
+    assert following(repo, log) == {"ok": True, "target": "main", **answer}
 
 
 def refusal(repo, log, code, spec=SPEC):
@@ -131,7 +140,7 @@ def test_a_git_that_hangs_is_git_failed_at_every_call(repo, log, tmp_path):
 
 def test_a_git_that_fails_itself_is_git_failed(repo, log, tmp_path):
     """What is looked up before the check of the plan, and the plan itself."""
-    for failing in git_calls(repo, tmp_path)[:6]:
+    for failing in git_calls(repo, tmp_path)[:8]:
 
         def runner(cmd, failing=failing, **kwargs):
             if cmd == failing:
@@ -161,7 +170,7 @@ def test_a_plan_that_changes_before_task_1_escalates(repo, log):
     assert following(repo, log) == TASK_1, "only the plan counts"
     repo.on_branch(PLAN_FILE, "clean, but another text")
     escalation = {"escalate": True, "reason": "plan_changed", "task_id": task_id}
-    assert following(repo, log) == {"ok": True, **escalation}
+    assert following(repo, log) == {"ok": True, "target": "main", **escalation}
     repo.on_branch(PLAN_FILE, "clean")
     assert following(repo, log) == TASK_1
 
@@ -204,7 +213,12 @@ def test_once_task_1_is_ordered_a_changed_plan_goes_on(repo, log):
 def test_an_approved_plan_that_is_gone_is_no_plan(repo, log):
     approve(repo, log)
     repo.on_branch(PLAN_FILE, None)
-    assert following(repo, log) == {"ok": True, "escalate": True, "reason": "no_plan"}
+    assert following(repo, log) == {
+        "ok": True,
+        "target": "main",
+        "escalate": True,
+        "reason": "no_plan",
+    }
 
 
 @pytest.fixture

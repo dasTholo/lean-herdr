@@ -38,7 +38,7 @@ from lean_herdr.orders.orderlog import (
     state_dir,
 )
 from lean_herdr.orders.orders import PLAN_SLUG_RE, PLAN_STEPS, PLAN_TASK_RE, fold, is_terminal
-from lean_herdr.settings import ORCHESTRATOR_AGENT
+from lean_herdr.settings import ORCHESTRATOR_AGENT, SettingsError
 
 
 def order_result(ok: bool, task_id: str, **rest: Any) -> dict[str, Any]:
@@ -162,7 +162,13 @@ def create_order(
     `--after` is checked, not merely stored: an id nobody wrote would make
     `lean-herdr report next` fold in nothing, silently, and the worker would
     lose the predecessor's wording without ever learning why.
+
+    The target branch is settled with a run's first order and copied into every later one.
     """
+    # On the call: the target reads the board, and the board's modules reach this one.
+    from lean_herdr.plan.plan import PlanError
+    from lean_herdr.plan.target import plan_orders, recorded
+
     if not req.to_agent:
         return {"ok": False, "error": "usage_error: order needs --to"}
     if not req.message:
@@ -175,6 +181,8 @@ def create_order(
         if req.after and not read_events(req.after, orders=directory):
             return {"ok": False, "error": f"task_not_found: {req.after}"}
         new_id = task_id or new_task_id()
+        earlier = plan_orders(req.plan, orders_dir=directory) if req.plan else []
+        target = recorded(root, earlier, req.spec)
         payload: dict[str, Any] = {
             "to_agent": req.to_agent,
             "description": req.message,
@@ -186,13 +194,16 @@ def create_order(
             ("step", req.step),
             ("plan_task", req.plan_task),
             ("spec", req.spec),
+            ("target", target),
         ):
             if value is not None:
                 payload[key] = value
         append(new_id, "created", req.actor, payload, orders=directory)
-    except OrderLogError as exc:
+    except (OrderLogError, PlanError) as exc:
         return {"ok": False, "error": str(exc)}
-    return {"ok": True, "task_id": new_id, "to_agent": req.to_agent}
+    except SettingsError as exc:
+        return {"ok": False, "error": f"config_error: {exc}"}
+    return {"ok": True, "task_id": new_id, "to_agent": req.to_agent, "target": target}
 
 
 def answer_order(

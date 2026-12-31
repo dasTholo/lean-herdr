@@ -7,7 +7,7 @@ import pytest
 from lean_herdr.board import memory
 from lean_herdr.board.columns import ACCEPTANCE, DONE, OPEN, PREPUSH, WORKING, Change, title
 from lean_herdr.board.overview import view_of
-from lean_herdr.board.runs import REMOTE_MAIN, RUNS_TIMEOUT_S, read_runs, spec_tasks
+from lean_herdr.board.runs import RUNS_TIMEOUT_S, read_runs, spec_tasks
 from lean_herdr.board.texts import texts
 from lean_herdr.board.vaultfs import VaultError
 from lean_herdr.orders.orderlog import append, task_ids
@@ -85,7 +85,7 @@ def test_a_run_goes_from_working_to_done(tmp_path):
     merged = {f"main:{PLAN_FILE}": "clean"}
     run = read(tmp_path, repo(merged)).by_task["b-1"]
     assert (run.target, run.phase, run.remote) == (ACCEPTANCE, phase["merged"], True)
-    pushed = {**merged, f"{REMOTE_MAIN}:{PLAN_FILE}": "clean"}
+    pushed = {**merged, f"refs/remotes/origin/main:{PLAN_FILE}": "clean"}
     run = read(tmp_path, repo(pushed)).by_task["b-1"]
     assert (run.target, run.phase) == (DONE, phase["pushed"])
     run = read(tmp_path, repo(merged, NoRemote)).by_task["b-1"]
@@ -137,7 +137,7 @@ def test_the_newest_run_of_a_task_counts(tmp_path):
 
 @pytest.mark.parametrize(
     ("text", "why"),
-    [("# no frontmatter\n", f"{SPEC} names no tasks"), (None, f"main carries no {SPEC}")],
+    [("# no frontmatter\n", f"{SPEC} names no tasks"), (None, f"no {SPEC} on main")],
 )
 def test_a_run_without_tasks_is_told_before_and_after_the_merge(tmp_path, text, why):
     """`dispatch close` comes after the merge and still has to say it."""

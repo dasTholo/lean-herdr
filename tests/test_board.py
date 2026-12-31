@@ -308,7 +308,13 @@ def test_show_names_the_run_and_writes_nothing(monkeypatch, root, todo, say):
     monkeypatch.setattr(module, "read_runs", lambda *a, **k: real(*a, **{**k, "runner": runner}))
     shown = say("show", "b-1")
     phase = WORDS["phase"]["merged"]
-    assert shown["run"] == {"slug": "shop", "phase": phase, "question": None, "trouble": None}
+    assert shown["run"] == {
+        "slug": "shop",
+        "phase": phase,
+        "question": None,
+        "trouble": None,
+        "target": "main",
+    }
     assert todo.read_text(encoding="utf-8") == TODO
     assert say("move", "b-1", title(ACCEPTANCE), "--reason", "merged")["ok"] is True
 

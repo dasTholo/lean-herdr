@@ -149,7 +149,7 @@ def resolve_agent(
     return agent_name(role, current_branch(cwd) or None, settings=settings)
 
 
-def order_text(order: Order, *, orders_dir: str | Path) -> str:
+def order_text(order: Order, *, orders_dir: str | Path, cwd: Path | None = None) -> str:
     """The order as the worker reads it, with its predecessor folded in.
 
     The run-up is a REFERENCE, not a retelling: `--after o-2` puts the
@@ -157,10 +157,15 @@ def order_text(order: Order, *, orders_dir: str | Path) -> str:
     tool call. Written into the description by hand they would arrive as
     the orchestrator's paraphrase.
     """
+    # On the call: the target reads the board, and the board's modules reach this one.
+    from lean_herdr.plan.target import place
+
     lines = [
         f"{order.id}  [{order.state}]  <- {order.from_agent}",
         order.description,
     ]
+    where = place(order, cwd or Path.cwd())
+    lines += [where] if where else []
     if order.after:
         previous = fold(read_events(order.after, orders=orders_dir))
         closing = message_from(previous, previous.to_agent) or ""

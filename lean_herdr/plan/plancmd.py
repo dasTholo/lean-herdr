@@ -14,6 +14,7 @@ import argparse
 import json
 import subprocess
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -21,11 +22,13 @@ from typing import Any
 from lean_herdr.adapters.bus import BusError, canonical_root
 from lean_herdr.adapters.worktree import find_worktree
 from lean_herdr.orders.ordercmd import refreshed, written
-from lean_herdr.orders.orderlog import OrderLogError, read_events, state_dir, task_ids
+from lean_herdr.orders.orderlog import OrderLogError, read_events, state_dir
 from lean_herdr.orders.orders import PLAN_SLUG_RE, Order, fold
 from lean_herdr.orders.report import order_text
 from lean_herdr.plan.adopt import adopt, plan_changed
+from lean_herdr.plan.landcfg import land_settings
 from lean_herdr.plan.plan import (
+    MAIN,
     Plan,
     PlanError,
     load_plan,
@@ -38,6 +41,7 @@ from lean_herdr.plan.plan import (
     structure,
 )
 from lean_herdr.plan.planrun import next_step, task_summary
+from lean_herdr.plan.target import Target, of_run, plan_orders, read_spec
 from lean_herdr.settings import (
     STAGES,
     SettingsError,
@@ -96,11 +100,13 @@ def _lines(cwd: Path, *args: str, runner: Any) -> list[str]:
     return proc.stdout.splitlines() if proc is not None and proc.returncode == 0 else []
 
 
-def _review_base(orders: list[Order], number: int, *, cwd: Path, runner: Any) -> tuple[str, str]:
+def _review_base(
+    orders: list[Order], number: int, target: str, *, cwd: Path, runner: Any
+) -> tuple[str, str]:
     """`(sha, note)`: where task `number`'s changes start, and what stood in for a missing stamp.
 
     The `report start` head of the task's FIRST implement order; without it the `report done`
-    head of the task before; without that the merge base with main (spec section 6.4).
+    head of the task before; without that the merge base with `target` (spec section 6.4).
     """
     implements = [o for o in orders if o.step == "implement" and o.plan_task == str(number)]
     first = implements[0].start_head if implements else None
@@ -115,10 +121,12 @@ def _review_base(orders: list[Order], number: int, *, cwd: Path, runner: Any) ->
         return previous[
             -1
         ], f"(no start head on task {number}: the done head of task {number - 1} stands in)"
-    base = _lines(cwd, "merge-base", "main", "HEAD", runner=runner)
+    base = _lines(cwd, "merge-base", target, "HEAD", runner=runner)
     if not base:
-        raise BriefError(f"no_base: task {number} has no start head, and no merge base with main")
-    return base[0], f"(no start head on task {number}: the merge base with main stands in)"
+        raise BriefError(
+            f"no_base: task {number} has no start head, and no merge base with {target}"
+        )
+    return base[0], f"(no start head on task {number}: the merge base with {target} stands in)"
 
 
 def _diff_section(sha: str, note: str, *, cwd: Path, runner: Any) -> str:
@@ -132,8 +140,27 @@ def _diff_section(sha: str, note: str, *, cwd: Path, runner: Any) -> str:
     return "\n".join(lines)
 
 
-def _task_list(root: Path, slug: str, *, runner: Any) -> str:
-    ref, text = read_source(root, slug, runner=runner)
+def _take_over(orders: list[Order], target: Target, *, root: Path, cwd: Path, runner: Any) -> str:
+    """Put the spec into the worktree when the run's branch lacks it; empty: nothing to do.
+
+    The brief does it, not the worker: not every runtime lets one read another branch.
+    """
+    spec = next((order.spec for order in reversed(orders) if order.spec), None)
+    there = run_git(cwd, "cat-file", "-e", f"HEAD:{spec}", runner=runner) if spec else None
+    if spec is None or there is None or there.returncode == 0:
+        return ""
+    text = read_spec(root, spec, target.spec_in, runner=runner)
+    path = cwd / spec
+    if text is None or not path.resolve().is_relative_to(cwd.resolve()):
+        return ""
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return f"## Spec\n\n`{spec}` is new on this branch: `git add` it, too, for your first commit."
+
+
+def _task_list(root: Path, slug: str, merged: Sequence[str], *, runner: Any) -> str:
+    ref, text = read_source(root, slug, merged=merged, runner=runner)
     plan = structure(slug, ref, outline(root, text, runner=runner))
     return "\n".join(["## Tasks", "", *(f"- {task.title}" for task in plan.tasks)])
 
@@ -171,6 +198,8 @@ def compose_brief(
         raise BriefError(f"order {order.id} belongs to no plan")
     slug, step, task = order.plan, order.step, order.plan_task
     path = plan_path(slug)
+    orders = plan_orders(slug, orders_dir=orders_dir)
+    target = of_run(orders, land_settings(root.name))
     parts = [render(cwd, BRIEFS_DIR / f"{step}.lmd.md", runner=runner)]
     if step == "implement" and task != "branch":
         parts.append(render(cwd, path, phase="constraints", runner=runner))
@@ -181,19 +210,18 @@ def compose_brief(
         parts.append(render(cwd, path, phase="constraints", runner=runner))
         parts.append(render(cwd, path, phase=f"task-{task}", runner=runner))
         number = int(task or 0)
-        sha, note = _review_base(
-            plan_orders(slug, orders_dir=orders_dir), number, cwd=cwd, runner=runner
-        )
+        sha, note = _review_base(orders, number, target.branch, cwd=cwd, runner=runner)
         parts.append(_diff_section(sha, note, cwd=cwd, runner=runner))
     elif step == "review":
         parts.append(render(cwd, path, phase="constraints", runner=runner))
-        parts.append(_task_list(root, slug, runner=runner))
-        parts.append("## Diff\n\n`wt step diff` -- everything since the branch left main")
+        parts.append(_task_list(root, slug, target.merged_in, runner=runner))
+        since = f"everything since the branch left {target.branch}"
+        parts.append(f"## Diff\n\n`wt step diff {target.branch}` -- {since}")
     elif step == "plan":
         parts.append(f"## Plan\n\n`{path}` on branch `{plan_branch(slug)}`\n\nSpec: `{order.spec}`")
         parts.append(_works(data))
     else:
-        checked = check_result(root, slug, data, runner=runner)
+        checked = check_result(root, slug, data, merged=target.merged_in, runner=runner)
         if "error" in checked:
             raise BriefError(str(checked["error"]))
         lines = ["## plan check", "", "Errors:"]
@@ -202,7 +230,10 @@ def compose_brief(
         lines += [_finding_line(finding) for finding in checked["warnings"]] or ["- none"]
         parts.append(f"## Plan\n\n`{path}` on branch `{plan_branch(slug)}`")
         parts.append("\n".join(lines))
-    parts.append("## Order\n\n" + order_text(order, orders_dir=orders_dir))
+    if step in ("plan", "implement"):
+        spec = _take_over(orders, target, root=root, cwd=cwd, runner=runner)
+        parts += [spec] if spec else []
+    parts.append("## Order\n\n" + order_text(order, orders_dir=orders_dir, cwd=cwd))
     return "\n\n".join(parts)
 
 
@@ -252,15 +283,6 @@ def brief_main(argv: list[str], *, runner: Any = subprocess.run) -> int:
     return 0
 
 
-def plan_orders(slug: str, *, orders_dir: str | Path) -> list[Order]:
-    """This plan's orders, oldest first -- `task_ids` lists the log newest first."""
-    folded = (
-        fold(read_events(task_id, orders=orders_dir))
-        for task_id in reversed(task_ids(orders=orders_dir))
-    )
-    return [order for order in folded if order.plan == slug]
-
-
 def _findings(plan: Plan) -> dict[str, Any]:
     return {
         "errors": [finding.as_json() for finding in plan.errors],
@@ -269,18 +291,29 @@ def _findings(plan: Plan) -> dict[str, Any]:
 
 
 def check_result(
-    root: Path, slug: str, data: dict[str, Any], *, runner: Any = subprocess.run
+    root: Path,
+    slug: str,
+    data: dict[str, Any],
+    *,
+    merged: Sequence[str] = MAIN,
+    runner: Any = subprocess.run,
 ) -> dict[str, Any]:
     """`plan check`: the committed plan against lean-md and spec section 3. Warnings never cost `ok`."""
     try:
-        plan = load_plan(root, slug, data, runner=runner)
+        plan = load_plan(root, slug, data, merged=merged, runner=runner)
     except PlanError as exc:
         return {"ok": False, "error": str(exc)}
     return {"ok": not plan.errors, "slug": slug, "ref": plan.ref, **_findings(plan)}
 
 
 def _checks(
-    root: Path, slug: str, data: dict[str, Any], orders: list[Order], *, runner: Any
+    root: Path,
+    slug: str,
+    data: dict[str, Any],
+    orders: list[Order],
+    *,
+    merged: Sequence[str],
+    runner: Any,
 ) -> dict[str, list[dict[str, Any]]]:
     """The errors of `plan check` at the head each completed plan order reported done on.
 
@@ -302,7 +335,7 @@ def _checks(
             checks[order.id] = []
             continue
         try:
-            plan = load_plan(root, slug, data, ref=order.done_head, runner=runner)
+            plan = load_plan(root, slug, data, ref=order.done_head, merged=merged, runner=runner)
         except PlanError as exc:
             if not str(exc).startswith("no_plan:"):
                 raise
@@ -324,22 +357,26 @@ def next_answer(
 
     The board asks here too: a card and the orchestrator see the same state of a run.
     """
-    if show(root, "main", plan_path(slug), runner=runner) is not None:
-        return {"ok": True, **next_step(None, orders, checks={}, merged=True)}, None
+    target = of_run(orders, land_settings(root.name))
+    head, merged = {"ok": True, "target": target.branch}, target.merged_in
+    # Origin counts as well: a human may have merged there, or pushed from another checkout.
+    carriers = (*merged, f"refs/remotes/origin/{target.branch}")
+    if any(show(root, ref, plan_path(slug), runner=runner) is not None for ref in carriers):
+        return {**head, **next_step(None, orders, checks={}, merged=True)}, None
     try:
-        checks = _checks(root, slug, data, orders, runner=runner)
+        checks = _checks(root, slug, data, orders, merged=merged, runner=runner)
         changed = plan_changed(root, slug, orders, runner=runner)
     except PlanError as exc:
         return {"ok": False, "error": str(exc)}, None
     plan: Plan | None
     try:
-        plan = load_plan(root, slug, data, runner=runner)
+        plan = load_plan(root, slug, data, merged=merged, runner=runner)
     except PlanError as exc:
         if not str(exc).startswith("no_plan:"):
             return {"ok": False, "error": str(exc)}, None
         plan = None
     step = next_step(plan, orders, checks=checks, merged=False, changed=changed)
-    return {"ok": True, **step}, plan
+    return {**head, **step}, plan
 
 
 def next_result(
@@ -364,14 +401,16 @@ def show_result(
     runner: Any = subprocess.run,
 ) -> dict[str, Any]:
     """`plan show`: the plan's tasks with state, rounds and orders -- for the orchestrator and a human."""
+    orders = plan_orders(slug, orders_dir=orders_dir)
+    target = of_run(orders, land_settings(root.name))
     try:
-        plan = load_plan(root, slug, data, runner=runner)
+        plan = load_plan(root, slug, data, merged=target.merged_in, runner=runner)
     except PlanError as exc:
         return {"ok": False, "error": str(exc)}
-    orders = plan_orders(slug, orders_dir=orders_dir)
     return {
         "ok": True,
         "slug": slug,
+        "target": target.branch,
         "ref": plan.ref,
         "planning": [
             {"task_id": order.id, "step": order.step, "state": order.state}
@@ -393,7 +432,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="the plan: docs/lean-md/plans/<slug>.lmd.md on plan/<slug>",
     )
     p.add_argument("--task", default=None, help="brief: the order id")
-    p.add_argument("--spec", default=None, help="adopt: the spec of the plan, as main carries it")
+    p.add_argument("--spec", default=None, help="adopt: the spec of the plan")
     return p
 
 
@@ -426,7 +465,9 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
     root = canonical_root()
     data = _settings(root)
     if args.command == "check":
-        return check_result(root, args.slug, data)
+        orders = plan_orders(args.slug, orders_dir=state_dir(root))
+        merged = of_run(orders, land_settings(root.name)).merged_in
+        return check_result(root, args.slug, data, merged=merged)
     if args.command == "next":
         result = next_result(root, args.slug, data, orders_dir=state_dir(root))
         return refreshed(result, root=root, only=args.slug)
@@ -477,7 +518,7 @@ class PrereviewInput:
 
     #: The text the judge reads as the order.
     order: str = ""
-    #: The commit the diff starts at; None diffs since branching.
+    #: The commit or branch the diff starts at; None diffs since the default branch.
     base: str | None = None
     #: PLAN_PREREVIEW_PROMPT instead of PREREVIEW_PROMPT.
     plan: bool = False
@@ -505,17 +546,19 @@ def prereview_input(
 ) -> PrereviewInput:
     """The judge's order, diff base and prompt for a plan order. Never raises.
 
-    `plan`: the spec read from main, plus the plan rules; the diff since branching is the
-    plan. `implement` on a task: the rendered constraints and task, diffed from the order's
+    `plan`: the spec of the run, plus the plan rules; the diff since its target is the plan. `implement` on a task: the rendered constraints and task, diffed from the order's
     own `report start` head. Every other step gets no pre-review.
     """
     if order.plan is None:
         return PrereviewInput(skip="no_plan_order")
     if order.step == "plan":
-        spec = show(root, "main", order.spec, runner=runner) if order.spec else None
+        refs = of_run([order], land_settings(root.name)).spec_in
+        spec = read_spec(root, order.spec, refs, runner=runner) if order.spec else None
         if not spec:
             return PrereviewInput(skip="spec_unreadable")
-        return PrereviewInput(order=f"{spec.strip()}\n\n{PLAN_RULES_SUMMARY}", plan=True)
+        return PrereviewInput(
+            order=f"{spec.strip()}\n\n{PLAN_RULES_SUMMARY}", base=order.target, plan=True
+        )
     if order.step != "implement" or order.plan_task == "branch":
         return PrereviewInput(skip="no_prereview_for_step")
     if not order.start_head:

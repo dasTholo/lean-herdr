@@ -14,6 +14,7 @@ from typing import Any
 
 from lean_herdr.orders.orderlog import append, new_task_id
 from lean_herdr.orders.orders import Order
+from lean_herdr.plan.landcfg import land_settings
 from lean_herdr.plan.plan import (
     PlanError,
     load_plan,
@@ -22,6 +23,7 @@ from lean_herdr.plan.plan import (
     run_git,
     show,
 )
+from lean_herdr.plan.target import Target, of_run, read_spec, recorded
 
 #: Sender and addressee of an approval. No agent of lean-herdr runs under this name.
 HUMAN = "human"
@@ -73,8 +75,9 @@ def adopt(
     `orders` are this slug's orders. Approvals among them are no obstacle: until a task is
     ordered the human may approve a changed plan again, and the newest approval counts.
     Refusals: `plan_merged`, `orders_exist`, `no_branch`, `no_plan`, `no_spec`,
-    `check_failed` with the errors of `plan check`, and `git_failed` when git gave no answer
-    or failed itself: then nobody knows whether anything is missing.
+    `check_failed` with the errors of `plan check`, `branch_conflict` and `no_target_branch`
+    from `target.resolve`, and `git_failed` when git gave no answer or failed itself: then
+    nobody knows whether anything is missing.
     """
     try:
         return _adopt(root, slug, spec, data, orders, orders_dir=orders_dir, runner=_strict(runner))
@@ -93,26 +96,35 @@ def _adopt(
     runner: Any,
 ) -> dict[str, Any]:
     branch, path = plan_branch(slug), plan_path(slug)
-    if _object(root, f"main:{path}", runner=runner) is not None:
-        return _refused("plan_merged", f"main already carries {path}")
+    cfg, into = land_settings(root.name), recorded(root, orders, spec, runner=runner)
+    target = (
+        Target(into, (into,), tuple(dict.fromkeys((into, cfg.work)))) if into else of_run([], cfg)
+    )
+    for ref in target.merged_in:
+        if _object(root, f"{ref}:{path}", runner=runner) is not None:
+            return _refused("plan_merged", f"{ref} already carries {path}")
     ids = [order.id for order in orders if not order.approved]
     if ids:
         return _refused("orders_exist", f"plan {slug} already has orders", task_ids=ids)
     head = _object(root, f"refs/heads/{branch}^{{commit}}", runner=runner)
     if head is None:
         return _refused("no_branch", f"there is no branch {branch}")
-    found = _object(root, f"main:{spec}", runner=runner)
+    looked = (_object(root, f"{ref}:{spec}", runner=runner) for ref in target.spec_in)
+    found = next(filter(None, looked), None)
     # A directory is an object, too.
     kind = run_git(root, "cat-file", "-t", found, runner=runner) if found else None
     if kind is not None and kind.returncode != 0:
-        return _refused("git_failed", f"cannot read {spec} on main")
+        return _refused("git_failed", f"cannot read {spec}")
     if kind is None or kind.stdout.strip() != "blob":
-        return _refused("no_spec", f"main carries no {spec}")
+        return _refused("no_spec", f"no {spec} on {' or '.join(target.spec_in)}")
+    if read_spec(root, spec, target.spec_in, runner=runner) is None:
+        # It is there. When the target was looked up it went unread, too, and so did its cards.
+        return _refused("git_failed", f"cannot read {spec}")
     if _object(root, f"{head}:{path}", runner=runner) is None:
         return _refused("no_plan", f"{branch} carries no {path}")
     try:
         # The commit, not the branch: what was checked is what gets approved.
-        plan = load_plan(root, slug, data, ref=head, runner=runner)
+        plan = load_plan(root, slug, data, ref=head, merged=target.merged_in, runner=runner)
     except PlanError as exc:
         if not str(exc).startswith("no_plan:"):
             raise
@@ -129,11 +141,19 @@ def _adopt(
         "step": "plan",
         "spec": spec,
         "approved": True,
+        **({"target": into} if into else {}),
     }
     append(task_id, "created", HUMAN, created, orders=orders_dir)
     done = {"message": f"approved at {head}", "head": head, "changes": []}
     append(task_id, "completed", HUMAN, done, orders=orders_dir)
-    return {"ok": True, "task_id": task_id, "slug": slug, "spec": spec, "head": head}
+    return {
+        "ok": True,
+        "task_id": task_id,
+        "slug": slug,
+        "spec": spec,
+        "head": head,
+        "target": target.branch,
+    }
 
 
 def plan_changed(

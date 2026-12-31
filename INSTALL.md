@@ -229,8 +229,9 @@ opencode pane with `opencode_no_server`. Keep it out of the profiles the panes i
 
 ## Updating
 
-`lean-herdr` on the PATH is a snapshot of `main`, not this checkout. After a
-merge, take the new snapshot on purpose -- nothing reinstalls itself:
+`lean-herdr` on the PATH is a snapshot, not this checkout. In this repository the hook in
+`.config/wt.toml` installs `dev` after every `wt merge` into it. Everywhere else nothing reinstalls
+itself; take a snapshot of the branch you want on purpose:
 
     uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@main"
     lean-herdr workspace check

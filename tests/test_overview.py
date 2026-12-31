@@ -58,6 +58,7 @@ def test_a_row_carries_the_order_and_its_newest_message(monkeypatch, root):
                 "run": "x",
                 "step": "implement",
                 "plan_task": "3",
+                "target": None,
                 "to_agent": ME,
                 "model": None,
                 "effort": None,

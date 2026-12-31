@@ -287,6 +287,8 @@ def await_task(
                             return (result := outcome)
                         description = chosen.order
                         judged = {"base": chosen.base, "plan": chosen.plan}
+                    elif order.target:
+                        judged = {"base": order.target}
                     outcome.update(
                         llm.prereview_result(
                             description,
