@@ -856,6 +856,38 @@ def test_cancel_of_an_unknown_order_is_not_found(tmp_path):
     )
 
 
+def report_done_after_the_first_look(monkeypatch, orders, task):
+    """`report done` lands between a command's look at the log and its own event."""
+    landed = []
+
+    def look(task_id, **kwargs):
+        events = read_events(task_id, **kwargs)
+        if not landed:
+            landed.append(True)
+            append(task, "completed", WORKER, {"message": "done"}, orders=orders)
+        return events
+
+    monkeypatch.setattr("lean_herdr.orders.ordercmd.read_events", look)
+
+
+def test_cancel_does_not_close_an_order_that_was_done_in_between(tmp_path, monkeypatch):
+    log(tmp_path, created(), ("working", WORKER, {}))
+    report_done_after_the_first_look(monkeypatch, tmp_path, TASK_ID)
+    result = cancel_order(TASK_ID, "abort", root=ROOT, orders_dir=tmp_path)
+    assert (result["ok"], result.get("state")) == (False, "completed")
+    assert result["error"] == f"usage_error: {TASK_ID} is already completed"
+    assert [event.kind for event in read_events(TASK_ID, orders=tmp_path)][-1] == "completed"
+
+
+def test_answer_order_writes_nothing_behind_an_order_done_in_between(tmp_path, monkeypatch):
+    log(tmp_path, created(), ("input-required", WORKER, {"message": "which branch?"}))
+    report_done_after_the_first_look(monkeypatch, tmp_path, TASK_ID)
+    result = answer_order(TASK_ID, "reply", root=ROOT, orders_dir=tmp_path)
+    assert (result["ok"], result.get("state")) == (False, "completed")
+    assert "not input-required" in result["error"]
+    assert [event.kind for event in read_events(TASK_ID, orders=tmp_path)][-1] == "completed"
+
+
 @pytest.mark.parametrize(
     ("argv", "expected"),
     [

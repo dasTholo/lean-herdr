@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from lean_herdr.orders.orderlog import (
+    LogMoved,
     OrderLogError,
     append,
     new_task_id,
@@ -228,21 +229,27 @@ def answer_order(
     """
     try:
         directory = orders_dir if orders_dir is not None else state_dir(root)
-        events = read_events(task_id, orders=directory)
-        if not events:
-            return order_result(False, task_id, error="task_not_found")
-        order = fold(events)
-        if order.state != "input-required":
-            return order_result(
-                False,
-                task_id,
-                state=order.state,
-                error=(
-                    f"usage_error: {task_id} is {order.state or '<unknown>'}, "
-                    "not input-required -- nobody asked anything"
-                ),
-            )
-        append(task_id, "answered", actor, {"message": message}, orders=directory)
+        while True:
+            events = read_events(task_id, orders=directory)
+            if not events:
+                return order_result(False, task_id, error="task_not_found")
+            order = fold(events)
+            if order.state != "input-required":
+                return order_result(
+                    False,
+                    task_id,
+                    state=order.state,
+                    error=(
+                        f"usage_error: {task_id} is {order.state or '<unknown>'}, "
+                        "not input-required -- nobody asked anything"
+                    ),
+                )
+            said = {"message": message}
+            try:
+                append(task_id, "answered", actor, said, orders=directory, behind=len(events))
+            except LogMoved:
+                continue  # somebody wrote in between: decide again
+            break
     except OrderLogError as exc:
         return order_result(False, task_id, error=str(exc))
     return order_result(True, task_id, state="working", message=message)
@@ -269,18 +276,24 @@ def cancel_order(
     """
     try:
         directory = orders_dir if orders_dir is not None else state_dir(root)
-        events = read_events(task_id, orders=directory)
-        if not events:
-            return order_result(False, task_id, error="task_not_found")
-        order = fold(events)
-        if is_terminal(order.state):
-            return order_result(
-                False,
-                task_id,
-                state=order.state,
-                error=f"usage_error: {task_id} is already {order.state}",
-            )
-        append(task_id, "canceled", actor, {"message": message}, orders=directory)
+        while True:
+            events = read_events(task_id, orders=directory)
+            if not events:
+                return order_result(False, task_id, error="task_not_found")
+            order = fold(events)
+            if is_terminal(order.state):
+                return order_result(
+                    False,
+                    task_id,
+                    state=order.state,
+                    error=f"usage_error: {task_id} is already {order.state}",
+                )
+            said = {"message": message}
+            try:
+                append(task_id, "canceled", actor, said, orders=directory, behind=len(events))
+            except LogMoved:
+                continue  # somebody wrote in between: decide again
+            break
     except OrderLogError as exc:
         return order_result(False, task_id, error=str(exc))
     return order_result(True, task_id, state="canceled", message=message)
