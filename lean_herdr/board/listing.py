@@ -15,7 +15,7 @@ from lean_herdr.board.board import NO_BOARD, Pass, all_warnings, look, no_column
 from lean_herdr.board.columns import COLUMNS, mark_of, title, waiting
 from lean_herdr.board.config import BoardPaths, board_paths
 from lean_herdr.board.overview import all_views
-from lean_herdr.board.ranking import read_traits
+from lean_herdr.board.ranking import order_key, read_ranks, read_traits, refusal
 from lean_herdr.board.todo import Todo, TodoError, ids_in, task_ids
 from lean_herdr.board.vaultfs import VaultError
 from lean_herdr.orders.orderlog import state_dir
@@ -123,9 +123,12 @@ def list_tasks(
     column: str | None = None,
     section: str | None = None,
     archive: bool = False,
+    kind: str | None = None,
+    priority: str | None = None,
+    ranked: bool = False,
     runner: Any = subprocess.run,
 ) -> dict[str, Any]:
-    """`board list`. The filters choose the rows; the counts and chains are of the whole todo."""
+    """`board list`. The filters choose the rows; counts, ranks and chains are of the whole todo."""
     paths = board_paths(root.name)
     if paths is None:
         return {"ok": False, "error": NO_BOARD}
@@ -133,6 +136,9 @@ def list_tasks(
     mark = None if column is None else mark_of(column)
     if column is not None and mark is None:
         return {"ok": False, "error": no_column(column)}
+    refused = refusal(kind, priority, paths.types)
+    if refused is not None:
+        return {"ok": False, "error": refused}
     try:
         cards = list(todo.cards.values()) if section is None else todo.inside(section)
     except TodoError as exc:
@@ -141,9 +147,13 @@ def list_tasks(
 
     state = look(paths, all_views(orders_dir=state_dir(root)), root=root, runner=runner)
     state.todo, state.doubled = todo, state.ids.doubled(todo)
-    unclear = read_traits(todo, paths)[1]
     waits = _waits(todo)
     blocks = _blocks(waits)
+    blocks_all = {task_id: _chain(task_id, blocks) for task_id in todo.cards}
+    traits, unclear = read_traits(todo, paths)
+    ranks = read_ranks(todo, traits, blocks_all)
+    if ranked:
+        cards.sort(key=lambda card: order_key(ranks[card.id], traits[card.id], paths.types))
     counts = dict.fromkeys(map(title, COLUMNS.values()), 0)
     for card in todo.cards.values():
         counts[title(card.mark)] = counts.get(title(card.mark), 0) + 1
@@ -153,9 +163,13 @@ def list_tasks(
             "title": card.title,
             "column": title(card.mark),
             "section": todo.heading(card),
+            "type": traits[card.id].type,
+            "priority": traits[card.id].priority,
+            "priority_effective": ranks[card.id].priority,
+            "areas": list(traits[card.id].areas),
             "waits_for": [i for i in waits[card.id] if i != card.id],
             "waits_for_all": _chain(card.id, waits),
-            "blocks_all": _chain(card.id, blocks),
+            "blocks_all": blocks_all[card.id],
             **(
                 {"run_unknown": True}
                 if state.runs.is_unknown(card.id)
@@ -164,6 +178,8 @@ def list_tasks(
         }
         for card in cards
         if mark in (None, card.mark)
+        and kind in (None, traits[card.id].type)
+        and priority in (None, traits[card.id].priority)
     ]
     answer: dict[str, Any] = {"ok": True, "counts": counts, "tasks": tasks}
     if archive:

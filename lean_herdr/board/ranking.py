@@ -1,12 +1,14 @@
-"""Type, priority and areas of a card, as its own line names them.
+"""Type, priority and areas of a card, as its own line names them, and which card comes next.
 
 Pure and read-only: no card's type, priority or area is ever changed here.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from lean_herdr.board.columns import DONE, DROPPED
 from lean_herdr.board.config import BoardPaths
 from lean_herdr.board.todo import Todo
 
@@ -22,6 +24,25 @@ class Traits:
     type: str | None
     priority: str
     areas: tuple[str, ...]
+
+
+def no_type(name: str, types: Sequence[str]) -> str:
+    """The refusal of a type the board does not have."""
+    return f"unknown_type: {name!r} is none of {', '.join(types)}"
+
+
+def no_priority(name: str) -> str:
+    """The refusal of a priority nobody knows."""
+    return f"unknown_priority: {name!r} is none of {', '.join(PRIORITIES)}"
+
+
+def refusal(kind: str | None, priority: str | None, types: Sequence[str]) -> str | None:
+    """What is wrong with the type and the priority a command names. None: nothing."""
+    if kind is not None and kind not in types:
+        return no_type(kind, types)
+    if priority is not None and priority not in PRIORITIES:
+        return no_priority(priority)
+    return None
 
 
 def read_traits(todo: Todo, paths: BoardPaths) -> tuple[dict[str, Traits], list[str]]:
@@ -44,3 +65,34 @@ def read_traits(todo: Todo, paths: BoardPaths) -> tuple[dict[str, Traits], list[
             priority = NORMAL
         found[card.id] = Traits(kind, priority, todo.tag_names(card, paths.area_tag))
     return found, warnings
+
+
+@dataclass(frozen=True)
+class Rank:
+    """What a card's place among the others is made of."""
+
+    #: The highest priority of the card and of every open one that waits for it.
+    priority: str
+    #: How many open cards wait for it, over every step.
+    holds_up: int
+
+
+def read_ranks(
+    todo: Todo, traits: Mapping[str, Traits], blocks_all: Mapping[str, Sequence[str]]
+) -> dict[str, Rank]:
+    """The rank of every card. `blocks_all`: the cards that wait for it, over every step.
+
+    A card that is done or dropped hands nothing on. One behind it does: it waits all the same.
+    """
+    ranks = {}
+    for task_id in todo.cards:
+        held = [i for i in blocks_all[task_id] if todo.cards[i].mark not in (DONE, DROPPED)]
+        wanted = [traits[i].priority for i in (task_id, *held)]
+        ranks[task_id] = Rank(min(wanted, key=PRIORITIES.index), len(held))
+    return ranks
+
+
+def order_key(rank: Rank, traits: Traits, types: Sequence[str]) -> tuple[int, int, int]:
+    """What `--ranked` sorts by. Cards that are equal in it keep the order of the todo."""
+    kind = len(types) if traits.type is None else types.index(traits.type)
+    return PRIORITIES.index(rank.priority), kind, -rank.holds_up

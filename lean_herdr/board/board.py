@@ -37,10 +37,11 @@ from lean_herdr.board.columns import (
 from lean_herdr.board.config import BoardPaths, board_paths
 from lean_herdr.board.ids import VaultIds, vault_ids
 from lean_herdr.board.overview import OrderView, all_views
+from lean_herdr.board.ranking import NORMAL, PRIORITIES, refusal
 from lean_herdr.board.runs import Runs, read_runs
 from lean_herdr.board.solo import write_solo
 from lean_herdr.board.texts import clean, texts
-from lean_herdr.board.todo import Todo, TodoError
+from lean_herdr.board.todo import Todo, TodoError, tag_names
 from lean_herdr.board.vaultfs import VaultError, vault_lock, write_note
 from lean_herdr.orders.orderlog import OrderLogError, state_dir
 from lean_herdr.plan.landcfg import land_settings
@@ -64,10 +65,9 @@ class Pass:
     ids: VaultIds
     runs: Runs
     today: str
-    #: The tag every card of this board carries.
-    tag: str
-    #: What a card's tag for its branch starts with, and the branch of a card without one.
-    branch_tag: str
+    #: The board's table: its tags and types.
+    paths: BoardPaths
+    #: The branch of a card without a branch tag.
     work: str
     #: Orders whose log cannot be read: the pass goes on without them.
     damaged: list[str] = field(default_factory=list)
@@ -112,7 +112,7 @@ def all_warnings(state: Pass, only: str | None) -> list[str]:
 
 def _redirected(state: Pass, only: str | None) -> list[str]:
     """Runs whose cards name another branch by now. The recorded target holds to the end."""
-    tags = state.todo.branch_tags(state.branch_tag)
+    tags = state.todo.branch_tags(state.paths.branch_tag)
     named = {
         slug: tagged(state.runs.tasks.get(slug, ()), tags, state.work)
         for slug in state.runs.recorded
@@ -160,8 +160,7 @@ def look(
         ids=vault_ids(root.name, paths),
         runs=read_runs(views, project_settings(root), root=root, runner=runner),
         today=datetime.now().astimezone().date().isoformat(),
-        tag=paths.tag,
-        branch_tag=paths.branch_tag,
+        paths=paths,
         work=land_settings(root.name).work,
         damaged=[view.order.id for view in views if _damaged(view)],
     )
@@ -197,7 +196,7 @@ def update_todo(
             state.runs.by_task,
             unknown=set(filter(state.runs.is_unknown, state.todo.cards)),
             doubled=state.doubled,
-            tag=state.tag,
+            tag=state.paths.tag,
             today=state.today,
         )
         answer = act(state) if act is not None else {"ok": True}
@@ -306,16 +305,36 @@ def move_card(task_id: str, column: str, reason: str) -> Act:
     return act
 
 
-def add_card(section: str, name: str, done_when: str, prefix: str | None = None) -> Act:
+def add_card(
+    section: str,
+    name: str,
+    done_when: str,
+    prefix: str | None = None,
+    *,
+    kind: str | None = None,
+    priority: str | None = None,
+) -> Act:
     """`board add`: an open task with the next id that is free in the whole vault."""
 
     def act(state: Pass) -> dict[str, Any]:
+        paths = state.paths
+        # The title may name a type itself: a card must not start with two.
+        named = tag_names(name, paths.type_tag)
+        kinds = list(dict.fromkeys([*named, *([kind] if kind is not None else [])]))
+        for one in kinds or [None]:
+            refused = refusal(one, priority, paths.types)
+            if refused is not None:
+                return {"ok": False, "error": refused}
+        if len(kinds) > 1:
+            return {"ok": False, "error": f"ambiguous_type: {', '.join(kinds)}"}
+        text = name if named or kind is None else f"{name} {paths.type_tag}/{kind}"
         if state.ids.problems:
             # An id in there could be given out twice.
             return {"ok": False, "error": "; ".join(state.ids.problems)}
         try:
             task_id = state.todo.next_id(section, (*state.ids.taken, *state.memory), prefix)
-            state.todo.add(section, task_id, name, done_when, state.tag)
+            field = None if priority == NORMAL else priority
+            state.todo.add(section, task_id, text, done_when, paths.tag, field)
         except TodoError as exc:
             return {"ok": False, "error": str(exc)}
         state.memory[task_id] = entry_of(OPEN)
@@ -367,6 +386,9 @@ def build_parser() -> argparse.ArgumentParser:
     every.add_argument("--column", help="only the tasks of this column")
     every.add_argument("--section", help="only the tasks below this heading")
     every.add_argument("--archive", action="store_true", help="the finished tasks as well")
+    every.add_argument("--type", help="only the tasks of this type")
+    every.add_argument("--priority", help="only the tasks with this priority of their own")
+    every.add_argument("--ranked", action="store_true", help="what comes next stands first")
     show = commands.add_parser("show", help="column, run and history of one task")
     show.add_argument("id")
     to = commands.add_parser("move", help="move a task, under the conditions of its column")
@@ -378,6 +400,8 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--title", required=True)
     add.add_argument("--done-when", required=True)
     add.add_argument("--prefix", help="the letters of the id, if the section's tasks do not tell")
+    add.add_argument("--type", help="one of the types in the board's table")
+    add.add_argument("--priority", help=", ".join(PRIORITIES))
     return p
 
 
@@ -395,12 +419,21 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
     if args.command == "show":
         return show_card(args.id, root=root)
     if args.command == "list":
-        if args.archive and (args.column is not None or args.section is not None):
-            raise UsageError("--archive takes neither --column nor --section")
+        others = (args.column, args.section, args.type, args.priority)
+        if args.archive and (args.ranked or any(other is not None for other in others)):
+            raise UsageError("--archive takes no other option")
         # Not at the top: `listing` builds on this module.
         from lean_herdr.board.listing import list_tasks
 
-        return list_tasks(root=root, column=args.column, section=args.section, archive=args.archive)
+        return list_tasks(
+            root=root,
+            column=args.column,
+            section=args.section,
+            archive=args.archive,
+            kind=args.type,
+            priority=args.priority,
+            ranked=args.ranked,
+        )
     act: Act | None = None
     if args.command == "move":
         if not args.reason.strip():
@@ -410,7 +443,9 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
         name, done_when = _plain("--title", args.title), _plain("--done-when", args.done_when)
         if args.prefix is not None and not re.fullmatch(r"[A-Za-z]+", args.prefix):
             raise UsageError("--prefix takes letters alone")
-        act = add_card(args.section, name, done_when, args.prefix)
+        act = add_card(
+            args.section, name, done_when, args.prefix, kind=args.type, priority=args.priority
+        )
     answer = run_board(act, root=root)
     if answer is not None:
         return answer

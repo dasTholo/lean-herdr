@@ -255,6 +255,8 @@ def test_orchestrator_answers_about_tasks_from_board_list():
     for part in (
         "answer from this command and not from the todo: lean-herdr board list",
         "only when the human explicitly asks for finished tasks",
+        "Asked what comes next, answer from lean-herdr board list --ranked",
+        "Choosing and starting a task stays with the human.",
     ):
         assert part in text, part
 

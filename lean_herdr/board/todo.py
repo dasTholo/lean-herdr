@@ -316,12 +316,21 @@ class Todo:
         ]
         return f"{prefix}-{max(numbers, default=0) + 1}"
 
-    def add(self, section: str, task_id: str, title: str, done_when: str, tag: str = TAG) -> None:
+    def add(
+        self,
+        section: str,
+        task_id: str,
+        title: str,
+        done_when: str,
+        tag: str = TAG,
+        priority: str | None = None,
+    ) -> None:
         """An open task at the end of the section."""
         found = self._section(section)
         last = max(n for n in range(found.start, found.end) if n == found.start or self._full(n))
         lines = [
-            f"- [ ] {title}  [id:: {task_id}]",
+            f"- [ ] {title}  [id:: {task_id}]"
+            + (f"  [priority:: {priority}]" if priority is not None else ""),
             f"\t- {texts()['todo']['done_when']} {done_when}",
         ]
         self._insert(last + 1, ["", *lines] if last == found.start else lines)

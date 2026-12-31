@@ -436,11 +436,19 @@ not from the todo:
 task that waits for it. `lean-herdr board list --archive` adds the finished tasks of the archive note:
 only when the human explicitly asks for finished tasks.
 
+Asked what comes next, answer from
+
+    lean-herdr board list --ranked [--column <column>] [--type <type>] [--priority <priority>]
+
+It lists every column: leave out what is done, dropped or under way. The first entry left comes next,
+unless its `waits_for` names something: then that has to be done before. Choosing and starting a task
+stays with the human.
+
 Never change the mark of a task in the note. For a task without a run you have:
 
     lean-herdr board show <id>
     lean-herdr board move <id> <column> --reason "<why>"
-    lean-herdr board add --section "<heading>" --title "<text>" --done-when "<text>" [--prefix <letters>]
+    lean-herdr board add --section "<heading>" --title "<text>" --done-when "<text>" [--prefix <letters>] [--type <type>] [--priority <priority>]
 
 `add` finds the id itself. It asks for `--prefix` when the section's tasks do not tell the letters: take
 them from the human. Never give a task another id. On `duplicate_id` the human decides which of the two

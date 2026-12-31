@@ -539,23 +539,32 @@ place, and several of them become one; every other tag is yours, and so is what 
 archive note is never rewritten.
 
     lean-herdr board sync                               # one pass by hand
-    lean-herdr board list [--column <column>] [--section "<heading>"] [--archive]
+    lean-herdr board list [--column <column>] [--section "<heading>"] [--type <type>]
+                          [--priority <priority>] [--ranked]
+    lean-herdr board list --archive                     # the finished tasks as well
     lean-herdr board show <id>                          # column, run and history
     lean-herdr board move <id> <column> --reason "…"    # refused when something is missing
     lean-herdr board add --section "<heading>" --title "…" --done-when "…" [--prefix <letters>]
+                         [--type <type>] [--priority <priority>]
 
 `board list` changes nothing. `counts` has the number of tasks per column, `tasks` one entry per task in
 the order of the todo: its heading (`section`), its run, the dependencies that are not done (`waits_for`),
 the same with everything those wait for (`waits_for_all`), and every task that waits for this one
-(`blocks_all`). A run that cannot be read is `run_unknown: true` in place of `run`. `--column` and
-`--section` choose the entries; the counts and chains stay those of the whole todo. `--archive` adds
-`archived`, the id, title and date of the tasks in the archive note, and goes with neither of the two.
+(`blocks_all`). A run that cannot be read is `run_unknown: true` in place of `run`. `type`, `priority` and
+`areas` are the card's own; `priority_effective` is the highest priority among it and all open tasks in
+`blocks_all`, so what holds up an urgent task is urgent, too. `--column`, `--section`, `--type` and
+`--priority` (the task's own) choose the entries and go together; counts, chains and ranks stay those of
+the whole todo. `--ranked` puts first what comes next: by `priority_effective`, then by the order of
+`types`, a task without a type last, then by how many open tasks stand in `blocks_all`, then by the order
+of the todo. `--archive` adds `archived`, the id, title and date of the tasks in the archive note, and
+goes with no other option.
 Beside the warnings of a pass it tells of tasks that wait for each other (`dependency_cycle`, one shortest
 cycle per group) and of a dependency on an id no note of the vault has (`unknown_dependency`).
 
 An id belongs to one task in the whole vault, because the Tasks plugin knows no projects: the todos and
 archives of all `[board.…]` tables count. `board add` takes the letters from the section's tasks and the
-next number that is free everywhere. A section without tasks, or with mixed letters, needs `--prefix`. It
+next number that is free everywhere. A section without tasks, or with mixed letters, needs `--prefix`.
+`--type` and `--priority` go onto the new card's line; an unknown value makes no card. It
 refuses while one of those notes cannot be read (`ids_unreadable`). A pass warns of an id that is used
 twice (`duplicate_id`) and says so below the task. Until you give one of the two another id, nobody moves
 that task; lean-herdr never changes an id itself.
