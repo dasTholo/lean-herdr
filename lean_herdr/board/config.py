@@ -18,7 +18,7 @@ TYPES = ("bug", "feature", "deps", "docs", "chore", "research")
 
 @dataclass(frozen=True)
 class BoardPaths:
-    """The three notes of one board, each inside the vault, and the tags of its cards."""
+    """The notes of one board, each inside the vault, and the tags of its cards."""
 
     todo: Path
     archive: Path
@@ -31,6 +31,8 @@ class BoardPaths:
     types: tuple[str, ...] = TYPES
     #: `<area_tag>/<area>` names a part of the project a card touches.
     area_tag: str = AREA_TAG
+    #: The finished orders without a plan. None: they stand in `solo` with the others.
+    solo_archive: Path | None = None
 
     @property
     def read_tags(self) -> tuple[str, ...]:
@@ -40,7 +42,8 @@ class BoardPaths:
 
 #: The keys every table needs, and those that may stand beside them.
 KEYS = ("todo", "archive", "solo")
-EXTRA = ("tag", "branch_tag", "type_tag", "types", "area_tag")
+SOLO_ARCHIVE = "solo_archive"
+EXTRA = (SOLO_ARCHIVE, "tag", "branch_tag", "type_tag", "types", "area_tag")
 #: The tags a name stands below, and what they are without a key.
 _READ_TAGS = {"branch_tag": BRANCH_TAG, "type_tag": TYPE_TAG, "area_tag": AREA_TAG}
 #: One level below `#lh` at most: `tag includes #lh` finds every project, `#lh/<name>` one. Digits
@@ -90,16 +93,28 @@ def _types(where: str, table: dict[str, Any]) -> tuple[str, ...]:
     return tuple(types)
 
 
-def _paths(vault: Path, path: Path, repo: str, table: object) -> BoardPaths:
+def _notes(table: dict[str, Any]) -> dict[str, Any]:
+    """The entries of a table that name a note."""
+    return {key: table[key] for key in (*KEYS, SOLO_ARCHIVE) if key in table}
+
+
+def _paths(vault: Path, path: Path, repo: str, boards: dict[str, Any]) -> BoardPaths:
+    table = boards[repo]
     if not isinstance(table, dict) or set(table) - set(EXTRA) != set(KEYS):
         raise SettingsError(f"{path}: board.{repo} needs exactly the keys {list(KEYS)}")
-    notes = {key: value for key, value in table.items() if key not in EXTRA}
+    notes = _notes(table)
     for key, value in notes.items():
         if not isinstance(value, str) or not value.endswith(".md"):
             raise SettingsError(f"{path}: board.{repo}.{key}: {value!r} is no path of a note")
-    if len(set(notes.values())) != len(KEYS):
+    if len(set(notes.values())) != len(notes):
         # `solo` is written whole from the log: on the todo's path it would replace the todo.
-        raise SettingsError(f"{path}: board.{repo}: {list(KEYS)} must name different notes")
+        raise SettingsError(f"{path}: board.{repo}: {list(notes)} must name different notes")
+    for name, other in boards.items():
+        # As the table says it, right or wrong: a name in there has one spelling (`inside`).
+        theirs = _notes(other) if name != repo and isinstance(other, dict) else {}
+        if SOLO_ARCHIVE in notes and notes[SOLO_ARCHIVE] in theirs.values():
+            taken = f"{notes[SOLO_ARCHIVE]!r} is a note of board.{name}"
+            raise SettingsError(f"{path}: board.{repo}.{SOLO_ARCHIVE}: {taken}")
     tag = table.get("tag", TAG)
     if not isinstance(tag, str) or not _TAG.fullmatch(tag):
         raise SettingsError(f"{path}: board.{repo}.tag: {tag!r} is neither {TAG} nor {TAG}/<name>")
@@ -107,7 +122,8 @@ def _paths(vault: Path, path: Path, repo: str, table: object) -> BoardPaths:
     tags, types = _read_tags(where, table), _types(where, table)
     found = {key: inside(vault, "", value.split("/")) for key, value in notes.items()}
     notes_of = (found["todo"], found["archive"], found["solo"])
-    return BoardPaths(*notes_of, tag=tag, types=types, **tags)
+    put_away = found.get(SOLO_ARCHIVE)
+    return BoardPaths(*notes_of, tag=tag, types=types, solo_archive=put_away, **tags)
 
 
 def board_paths(repo: str) -> BoardPaths | None:
@@ -120,7 +136,7 @@ def board_paths(repo: str) -> BoardPaths | None:
     if found is None or repo not in found[2]:
         return None
     vault, path, boards = found
-    return _paths(vault, path, repo, boards[repo])
+    return _paths(vault, path, repo, boards)
 
 
 def other_boards(repo: str) -> tuple[Path, list[BoardPaths], list[str]]:
@@ -133,11 +149,11 @@ def other_boards(repo: str) -> tuple[Path, list[BoardPaths], list[str]]:
         raise SettingsError("this machine names no vault")
     vault, path, boards = found
     others, broken = [], []
-    for name, table in boards.items():
+    for name in boards:
         if name == repo:
             continue
         try:
-            others.append(_paths(vault, path, name, table))
+            others.append(_paths(vault, path, name, boards))
         except (SettingsError, VaultError) as exc:
             broken.append(str(exc))
     return vault.resolve(), others, broken

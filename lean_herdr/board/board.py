@@ -273,7 +273,7 @@ def run_board(
         # Read under the lock: whoever writes last writes the newest state.
         views = all_views(orders_dir=orders_dir, herdr=herdr)
         try:
-            write_solo(paths.solo, views, paths.tag)
+            write_solo(paths.solo, views, paths.tag, paths.solo_archive)
             failed = []
         except (VaultError, OSError, UnicodeError) as exc:
             failed = [f"solo_failed: {exc}"]

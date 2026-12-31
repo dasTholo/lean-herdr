@@ -149,6 +149,75 @@ def test_a_note_that_is_not_ours_survives_and_the_todo_is_still_written(root, le
     assert "#lh" in (lean / "Todo.md").read_text(encoding="utf-8")
 
 
+@pytest.fixture
+def finished(tmp_path, monkeypatch, lean):
+    """The board's note of finished orders, in a folder that is not there yet."""
+    write_vault(monkeypatch, tmp_path, f'{TABLE}solo_archive = "Lean/Old/2026/Orders.md"\n')
+    return lean / "Old" / "2026" / "Orders.md"
+
+
+def named(rows):
+    return [row.partition("[id:: ")[2].partition("]")[0] for row in rows if row.startswith("- [")]
+
+
+def test_with_an_archive_the_finished_orders_leave_the_note(root, lean, finished):
+    count = FINISHED_MAX + 2
+    for number in range(count):
+        for prefix, kind in (("a", "completed"), ("f", "failed")):
+            created(root, f"o-{prefix}{number:02}")
+            ended(root, f"o-{prefix}{number:02}", kind, at=f"2026-12-30T11:{number:02}:00Z")
+    created(root, "o-b1")
+    created(root, "o-c1")
+    ended(root, "o-c1", "canceled", at="2026-12-30T11:00:30Z")
+    created(root, "o-p1", plan="x", step="plan")
+    ended(root, "o-p1", "completed")
+    assert hooks.refresh(root=root) == []
+    assert named(solo(lean)) == ["o-b1", *(f"o-f{n:02}" for n in reversed(range(count)))]
+    intro, blank, *rows = finished.read_text(encoding="utf-8").splitlines()
+    assert (intro, blank) == (WORDS["solo"]["archive_intro"], "")
+    done = [f"o-a{n:02}" for n in reversed(range(1, count))]
+    assert named(rows) == [*done, "o-c1", "o-a00"], "all of them, the newest first"
+    title = f"{WORDS['solo']['no_step']}: build it #lh"
+    assert rows[-2:] == [
+        f"- [{DROPPED}] {title}  [id:: o-c1]",
+        f"- [{DONE}] {title}  [id:: o-a00]  [completion:: 2026-12-30]",
+    ]
+
+
+def test_the_note_of_finished_orders_is_written_only_when_something_changed(root, finished):
+    created(root, "o-1")
+    ended(root, "o-1", "completed")
+    hooks.refresh(root=root)
+    before = finished.stat()
+    created(root, "o-2")
+    hooks.refresh(root=root)
+    after = finished.stat()
+    assert (after.st_mtime_ns, after.st_ino) == (before.st_mtime_ns, before.st_ino)
+
+
+@pytest.mark.parametrize("text", ["my note\n", WORDS["solo"]["intro"] + "\n"])
+def test_a_foreign_note_of_finished_orders_survives_and_none_disappears(root, lean, finished, text):
+    created(root, "o-1")
+    ended(root, "o-1", "completed")
+    finished.parent.mkdir(parents=True)
+    finished.write_text(text, encoding="utf-8")
+    (warning,) = hooks.refresh(root=root)
+    assert warning.startswith(f"solo_failed: not_our_note: {finished}")
+    assert finished.read_text(encoding="utf-8") == text
+    assert named(solo(lean)) == ["o-1"], "as without an archive"
+
+
+def test_a_folder_that_leads_out_of_the_vault_is_not_followed(tmp_path, root, lean, finished):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (lean / "Old").symlink_to(outside)
+    created(root, "o-1")
+    ended(root, "o-1", "completed")
+    answer = hooks.sync(root=root)
+    assert answer is not None and "outside_vault: " in answer["error"]
+    assert not list(outside.iterdir())
+
+
 def test_a_write_warns_about_the_run_of_its_own_order_alone(root, lean, notices):
     created(root, "o-1", plan="x", step="plan")
     created(root, "o-2", plan="y", step="plan")

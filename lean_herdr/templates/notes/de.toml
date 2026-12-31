@@ -73,9 +73,11 @@ hand = "von Hand"
 run = "Lauf {run}: {phase}"
 added = "angelegt"
 
-# The note of the orders without a plan.
+# The notes of the orders without a plan. By its first line each is known again: neither may begin
+# like the other one, and after a change lean-herdr takes the old note for somebody else's.
 [solo]
 intro = "Diese Notiz schreibt lean-herdr aus dem Auftragslog, Änderungen von Hand gehen verloren."
+archive_intro = "Dieses Archiv der Einzelaufträge schreibt lean-herdr aus dem Auftragslog, Änderungen von Hand gehen verloren."
 no_step = "Auftrag"
 
 [notice]

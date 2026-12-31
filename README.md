@@ -522,13 +522,15 @@ repository, by the name of its directory:
     todo = "Project/Todo.md"            # the board
     archive = "Project/Archive.md"      # where `board archive` puts what is done
     solo = "Project/Single orders.md"   # written whole by lean-herdr
+    solo_archive = "Project/Archive/Single orders.md"   # optional; the finished ones of them
     tag = "#lh/<name>"                  # optional; without it `#lh`
     branch_tag = "#branch"              # optional; see The work branch
     type_tag = "#typ"                   # optional; `#typ/bug` on a card is its type
     types = ["bug", "feature", "deps", "docs", "chore", "research"]    # optional
     area_tag = "#teil"                  # optional; `#teil/<name>` is an area
 
-The three paths are required, and all of them lie in the vault. `tag` is `#lh` or exactly one level
+The first three paths are required, and all of them lie in the vault. `solo_archive` is a note of its
+own, none of another board either; without the key everything stands in `solo`. `tag` is `#lh` or exactly one level
 below it, `#lh/<name>`: letters, digits, `-` and `_`, and not digits alone. The optional keys stand here
 with their defaults. `types` are the types a card may have, and their order ranks the cards. No two of the
 four tags may be the same or lie one below the other. Create the archive note before you
@@ -646,6 +648,12 @@ that task; lean-herdr never changes an id itself.
 Orders without a plan stand in the note `solo`, all open ones and the last 20 finished. A failed one
 stands in `dropped` like a canceled one, with the reason below it. That note comes whole from the log,
 so a change by hand is overwritten.
+
+With `solo_archive` the note `solo` shows the open and the failed orders alone, and all of these. Every
+completed and every canceled order of the log stands in the other note then, the newest first. lean-herdr
+writes that one whole, too, and creates it and its folders inside the vault. A note that does not begin with
+lean-herdr's own first line is somebody else's and stays as it is: the pass warns (`solo_failed:
+not_our_note`), and `solo` goes on showing what it shows without the key.
 
 The board never holds up an order: whatever goes wrong becomes an entry in `warnings`, and the answer
 stays what it was. A question and a failure also show a notice in Obsidian, if it answers within two
