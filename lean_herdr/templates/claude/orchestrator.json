@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "lean-herdr guard orchestrator || { echo 'lean-herdr is missing or cannot start, so its guard could not look at this call. That does not mean the command is forbidden. After a merge lean-herdr is being reinstalled: wait a minute, then repeat the same call.' >&2; exit 2; }",
+            "command": "out=$(lean-herdr guard orchestrator) && case $out in '{\"hookSpecificOutput\"'*) printf '%s\\n' \"$out\"; exit 0;; esac; echo 'lean-herdr is missing or cannot start, so its guard could not look at this call. That does not mean the command is forbidden. After a merge lean-herdr is being reinstalled: wait a minute, then repeat the same call.' >&2; exit 2",
             "timeout": 30
           }
         ]

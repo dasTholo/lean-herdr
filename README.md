@@ -93,9 +93,8 @@ A plan is adopted by you or by your planning session; an agent of lean-herdr get
 its role prompt and permissions forbid the command besides. A Claude deny
 rule covers the Bash tool. `lean-herdr guard` refuses the same command where a claude agent starts it
 through Bash, Monitor or a lean-ctx tool that starts a shell. That is not every way: indirect forms can
-pass, such as a shell fed through a pipe, an alias or a command inside another tool, and an installed
-lean-herdr older than the guard lets every call through. [Setting up a project](#setting-up-a-project)
-lists what the guard refuses.
+pass, such as a shell fed through a pipe, an alias or a command inside another tool.
+[Setting up a project](#setting-up-a-project) lists what the guard refuses.
 
 An approval is two entries in the log. When `plan adopt` breaks off between them, the order stays open
 and no worker will ever end it: `plan next <slug>` keeps answering `step: await` with `of: plan`. Cancel
@@ -888,12 +887,14 @@ and it is refused where that target is the main branch beside a `work` branch of
 guard cannot read which branches these are.
 
 The program that starts counts, behind `cd … &&`, `env` or `bash -c` too, and a message that mentions
-one passes. A line that does not come apart is refused when it holds one of these words. The guard
+one passes. A here-document whose end word is not quoted starts the `$(…)` and the backticks in its
+text: quote the end word, `<<'EOF'`, and the text stays a text. A line that does not come apart is refused when it holds one of these words. The guard
 stops mistakes and orders smuggled into a text; it is no wall. Indirect forms can pass, such as a shell
 fed through a pipe, an alias or a command inside another tool, and a program that sets out to get
-around it can. An installed lean-herdr older than the guard answers the hook with a usage error and
-exit 0, so it lets every call through: reinstall after an update. An opencode agent has its permissions
-and its prompt alone.
+around it can. The hook lets a call through only on an answer of the guard: with a lean-herdr that is
+missing, cannot start or is older than this hook, every such call is refused and the message says to
+wait a minute. Reinstall when it stays that way. An opencode agent has its permissions and its prompt
+alone.
 
 Every role file also sets `"language": "English"`: a claude worker reads the operator's own
 `~/.claude/settings.json` too, and what it writes lands in the order log and the commits. The

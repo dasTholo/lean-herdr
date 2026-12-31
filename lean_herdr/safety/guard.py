@@ -2,8 +2,9 @@
 
     lean-herdr guard [orchestrator]        the tool call as JSON on stdin
 
-It answers a refused command with `permissionDecision: deny` and says nothing about any
-other: it never allows, so the permissions of the role still decide. What counts is the
+It answers a refused command with `permissionDecision: deny` and any other without a decision:
+it never allows, so the permissions of the role still decide. It always answers, though: the hook
+in the role files refuses a call no guard answered to. What counts is the
 program that starts, not a text that mentions it. A line that does not come apart is
 refused when it holds one of the refused words.
 
@@ -171,7 +172,8 @@ def refused(program: Program, role: str) -> str | None:
         return _wt(args, role)
     if name in ("lean-herdr", "lean_herdr.cli"):
         return _lean_herdr(args, role)
-    if name in ("pre-commit", "pre_commit"):
+    # `uvx pre-commit@4.0.1`: uv takes a version behind the name.
+    if re.split(r"[^\w.-]", name)[0] in ("pre-commit", "pre_commit"):
         return HOOKS if "uninstall" in args else None
     return None
 
@@ -224,11 +226,12 @@ def answer(event: str, role: str) -> str | None:
 
 def main(argv: list[str]) -> int:
     reason = answer(sys.stdin.read(), argv[0] if argv else "")
+    said = {"hookEventName": "PreToolUse"}
     if reason:
-        decision = {
-            "hookEventName": "PreToolUse",
+        said |= {
             "permissionDecision": "deny",
             "permissionDecisionReason": f"[lean-herdr guard] Refused: {reason}",
         }
-        sys.stdout.write(json.dumps({"hookSpecificOutput": decision}) + "\n")
+    # The hook knows the guard by how this line begins.
+    sys.stdout.write(json.dumps({"hookSpecificOutput": said}) + "\n")
     return 0

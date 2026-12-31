@@ -4,6 +4,7 @@ import io
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -45,6 +46,15 @@ FOR_ALL = [
     ('echo "`git push`"', PUSH),
     ("bash <<EOF\ngit push\nEOF", PUSH),
     ("bash <<< 'git push'", PUSH),
+    # A here-document with a bare end word starts what stands in its text.
+    ("cat <<EOF\nsaid $(git push)\nEOF", PUSH),
+    ("cat <<EOF\n`git push`\nEOF", PUSH),
+    ("cat <<\\\nEOF\n$(git push)\nEOF", PUSH),
+    ("cat '2'<<EOF\n$(git push)\nEOF", PUSH),
+    ("cat <<-EOF\n\tit's $(cd x;\n\tgit push)\n\tEOF", PUSH),
+    ("cat <<A <<'B'\n$(git push)\nA\ntext\nB", PUSH),
+    ('git commit -m "$(cat <<EOF\nx $(git push)\nEOF\n)"', PUSH),
+    ("cat <<EOF\n\\\\$(git push)\nEOF", PUSH),
     ("if true; then git push; fi", PUSH),
     ("f() { git push; }", PUSH),
     ("git 'push'", PUSH),
@@ -89,6 +99,10 @@ FOR_ALL = [
     ("pre-commit uninstall --hook-type pre-push", HOOKS),
     ("uvx pre-commit uninstall", HOOKS),
     ("uv tool run pre-commit uninstall", HOOKS),
+    ("uvx pre-commit@4.0.1 uninstall", HOOKS),
+    ("uvx pre-commit@latest uninstall --hook-type pre-push", HOOKS),
+    ("uv tool run pre-commit@4.0.1 uninstall", HOOKS),
+    ("uvx pre-commit==4.0.1 uninstall", HOOKS),
     ("python -m pre_commit uninstall", HOOKS),
     # Not to be cut, and a refused word in it.
     ("git commit -m 'open; git push", UNREADABLE),
@@ -130,6 +144,23 @@ ALLOWED = [
     "# git push",
     "cat <<'EOF'\ngit push\nEOF",
     "cat > x <<'EOF'\n$(git push) 'open\nEOF",
+    'cat <<"EOF"\n$(git push)\nEOF',
+    "cat <<\\EOF\n`git push`\nEOF",
+    "cat <<E'O'F\n$(git push)\nEOF",
+    "cat <<EOF\ngit push stays with the human, \\$(git push) \\`git push\\`, it's $HOME\nEOF",
+    "cat <<EOF\nbuilt on $(date), $((1 + 2)) files\nEOF",
+    "cat <<'A' <<B\n$(git push)\nA\n$(date)\nB",
+    # What a builder and a reviewer need (review of the guard, o-myatog8b-d04c4c0e).
+    "uv run pytest -q tests/test_guard.py",
+    "uv run ruff check && uv run ruff format --check && uv run ty check",
+    "wt step squash main --stage none --yes",
+    "wt step diff abc1234",
+    "wt remove feat/x --yes",
+    "git stash push -u -m tag",
+    "git merge main",
+    "git commit -m \"$(cat <<'EOF'\nfix: `git push` is $(not) run\nEOF\n)\"",
+    "lean-herdr report done --message 'refuses git push and wt merge'",
+    "uvx pre-commit@4.0.1 run --all-files",
     "wt step diff | grep push",
     "wt step commit --stage none --yes",
     "lean-herdr plan next shop",
@@ -229,11 +260,12 @@ def test_every_way_into_a_shell_is_read(monkeypatch, capsys, text):
         "no json",
     ],
 )
-def test_what_it_lets_through_it_does_not_mention(monkeypatch, capsys, text):
-    """No output, never an `allow`: the role's own permissions still decide."""
+def test_what_it_lets_through_it_answers_without_a_decision(monkeypatch, capsys, text):
+    """Never an `allow`: the role's own permissions still decide. The hook needs the answer."""
     monkeypatch.setattr("sys.stdin", io.StringIO(text))
     assert guard.main([]) == 0
-    assert capsys.readouterr().out == ""
+    said = json.loads(capsys.readouterr().out)
+    assert said == {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
 
 
 def test_an_import_crash_of_the_guard_blocks(monkeypatch, capsys):
@@ -258,21 +290,52 @@ def test_every_claude_role_carries_the_hook(path):
     assert not re.search(entry["matcher"], "mcp__lean-ctx__ctx_read")
     (hook,) = entry["hooks"]
     role = " orchestrator" if path.stem == ORCH else ""
-    assert hook["command"].startswith(f"lean-herdr guard{role} || ")
+    assert hook["command"].startswith(f"out=$(lean-herdr guard{role}) && case $out in ")
+    assert hook["command"].count("lean-herdr guard") == 1, "one process per call"
 
 
-def test_a_missing_lean_herdr_blocks_and_says_what_to_do(tmp_path):
-    """The window in which the hook after a merge reinstalls the tool."""
+def run_hook(bin_dir, stdin, installed=None):
+    """The hook of the builder's file, as Claude Code runs it. `installed` is its `lean-herdr`."""
+    if installed is not None:
+        (bin_dir / "lean-herdr").write_text(f"#!/bin/sh\n{installed}\n", encoding="utf-8")
+        (bin_dir / "lean-herdr").chmod(0o755)
     path = ROOT / LAYOUT["claude/builder.json"]
     hook = json.loads(path.read_text(encoding="utf-8"))["hooks"]["PreToolUse"][0]["hooks"][0]
-    done = subprocess.run(
+    return subprocess.run(
         ["/bin/sh", "-c", hook["command"]],
-        env={"PATH": str(tmp_path)},
+        input=stdin,
+        env={"PATH": str(bin_dir), "PYTHONPATH": str(ROOT)},
         capture_output=True,
         text=True,
         check=False,
     )
-    assert done.returncode == 2
+
+
+def test_the_hook_passes_on_what_the_guard_says(tmp_path):
+    guard_here = f'exec {sys.executable} -m lean_herdr.cli "$@"'
+    passed = run_hook(tmp_path, event("Bash", command="git status"), guard_here)
+    assert (passed.returncode, passed.stderr) == (0, "")
+    assert "permissionDecision" not in json.loads(passed.stdout)["hookSpecificOutput"]
+    stopped = run_hook(tmp_path, event("Bash", command="printf 'a\\n' && git push"), guard_here)
+    assert (stopped.returncode, stopped.stderr) == (0, "")
+    assert json.loads(stopped.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize(
+    "installed",
+    [
+        None,
+        """echo '{"ok": false, "error": "usage_error: unknown verb guard"}'""",
+        ":",
+        "echo crashed >&2; exit 2",
+        """echo '{"hookSpecificOutput": {}}'; exit 1""",
+    ],
+    ids=["missing", "older-than-the-guard", "silent", "crashed", "failed"],
+)
+def test_without_an_answer_of_the_guard_the_hook_blocks_and_says_what_to_do(tmp_path, installed):
+    """The window in which the hook after a merge reinstalls the tool, and an old installation."""
+    done = run_hook(tmp_path, event("Bash", command="git status"), installed)
+    assert (done.returncode, done.stdout) == (2, "")
     for said in (
         "lean-herdr is missing",
         "not mean the command is forbidden",

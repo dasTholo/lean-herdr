@@ -1,7 +1,8 @@
 """Which programs a shell line starts, with their arguments.
 
 Enough of the shell's grammar to tell a command from a text that only talks about it:
-quotes, lists, pipes, redirections, here-documents, `$(…)` and the usual wrappers. No
+quotes, lists, pipes, redirections, here-documents, `$(…)` and the usual wrappers. The text of a
+here-document starts what its `$(…)` and backticks say, unless its end word is quoted. No
 variables, no functions, no aliases. What does not come apart raises ValueError.
 """
 
@@ -94,9 +95,20 @@ class _Line:
                 at += 1
         raise ValueError("open double quote")
 
-    def _heredocs(self, at: int, open_ones: list[tuple[_Part, str, bool]]) -> int:
+    def _expanded(self, text: str) -> None:
+        """Note what the shell starts while it reads `text`, a here-document with a bare end word."""
+        body = _Line.__new__(_Line)
+        body.line, body.parts, body.inner = text, [_Part()], self.inner
+        at = 0
+        while at < len(text):
+            if text[at] == "`" or text.startswith("$(", at):
+                at = body._substitution(at)
+            else:
+                at += 2 if text[at] == "\\" else 1
+
+    def _heredocs(self, at: int, open_ones: list[tuple[_Part, str, bool, bool]]) -> int:
         """The index behind the here-documents that start at `at`."""
-        for part, end_word, tabs in open_ones:
+        for part, end_word, tabs, quoted in open_ones:
             rows: list[str] = []
             while True:
                 if at >= len(self.line):
@@ -109,6 +121,8 @@ class _Line:
                     break
                 rows.append(row)
             part.stdin.append("\n".join(rows))
+            if not quoted:
+                self._expanded(part.stdin[-1])
         open_ones.clear()
         return at
 
@@ -116,10 +130,11 @@ class _Line:
         line, depth = self.line, 0
         text: str | None = None
         operator: str | None = None
-        heredocs: list[tuple[_Part, str, bool]] = []
+        quoted = False  # a part of the word at hand is
+        heredocs: list[tuple[_Part, str, bool, bool]] = []
 
         def end_word() -> None:
-            nonlocal text, operator
+            nonlocal text, operator, quoted
             part = self.parts[-1]
             if text is None:
                 return
@@ -128,11 +143,13 @@ class _Line:
             elif operator == "<<<":
                 part.stdin.append(text)
             elif operator.startswith("<<"):
-                heredocs.append((part, text, operator == "<<-"))
+                heredocs.append((part, text, operator == "<<-", quoted))
             text = operator = None
+            quoted = False
 
         while at < len(line):
             char = line[at]
+            quoted = quoted or (char in "'\"\\" and not line.startswith("\\\n", at))
             if char in " \t":
                 end_word()
                 at += 1
@@ -160,7 +177,7 @@ class _Line:
                 at = len(line) if end < 0 else end
             elif redirection := _REDIRECTION.match(line, at):
                 if char != "&" and text is not None and text.isdigit():
-                    text = None  # the `2` of `2>`
+                    text, quoted = None, False  # the `2` of `2>`
                 end_word()
                 operator = redirection[0]
                 at = redirection.end()
