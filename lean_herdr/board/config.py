@@ -85,7 +85,7 @@ def _types(where: str, table: dict[str, Any]) -> tuple[str, ...]:
     named = isinstance(types, list) and all(
         isinstance(t, str) and _TYPE.fullmatch(t) for t in types
     )
-    if not named or not types or len(set(types)) != len(types):
+    if not named or not types or len({t.casefold() for t in types}) != len(types):
         raise SettingsError(f"{where}.types: {types!r} is no list of different names")
     return tuple(types)
 

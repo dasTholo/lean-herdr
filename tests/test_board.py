@@ -9,7 +9,16 @@ import pytest
 from lean_herdr.board import board as module
 from lean_herdr.board import memory, vaultfs
 from lean_herdr.board.board import run_board
-from lean_herdr.board.columns import ACCEPTANCE, DONE, DROPPED, OPEN, PREPUSH, WORKING, title
+from lean_herdr.board.columns import (
+    ACCEPTANCE,
+    DONE,
+    DROPPED,
+    OPEN,
+    PREPUSH,
+    READY,
+    WORKING,
+    title,
+)
 from lean_herdr.board.overview import AGENTS_TIMEOUT_S
 from lean_herdr.board.runs import RUNS_TIMEOUT_S
 from lean_herdr.board.texts import texts
@@ -302,6 +311,43 @@ def test_a_command_takes_the_send_back_line_away(root, todo, say):
     assert line in todo.read_text(encoding="utf-8")
     assert say("move", "b-1", "working", "--reason", "by hand")["ok"] is True
     assert line not in todo.read_text(encoding="utf-8")
+
+
+def test_a_blocker_a_command_finishes_leaves_the_reason_of_the_same_pass(todo, say):
+    done_when = f"\t- {WORDS['todo']['done_when']} it runs\n"
+    waits = f"- [ ] Next  [id:: b-2]  [dependsOn:: b-1]\n{done_when}"
+    todo.write_text(f"- [ ] First  [id:: b-1]\n{waits}", encoding="utf-8")
+    say("sync")
+    text = todo.read_text(encoding="utf-8")
+    todo.write_text(text.replace("- [ ] Next", "- [>] Next"), encoding="utf-8")
+    assert say("move", "b-1", "done", "--reason", "x")["ok"] is True
+    lack = WORDS["missing"]["depends"].format(ids=f"b-1 ({title(OPEN)})")
+    line = WORDS["line"]["back"].format(column=title(OPEN), missing=lack)
+    assert cards(todo)["b-2"].mark == OPEN and line in todo.read_text(encoding="utf-8")
+    assert say("move", "b-2", "ready", "--reason", "x")["ok"] is True
+    assert line not in todo.read_text(encoding="utf-8")
+
+
+def test_a_card_that_went_to_the_archive_meanwhile_holds_nobody_back(
+    monkeypatch, tmp_path, root, todo
+):
+    """The other notes are read before the runs, and those take seconds."""
+    done_when = f"\t- {WORDS['todo']['done_when']} it runs\n"
+    gone, waits = "- [x] First  [id:: b-1]\n", f"  [id:: b-2]  [dependsOn:: b-1]\n{done_when}"
+    todo.write_text(f"{gone}- [ ] Next{waits}", encoding="utf-8")
+    run_board(root=root)
+    real = module.read_runs
+
+    def slow(*args, **kwargs):
+        todo.write_text(f"- [>] Next{waits}", encoding="utf-8")
+        (tmp_path / "vault/Lean/Archive.md").write_text(gone, encoding="utf-8")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, "read_runs", slow)
+    answer = run_board(root=root)
+    assert answer is not None and answer["moved"] == [
+        {"id": "b-2", "from": title(OPEN), "to": title(READY)}
+    ]
 
 
 def test_show_names_the_run_and_writes_nothing(monkeypatch, root, todo, say):

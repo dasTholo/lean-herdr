@@ -1,4 +1,5 @@
-"""Type, priority and areas of a card: what is read, what is told, and which one comes next."""
+"""Type, priority and areas of a card: how they are read, told, asked for and written, and which card
+comes next."""
 
 import json
 
@@ -32,6 +33,8 @@ def read(monkeypatch, tmp_path, line, table=TABLE):
         ("#teil/b t #teil/a/x #teil/b  [id:: c-6]", Traits(None, NORMAL, ("b", "a/x"))),
         ("see `#typ/bug #teil/a` x#typ/bug #typo/bug #typ  [id:: c-6]", Traits(None, NORMAL, ())),
         ("on `[priority:: high]` and [priority:: low] too  [id:: c-6]", Traits(None, NORMAL, ())),
+        ("t #Typ/Bug #TEIL/Ui #teil/ui  [id:: c-6]", Traits("bug", NORMAL, ("ui",))),
+        ("t #Typ/Bug #typ/bug  [id:: c-6]", Traits("bug", NORMAL, ())),
     ],
 )
 def test_a_card_names_its_traits_on_its_own_line(monkeypatch, tmp_path, line, traits):
@@ -42,6 +45,7 @@ def test_a_card_names_its_traits_on_its_own_line(monkeypatch, tmp_path, line, tr
     ("line", "warning"),
     [
         ("t #typ/foo  [id:: c-6]", "unknown_type: c-6: #typ/foo"),
+        ("t #Typ/Foo  [id:: c-6]", "unknown_type: c-6: #typ/Foo"),
         ("t #typ/bug #typ/docs  [id:: c-6]", "ambiguous_type: c-6: bug, docs"),
         ("t  [id:: c-6]  [priority:: urgent]", "unknown_priority: c-6: urgent"),
         ("t  [id:: c-6]  [priority:: normal]", "unknown_priority: c-6: normal"),
@@ -58,11 +62,11 @@ def test_what_cannot_be_told_is_a_warning_and_counts_for_nothing(
 
 
 def test_the_table_names_the_tags_and_the_types(monkeypatch, tmp_path):
-    table = f'{TABLE}type_tag = "#is"\ntypes = ["idea"]\narea_tag = "#in/part"\n'
+    table = f'{TABLE}type_tag = "#is"\ntypes = ["Idea"]\narea_tag = "#in/part"\n'
     line = "t #is/idea #in/part/ui #typ/bug  [id:: c-6]"
-    assert read(monkeypatch, tmp_path, line, table) == (Traits("idea", NORMAL, ("ui",)), [])
+    assert read(monkeypatch, tmp_path, line, table) == (Traits("Idea", NORMAL, ("ui",)), [])
     paths = board_paths("repo")
-    assert paths is not None and paths.types == ("idea",) != TYPES
+    assert paths is not None and paths.types == ("Idea",) != TYPES
 
 
 @pytest.mark.parametrize(
@@ -70,6 +74,7 @@ def test_the_table_names_the_tags_and_the_types(monkeypatch, tmp_path):
     [
         ("types = []", "types: []"),
         ('types = ["bug", "bug"]', "types: ['bug', 'bug']"),
+        ('types = ["bug", "Bug"]', "types: ['bug', 'Bug']"),
         ('types = ["bug", 1]', "types: ['bug', 1]"),
         ('types = ["a/b"]', "types: ['a/b']"),
         ('types = "bug"', "types: 'bug'"),
@@ -96,6 +101,14 @@ def test_no_answer_carries_a_tag_that_is_read_in_a_title(lean, say):  # noqa: F8
     assert answer["tasks"][0]["title"] == "Fix `#typ/bug` now #own"
     assert answer["archived"][0]["title"] == "Old"
     assert answer["warnings"] == ["unknown_type: a-1: #typ/foo"]
+
+
+def test_show_leaves_the_tags_out_whatever_their_case(lean, capsys):  # noqa: F811
+    line = "- [ ] Fix #Typ/Bug now #teil/ui #own #Branch/dev #lh  [id:: a-1]\n"
+    (lean / "Todo.md").write_text(line, encoding="utf-8")
+    assert module.main(["show", "a-1"]) == 0
+    assert json.loads(capsys.readouterr().out)["title"] == "Fix now #own"
+    assert (lean / "Todo.md").read_text(encoding="utf-8") == line
 
 
 RANKED = """\
@@ -171,6 +184,7 @@ def test_a_circle_hands_its_highest_priority_round_and_ends(lean, say):  # noqa:
     ("argv", "found"),
     [
         (("--type", "bug"), ["a-4", "a-7"]),
+        (("--type", "BUG"), ["a-4", "a-7"]),
         (("--priority", "normal"), ["a-1", "a-3", "a-7", "a-8", "a-9", "b-2"]),
         (("--priority", "highest", "--column", "open", "--type", "bug"), ["a-4"]),
         (("--priority", "low", "--ranked"), ["a-2"]),
@@ -217,6 +231,8 @@ def add(capsys, title, *argv):
         ),
         ("New", ("--priority", "normal"), "New #lh  [id:: a-31]"),
         ("New #typ/docs", ("--type", "docs"), "New #typ/docs #lh  [id:: a-31]"),
+        ("New #Typ/Docs", ("--type", "docs"), "New #Typ/Docs #lh  [id:: a-31]"),
+        ("New", ("--type", "Bug"), "New #typ/bug #lh  [id:: a-31]"),
     ],
 )
 def test_add_writes_tags_before_the_fields(lean, say, capsys, title, argv, line):  # noqa: F811
@@ -240,3 +256,7 @@ def test_add_with_a_wrong_value_makes_no_card(lean, capsys, title, argv, error):
     answer = add(capsys, title, *argv)
     assert answer["ok"] is False and answer["error"].startswith(error)
     assert "New" not in (lean / "Todo.md").read_text(encoding="utf-8")
+    # The human mends the command first: a note nobody can read is told when nothing else is wrong.
+    (lean / "Archive.md").unlink()
+    assert add(capsys, title, *argv)["error"].startswith(error)
+    assert add(capsys, "New")["error"].startswith("ids_unreadable: ")

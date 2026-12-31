@@ -15,7 +15,7 @@ from lean_herdr.board.board import NO_BOARD, all_warnings, look, no_column, run_
 from lean_herdr.board.columns import COLUMNS, DONE, mark_of, title, waiting
 from lean_herdr.board.config import BoardPaths, board_paths
 from lean_herdr.board.overview import all_views
-from lean_herdr.board.ranking import order_key, read_ranks, read_traits, refusal
+from lean_herdr.board.ranking import order_key, own_types, read_ranks, read_traits, refusal
 from lean_herdr.board.todo import Todo, TodoError, task_ids
 from lean_herdr.board.vaultfs import VaultError
 from lean_herdr.orders.orderlog import state_dir
@@ -137,6 +137,8 @@ def list_tasks(
     mark = None if column is None else mark_of(column)
     if column is not None and mark is None:
         return {"ok": False, "error": no_column(column)}
+    if kind is not None:
+        (kind,) = own_types([kind], paths.types)
     refused = refusal(kind, priority, paths.types)
     if refused is not None:
         return {"ok": False, "error": refused}

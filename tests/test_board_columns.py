@@ -1,5 +1,7 @@
 """What a column asks, how a card follows its run, and what a move by hand meets."""
 
+import json
+
 import pytest
 
 from lean_herdr.board.columns import (
@@ -174,6 +176,25 @@ def test_ready_asks_for_done_when_and_every_dependency():
     assert back(OPEN, "").rstrip() not in board.text
     board.drag(READY)
     assert board.settle() == [("b-1", OPEN, READY, HAND)]
+
+
+def test_the_reason_stays_when_the_blocker_is_done_in_the_same_pass():
+    """Gone at once, it would leave a card that jumped back without a word."""
+    done_when = f"{WORDS['todo']['done_when']} it runs"
+    waits = card(OPEN, "b-1", done_when, fields="  [dependsOn:: a-1]")
+    board = Board(waits + card(PREPUSH, "a-1"))
+    board.settle({"a-1": run(PREPUSH)})
+    board.drag(READY)
+    board.settle({"a-1": run(DONE)})
+    lack = WORDS["missing"]["depends"].format(ids=f"a-1 ({title(PREPUSH)})")
+    assert (board.mark(), board.mark("a-1")) == (OPEN, DONE)
+    assert back(OPEN, lack) in board.text
+    board.memory = json.loads(json.dumps(board.memory))
+    board.settle({"a-1": run(DONE)})
+    assert back(OPEN, lack) in board.text, "until the card moves again"
+    board.drag(READY)
+    assert board.settle({"a-1": run(DONE)}) == [("b-1", OPEN, READY, HAND)]
+    assert back(OPEN, lack) not in board.text
 
 
 def test_a_dependency_on_an_open_subtask_still_waits():

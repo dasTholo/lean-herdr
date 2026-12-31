@@ -5,7 +5,7 @@ Pure and read-only: no card's type, priority or area is ever changed here.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from lean_herdr.board.columns import DONE, DROPPED
@@ -23,6 +23,7 @@ class Traits:
     #: None: the card names no type, or none that can be told.
     type: str | None
     priority: str
+    #: In lower case: two spellings are one area.
     areas: tuple[str, ...]
 
 
@@ -34,6 +35,15 @@ def no_type(name: str, types: Sequence[str]) -> str:
 def no_priority(name: str) -> str:
     """The refusal of a priority nobody knows."""
     return f"unknown_priority: {name!r} is none of {', '.join(PRIORITIES)}"
+
+
+def own_types(names: Iterable[str], types: Sequence[str]) -> list[str]:
+    """These types as the board's table spells them, each once. One it does not have stays as it is.
+
+    Obsidian ignores the case of a tag, so `#Typ/Bug` is the type `bug`.
+    """
+    own = {one.casefold(): one for one in types}
+    return list({name.casefold(): own.get(name.casefold(), name) for name in names}.values())
 
 
 def refusal(kind: str | None, priority: str | None, types: Sequence[str]) -> str | None:
@@ -50,7 +60,7 @@ def read_traits(todo: Todo, paths: BoardPaths) -> tuple[dict[str, Traits], list[
     found: dict[str, Traits] = {}
     warnings: list[str] = []
     for card in todo.cards.values():
-        kinds = todo.tag_names(card, paths.type_tag)
+        kinds = own_types(todo.tag_names(card, paths.type_tag), paths.types)
         kind = kinds[0] if len(kinds) == 1 else None
         if len(kinds) > 1:
             warnings.append(f"ambiguous_type: {card.id}: {', '.join(kinds)}")
@@ -63,7 +73,8 @@ def read_traits(todo: Todo, paths: BoardPaths) -> tuple[dict[str, Traits], list[
         elif card.priorities and (priority == NORMAL or priority not in PRIORITIES):
             warnings.append(f"unknown_priority: {card.id}: {priority}")
             priority = NORMAL
-        found[card.id] = Traits(kind, priority, todo.tag_names(card, paths.area_tag))
+        areas = (area.casefold() for area in todo.tag_names(card, paths.area_tag))
+        found[card.id] = Traits(kind, priority, tuple(dict.fromkeys(areas)))
     return found, warnings
 
 

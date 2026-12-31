@@ -38,7 +38,7 @@ from lean_herdr.board.columns import (
 from lean_herdr.board.config import BoardPaths, board_paths
 from lean_herdr.board.ids import VaultIds, vault_ids
 from lean_herdr.board.overview import OrderView, all_views
-from lean_herdr.board.ranking import NORMAL, PRIORITIES, refusal
+from lean_herdr.board.ranking import NORMAL, PRIORITIES, own_types, refusal
 from lean_herdr.board.runs import Runs, read_runs
 from lean_herdr.board.solo import write_solo
 from lean_herdr.board.texts import clean, texts
@@ -190,6 +190,10 @@ def update_todo(
         if old is None:
             raise VaultError(f"todo_missing: {paths.todo}")
         state.todo = Todo(old, elsewhere=state.ids.elsewhere)
+        if state.todo.cards.lost:
+            # The other notes were read before the runs. A card may have gone to one since.
+            state.ids = vault_ids(root.name, paths)
+            state.todo = Todo(old, elsewhere=state.ids.elsewhere)
         state.memory = memory.load(home)
         state.doubled = state.ids.doubled(state.todo)
         unread = set(filter(state.runs.is_unknown, state.todo.cards))
@@ -210,6 +214,7 @@ def update_todo(
                 state.todo,
                 state.memory,
                 state.runs.by_task,
+                state.changes,
                 unknown=unread,
                 doubled=state.doubled,
             )
@@ -285,8 +290,8 @@ def move_card(task_id: str, column: str, reason: str) -> Act:
         if task_id.startswith(DECISION):
             return {"ok": False, "error": f"decision: {task_id} is the human's to move"}
         card = state.todo.cards.get(task_id)
-        if card is None and (refusal := _refusal(state.todo, task_id)):
-            return {"ok": False, "error": refusal}
+        if card is None and (why := _refusal(state.todo, task_id)):
+            return {"ok": False, "error": why}
         if card is None or state.runs.is_unknown(task_id):
             code = "unknown_task" if card is None else "run_unknown"
             return {"ok": False, "error": f"{code}: {task_id}"}
@@ -333,14 +338,14 @@ def add_card(
         paths = state.paths
         # The title may name a type itself: a card must not start with two.
         named = tag_names(name, paths.type_tag)
-        kinds = list(dict.fromkeys([*named, *([kind] if kind is not None else [])]))
+        kinds = own_types([*named, *([kind] if kind is not None else [])], paths.types)
         for one in kinds or [None]:
             refused = refusal(one, priority, paths.types)
             if refused is not None:
                 return {"ok": False, "error": refused}
         if len(kinds) > 1:
             return {"ok": False, "error": f"ambiguous_type: {', '.join(kinds)}"}
-        text = name if named or kind is None else f"{name} {paths.type_tag}/{kind}"
+        text = name if named or kind is None else f"{name} {paths.type_tag}/{kinds[0]}"
         if state.ids.problems:
             # An id in there could be given out twice.
             return {"ok": False, "error": "; ".join(state.ids.problems)}
@@ -369,8 +374,8 @@ def show_card(task_id: str, *, root: Path, runner: Any = subprocess.run) -> dict
     except OSError as exc:
         return {"ok": False, "error": f"todo_unreadable: {exc}"}
     card = todo.cards.get(task_id)
-    if card is None and (refusal := _refusal(todo, task_id)):
-        return {"ok": False, "error": refusal}
+    if card is None and (why := _refusal(todo, task_id)):
+        return {"ok": False, "error": why}
     if card is None or task_id in todo.duplicates:
         code = "unknown_task" if card is None else "duplicate_id"
         return {"ok": False, "error": f"{code}: {task_id}"}

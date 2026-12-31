@@ -52,8 +52,9 @@ class Runs:
 class _Budget:
     """A runner that gives every call what is left of the `limit` they share.
 
-    `expired` stays set from the first call that got no answer in time. The callers take such
-    a call for a missing file or branch, so nothing they conclude after it counts.
+    `expired` stays set from the first call that got no answer in time. Some callers take such a
+    call for a missing file or branch, others for a git that failed: whatever they conclude after it
+    does not count.
     """
 
     def __init__(self, runner: Any, limit: float, now: Callable[[], float]) -> None:

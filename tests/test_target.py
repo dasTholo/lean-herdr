@@ -109,6 +109,9 @@ def test_a_cards_branch_tags(monkeypatch, tmp_path):
         "- [ ] c #branch/p #branch/q  [id:: a-3]\n"
     )
     assert todo.branch_tags("#branch") == {"a-1": ("feat/x",), "a-2": ("y",), "a-3": ("p", "q")}
+    assert Todo("- [ ] a #Branch/Feat/X  [id:: a-1]\n").branch_tags("#branch") == {
+        "a-1": ("Feat/X",)
+    }, "git tells Feat/X from feat/x"
     write_vault(monkeypatch, tmp_path, f'{VAULT}branch_tag = "#into"\n')
     paths = board_paths("repo")
     assert paths is not None and paths.branch_tag == "#into"

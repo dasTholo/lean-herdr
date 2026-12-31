@@ -509,7 +509,9 @@ backticks or double quotes is only quoted and counts for neither; single quotes 
 A card may name one type (`#typ/bug`), any number of areas (`#teil/<name>`) and a priority, the field
 `[priority:: …]` of the Tasks plugin: `highest`, `high`, `medium`, `low` or `lowest`. Without the field it
 is `normal`, between `medium` and `low`. All of them stand on the task's own line, and a code span only
-quotes. A card without a type is fine. `board list` warns of a type that is not in `types`
+quotes. Upper and lower case make no difference in these tags, as in Obsidian: `#Typ/Bug` is the type
+`bug`, and `areas` stand in lower case in every answer. In a branch tag that goes for the part before the
+name alone: git tells `Feat/x` from `feat/x`. A card without a type is fine. `board list` warns of a type that is not in `types`
 (`unknown_type`), of another priority (`unknown_priority`) and of more than one (`ambiguous_type`,
 `ambiguous_priority`); such a card counts as one without a type, or as `normal`. Areas are only read.
 lean-herdr changes none of this on a card that is there, and the titles in its answers leave these tags
@@ -538,9 +540,11 @@ yourself.
 
 A pass runs after each write into the order log, with `plan next`, `dispatch close` and `workspace
 up`, and when a wait ends with `agent_gone`. A card you moved stays if its column asks for nothing
-more. Otherwise it comes back, and a line below it says what is missing. Behind the title of a task that
+more. Otherwise it comes back, and a line below it says what is missing. The line goes once nothing is
+missing any more; if that happened in the pass that sent the card back, it stays until the card's next
+move. Behind the title of a task that
 waits for others stands which ones, each with its column, and how many of all are done (`[waits]` in
-`de.toml`): the first five by id, the rest as a number. The pass keeps it current and takes it away with
+`de.toml`): the first five in the order of `dependsOn`, the rest as a number. The pass keeps it current and takes it away with
 the last open one; a task on `done` or `dropped` has none, and one with a doubled id keeps its line as it
 is. No answer shows it as part of a title, and your own text in parentheses stays. Below a task lean-herdr keeps
 at most four lines of its own: the run, a question, a trouble and that reason. Every other line is
@@ -577,7 +581,7 @@ be read it counts as done, because it may stand there.
 An id belongs to one task in the whole vault, because the Tasks plugin knows no projects: the todos and
 archives of all `[board.…]` tables count. `board add` takes the letters from the section's tasks and the
 next number that is free everywhere. A section without tasks, or with mixed letters, needs `--prefix`.
-`--type` and `--priority` go onto the new card's line; an unknown value makes no card. It
+`--type` and `--priority` go onto the new card's line; an unknown value makes no card. `board add` also
 refuses while one of those notes cannot be read (`ids_unreadable`). A pass warns of an id that is used
 twice (`duplicate_id`) and says so below the task. Until you give one of the two another id, nobody moves
 that task; lean-herdr never changes an id itself.

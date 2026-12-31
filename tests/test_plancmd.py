@@ -254,6 +254,23 @@ def test_next_starts_with_the_plan(tmp_path):
     }
 
 
+def test_next_takes_a_git_that_fails_on_the_target_for_no_missing_plan(tmp_path):
+    """Read as "not merged yet", a merged run would start over."""
+    order(tmp_path, "o-1", "plan", spec="docs/specs/shop-design.md", done="eee1111", target="dev")
+    repo = Repo({f"plan/shop:{PLAN_FILE}": "clean", f"dev:{PLAN_FILE}": "clean"}, {"clean": CLEAN})
+
+    def runner(cmd, **kwargs):
+        if cmd == ["git", "show", f"dev:{PLAN_FILE}"]:
+            return Completed(returncode=128, stderr="fatal: bad object")
+        return repo(cmd, **kwargs)
+
+    answer = next_result(ROOT, SLUG, {}, orders_dir=tmp_path, runner=runner)
+    assert answer == {
+        "ok": False,
+        "error": f"git_failed: cannot read {PLAN_FILE} on dev: fatal: bad object",
+    }
+
+
 def test_next_is_done_once_main_carries_the_plan(tmp_path):
     order(tmp_path, "o-1", "plan", spec="docs/specs/shop-design.md", done="eee1111")
     repo = Repo({f"main:{PLAN_FILE}": "clean"}, {"clean": CLEAN})

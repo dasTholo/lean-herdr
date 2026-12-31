@@ -410,9 +410,12 @@ def untagged(text: str) -> str:
 
 @cache
 def _below(*prefixes: str) -> re.Pattern[str]:
-    """A code span, which only quotes, or a tag `<prefix>/<name>` with the space before it."""
+    """A code span, which only quotes, or a tag `<prefix>/<name>` with the space before it.
+
+    The case of the prefix does not count, as in Obsidian."""
     any_of = "|".join(map(re.escape, prefixes))
-    return re.compile(rf"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|\s*(?<!\S)(?:{any_of})/([\w/-]+)")
+    span = r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)"
+    return re.compile(rf"{span}|\s*(?<!\S)(?:{any_of})/([\w/-]+)", re.IGNORECASE)
 
 
 def tag_names(text: str, prefix: str) -> tuple[str, ...]:
