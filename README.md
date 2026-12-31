@@ -475,9 +475,14 @@ repository, by the name of its directory:
     solo = "Project/Single orders.md"   # written whole by lean-herdr
     tag = "#lh/<name>"                  # optional; without it `#lh`
     branch_tag = "#branch"              # optional; see The work branch
+    type_tag = "#typ"                   # optional; `#typ/bug` on a card is its type
+    types = ["bug", "feature", "deps", "docs", "chore", "research"]    # optional
+    area_tag = "#teil"                  # optional; `#teil/<name>` is an area
 
 The three paths are required, and all of them lie in the vault. `tag` is `#lh` or exactly one level
-below it, `#lh/<name>`: letters, digits, `-` and `_`, and not digits alone. Create the archive note before you
+below it, `#lh/<name>`: letters, digits, `-` and `_`, and not digits alone. The optional keys stand here
+with their defaults. `types` are the types a card may have, and their order ranks the cards. No two of the
+four tags may be the same or lie one below the other. Create the archive note before you
 enter the table; it may be empty. While it is missing, every pass warns (`ids_unreadable`) and `board
 add` refuses. A repository without a table has
 no board, and that is no error. A run names its tasks in the frontmatter of its spec:
@@ -493,6 +498,15 @@ tags and a block link may follow it. A task line that names an id with other tex
 (`id_not_at_end`, with the line number), and neither is a line with two id fields (`ambiguous_id`).
 The answers of a pass warn of both, and `board show` and `board move` refuse such a task. An id in
 backticks or double quotes is only quoted and counts for neither; single quotes do not quote.
+
+A card may name one type (`#typ/bug`), any number of areas (`#teil/<name>`) and a priority, the field
+`[priority:: …]` of the Tasks plugin: `highest`, `high`, `medium`, `low` or `lowest`. Without the field it
+is `normal`, between `medium` and `low`. All of them stand on the task's own line, and a code span only
+quotes. A card without a type is fine. `board list` warns of a type that is not in `types`
+(`unknown_type`), of another priority (`unknown_priority`) and of more than one (`ambiguous_type`,
+`ambiguous_priority`); such a card counts as one without a type, or as `normal`. Areas are only read.
+lean-herdr changes none of this on a card that is there, and the titles in its answers leave these tags
+out, the branch tag too.
 
 | Column | Mark | Asks for | Moved by |
 |---|---|---|---|

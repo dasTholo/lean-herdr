@@ -333,7 +333,7 @@ def show_card(task_id: str, *, root: Path, runner: Any = subprocess.run) -> dict
     if paths is None:
         return {"ok": False, "error": NO_BOARD}
     try:
-        todo = Todo(paths.todo.read_text(encoding="utf-8"))
+        todo = Todo(paths.todo.read_text(encoding="utf-8"), paths.read_tags)
     except OSError as exc:
         return {"ok": False, "error": f"todo_unreadable: {exc}"}
     card = todo.cards.get(task_id)

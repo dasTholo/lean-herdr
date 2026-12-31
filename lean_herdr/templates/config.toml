@@ -106,6 +106,15 @@
 # [workspace]
 # label = "{repo}"     # herdr workspace label; {repo} = directory name, optional
 
+# The board of a repository stands in the vault's config.toml alone, under
+# [board.<repo>] (README, The board in the vault): the notes todo, archive and solo,
+# and optional, with these defaults:
+#   tag = "#lh"
+#   branch_tag = "#branch"
+#   type_tag = "#typ"            # `#typ/bug` on a card is its type
+#   types = ["bug", "feature", "deps", "docs", "chore", "research"]   # in this order
+#   area_tag = "#teil"           # `#teil/<name>` on a card is an area
+
 # What `lean-herdr plan land` may do stands in the vault's config.toml alone, under
 # [land.<repo>] (README, Landing a plan). No agent pushes `main`, even where it is
 # the work branch: with push = true its landing then stops before the merge with

@@ -10,6 +10,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cache
 
 from lean_herdr.board.texts import texts
 
@@ -27,6 +28,7 @@ _ID = re.compile(r"\[id:: *([A-Za-z0-9-]+) *\]")
 _DEPENDS = re.compile(r"\[dependsOn:: *([^\]]*)\]")
 #: A date and nothing else: an archive gives no other text away.
 _COMPLETION = re.compile(r"\[completion:: *(\d{4}-\d{2}-\d{2}) *\]")
+_PRIORITY = re.compile(r"\[priority:: *([^\[\]]*?) *\]")
 #: One `[name:: value]`; the value may hold a wiki link.
 _ONE_FIELD = r"\[[A-Za-z][\w-]*:: *(?:[^\[\]]|\[\[[^\[\]]*\]\])*\]"
 _FIELD = re.compile(rf"\s*{_ONE_FIELD},?")
@@ -64,6 +66,8 @@ class Card:
     by_hand: bool
     #: The day it was done, if the line says so.
     completion: str | None
+    #: The value of every priority field of the line, as it stands there.
+    priorities: tuple[str, ...]
     #: The task's own line, and the first line behind everything indented below it.
     start: int
     end: int
@@ -86,9 +90,13 @@ class _Section:
 
 
 class Todo:
-    """The lines of one note. `cards` is current after every change."""
+    """The lines of one note. `cards` is current after every change.
 
-    def __init__(self, text: str) -> None:
+    `read_tags`: a title leaves out the tags below these, `<tag>/<name>`.
+    """
+
+    def __init__(self, text: str, read_tags: Sequence[str] = ()) -> None:
+        self._read_tags = tuple(read_tags)
         # Each line keeps its own end: a note may mix them.
         parts = _LINE_END.split(text)
         self._lines = parts[::2]
@@ -145,7 +153,7 @@ class Todo:
         return Card(
             id=task_id,
             mark=mark,
-            title=" ".join(untagged(body[:at] + _FIELD.sub("", body[at:])).split()),
+            title=self._title(body[:at] + _FIELD.sub("", body[at:])),
             depends=tuple(filter(None, re.split(r"[,\s]+", depends[1]))) if depends else (),
             done_when=self._behind(words["done_when"], start + 1, end),
             dropped=self._behind(words["dropped"], start + 1, end),
@@ -154,9 +162,15 @@ class Todo:
                 for line in self._lines[start + 1 : end]
             ),
             completion=completion[1] if completion else None,
+            priorities=tuple(_PRIORITY.findall(body, at)),
             start=start,
             end=end,
         )
+
+    def _title(self, text: str) -> str:
+        if self._read_tags:
+            text = _below(*self._read_tags).sub(lambda tag: tag[0] if tag[1] else "", text)
+        return " ".join(untagged(text).split())
 
     def _behind(self, prefix: str, start: int, end: int) -> str:
         """The text of the first line of a block that starts with `- <prefix>`."""
@@ -167,21 +181,15 @@ class Todo:
     # -- changes of one card -------------------------------------------------------
 
     def branch_tags(self, prefix: str) -> dict[str, tuple[str, ...]]:
-        """The branches each card's tags `<prefix>/<branch>` name. A code span only quotes."""
-        tag = re.compile(rf"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|(?<!\S){re.escape(prefix)}/([\w/-]+)")
+        """The branches each card's tags `<prefix>/<branch>` name."""
         return {
-            task_id: tuple(
-                sorted(
-                    {
-                        name
-                        for card in twins
-                        for found in tag.finditer(self._lines[card.start])
-                        if found[2] and (name := found[2].strip("/"))
-                    }
-                )
-            )
+            task_id: tuple(sorted({n for card in twins for n in self.tag_names(card, prefix)}))
             for task_id, twins in self._twins.items()
         }
+
+    def tag_names(self, card: Card, prefix: str) -> tuple[str, ...]:
+        """What the tags `<prefix>/<name>` of a card name, each once, in the line's order."""
+        return tag_names(self._lines[card.start], prefix)
 
     def _line(self, task_id: str) -> str:
         return self._lines[self.cards[task_id].start]
@@ -353,6 +361,19 @@ def _retagged(text: str, tag: str | None) -> str:
 def untagged(text: str) -> str:
     """`text` without any tag of our family. What a code span quotes stays."""
     return _retagged(text, None)
+
+
+@cache
+def _below(*prefixes: str) -> re.Pattern[str]:
+    """A code span, which only quotes, or a tag `<prefix>/<name>` with the space before it."""
+    any_of = "|".join(map(re.escape, prefixes))
+    return re.compile(rf"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|\s*(?<!\S)(?:{any_of})/([\w/-]+)")
+
+
+def tag_names(text: str, prefix: str) -> tuple[str, ...]:
+    """What the tags `<prefix>/<name>` in `text` name, each once. A code span only quotes."""
+    names = (found[2].strip("/") for found in _below(prefix).finditer(text) if found[2])
+    return tuple(dict.fromkeys(filter(None, names)))
 
 
 def _fields_at(body: str) -> int:

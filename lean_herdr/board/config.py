@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from itertools import combinations
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,8 @@ from lean_herdr.board.todo import TAG
 from lean_herdr.board.vaultfs import VaultError, inside
 from lean_herdr.settings import SettingsError, vault_dir, vault_tables
 
-BRANCH_TAG = "#branch"
+BRANCH_TAG, TYPE_TAG, AREA_TAG = "#branch", "#typ", "#teil"
+TYPES = ("bug", "feature", "deps", "docs", "chore", "research")
 
 
 @dataclass(frozen=True)
@@ -24,15 +26,28 @@ class BoardPaths:
     tag: str = TAG
     #: `<branch_tag>/<branch>` on a card names the branch its run is merged into.
     branch_tag: str = BRANCH_TAG
+    #: `<type_tag>/<type>` names what a card is, one of `types`; their order ranks the cards.
+    type_tag: str = TYPE_TAG
+    types: tuple[str, ...] = TYPES
+    #: `<area_tag>/<area>` names a part of the project a card touches.
+    area_tag: str = AREA_TAG
+
+    @property
+    def read_tags(self) -> tuple[str, ...]:
+        """The tags that are read off a card and stand in no title."""
+        return self.branch_tag, self.type_tag, self.area_tag
 
 
 #: The keys every table needs, and those that may stand beside them.
 KEYS = ("todo", "archive", "solo")
-EXTRA = ("tag", "branch_tag")
+EXTRA = ("tag", "branch_tag", "type_tag", "types", "area_tag")
+#: The tags a name stands below, and what they are without a key.
+_READ_TAGS = {"branch_tag": BRANCH_TAG, "type_tag": TYPE_TAG, "area_tag": AREA_TAG}
 #: One level below `#lh` at most: `tag includes #lh` finds every project, `#lh/<name>` one. Digits
 #: alone are no tag to Obsidian.
 _TAG = re.compile(rf"{TAG}(?:/(?=.*[^\d])[\w-]+)?")
-_BRANCH_TAG = re.compile(r"#(?=[^/]*[^\d/])[\w-]+(?:/[\w-]+)*")
+_READ_TAG = re.compile(r"#(?=[^/]*[^\d/])[\w-]+(?:/[\w-]+)*")
+_TYPE = re.compile(r"[\w-]+")
 
 
 def _boards() -> tuple[Path, Path, dict[str, Any]] | None:
@@ -45,6 +60,34 @@ def _boards() -> tuple[Path, Path, dict[str, Any]] | None:
     if not isinstance(boards, dict):
         raise SettingsError(f"{path}: board is not a table, but {type(boards).__name__}")
     return vault, path, boards
+
+
+def _nested(one: str, other: str) -> bool:
+    """Whether two tags are the same or one lies below the other. Obsidian ignores their case."""
+    a, b = f"{one}/".casefold(), f"{other}/".casefold()
+    return a.startswith(b) or b.startswith(a)
+
+
+def _read_tags(where: str, table: dict[str, Any]) -> dict[str, str]:
+    """`branch_tag`, `type_tag` and `area_tag`: a card's tag must never count as two of them."""
+    tags = {key: table.get(key, default) for key, default in _READ_TAGS.items()}
+    for key, tag in tags.items():
+        if not isinstance(tag, str) or not _READ_TAG.fullmatch(tag) or _nested(tag, TAG):
+            raise SettingsError(f"{where}.{key}: {tag!r} is no tag, or one of {TAG}")
+    for (key, tag), (other, second) in combinations(tags.items(), 2):
+        if _nested(tag, second):
+            raise SettingsError(f"{where}.{other}: {second!r} and {key} {tag!r} overlap")
+    return tags
+
+
+def _types(where: str, table: dict[str, Any]) -> tuple[str, ...]:
+    types = table.get("types", list(TYPES))
+    named = isinstance(types, list) and all(
+        isinstance(t, str) and _TYPE.fullmatch(t) for t in types
+    )
+    if not named or not types or len(set(types)) != len(types):
+        raise SettingsError(f"{where}.types: {types!r} is no list of different names")
+    return tuple(types)
 
 
 def _paths(vault: Path, path: Path, repo: str, table: object) -> BoardPaths:
@@ -60,14 +103,11 @@ def _paths(vault: Path, path: Path, repo: str, table: object) -> BoardPaths:
     tag = table.get("tag", TAG)
     if not isinstance(tag, str) or not _TAG.fullmatch(tag):
         raise SettingsError(f"{path}: board.{repo}.tag: {tag!r} is neither {TAG} nor {TAG}/<name>")
-    branch_tag = table.get("branch_tag", BRANCH_TAG)
-    of_family = isinstance(branch_tag, str) and f"{branch_tag}/".startswith(f"{TAG}/")
-    if not isinstance(branch_tag, str) or not _BRANCH_TAG.fullmatch(branch_tag) or of_family:
-        raise SettingsError(
-            f"{path}: board.{repo}.branch_tag: {branch_tag!r} is no tag, or one of {TAG}"
-        )
+    where = f"{path}: board.{repo}"
+    tags, types = _read_tags(where, table), _types(where, table)
     found = {key: inside(vault, "", value.split("/")) for key, value in notes.items()}
-    return BoardPaths(**found, tag=tag, branch_tag=branch_tag)
+    notes_of = (found["todo"], found["archive"], found["solo"])
+    return BoardPaths(*notes_of, tag=tag, types=types, **tags)
 
 
 def board_paths(repo: str) -> BoardPaths | None:

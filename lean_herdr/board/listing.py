@@ -13,8 +13,9 @@ from typing import Any
 
 from lean_herdr.board.board import NO_BOARD, Pass, all_warnings, look, no_column, run_json, told
 from lean_herdr.board.columns import COLUMNS, mark_of, title, waiting
-from lean_herdr.board.config import board_paths
+from lean_herdr.board.config import BoardPaths, board_paths
 from lean_herdr.board.overview import all_views
+from lean_herdr.board.ranking import read_traits
 from lean_herdr.board.todo import Todo, TodoError, ids_in, task_ids
 from lean_herdr.board.vaultfs import VaultError
 from lean_herdr.orders.orderlog import state_dir
@@ -23,10 +24,10 @@ from lean_herdr.orders.orderlog import state_dir
 Steps = Mapping[str, Sequence[str]]
 
 
-def _note(name: str, path: Path) -> Todo:
+def _note(name: str, path: Path, paths: BoardPaths) -> Todo:
     """A note of the board. The error names no text of it: a decoding error would quote some."""
     try:
-        return Todo(path.read_text(encoding="utf-8"))
+        return Todo(path.read_text(encoding="utf-8"), paths.read_tags)
     except (OSError, UnicodeError) as exc:
         raise VaultError(f"{name}_unreadable: {type(exc).__name__}") from exc
 
@@ -128,7 +129,7 @@ def list_tasks(
     paths = board_paths(root.name)
     if paths is None:
         return {"ok": False, "error": NO_BOARD}
-    todo = _note("todo", paths.todo)
+    todo = _note("todo", paths.todo, paths)
     mark = None if column is None else mark_of(column)
     if column is not None and mark is None:
         return {"ok": False, "error": no_column(column)}
@@ -136,10 +137,11 @@ def list_tasks(
         cards = list(todo.cards.values()) if section is None else todo.inside(section)
     except TodoError as exc:
         return {"ok": False, "error": str(exc)}
-    archived = _note("archive", paths.archive).cards.values() if archive else ()
+    archived = _note("archive", paths.archive, paths).cards.values() if archive else ()
 
     state = look(paths, all_views(orders_dir=state_dir(root)), root=root, runner=runner)
     state.todo, state.doubled = todo, state.ids.doubled(todo)
+    unclear = read_traits(todo, paths)[1]
     waits = _waits(todo)
     blocks = _blocks(waits)
     counts = dict.fromkeys(map(title, COLUMNS.values()), 0)
@@ -169,5 +171,5 @@ def list_tasks(
             {"id": card.id, "title": card.title, "done": card.completion} for card in archived
         ]
     cycles = [f"dependency_cycle: {' -> '.join(way)}" for way in _cycles(waits, blocks)]
-    warnings = told([*cycles, *all_warnings(state, None), *_unknown(state)])
+    warnings = told([*cycles, *all_warnings(state, None), *_unknown(state), *unclear])
     return {**answer, **({"warnings": warnings} if warnings else {})}
