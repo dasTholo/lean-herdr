@@ -393,7 +393,11 @@ report still succeeds. A plan run reads them:
 The state of every order at once, a damaged one beside the others, is one JSON line. It writes
 nothing:
 
-    lean-herdr overview
+    lean-herdr overview [--run <slug> | --task o-…]
+
+`--run` shows the orders of one plan run, `--task` one order; without a hit the answer is the error
+`run_not_found` or `task_not_found` with the value. Nobody can tell the run of a damaged order: with
+`--run`, `damaged` names those.
 
 Nothing removes an order. A non-terminal one left lying is the evidence
 that a run broke off; `cancel` closes it. In a plan an order canceled before its worker started it
@@ -420,6 +424,12 @@ Every new event starts the silence anew, a progress note (`lean-herdr report not
 call in the background covers an order under Claude Code. With `--timeout-ms` the call lasts at most
 that long, neither limit applies and the answer carries no `reason`: split a long wait into pieces
 this way when the shell tool caps its timeout, as the orchestrator does under opencode.
+
+`no_reply` tells how far the worker got: `last_note_age_min`, the text of that note as `last_note`
+(one line, at most 300 characters) and what herdr says of its agent as `agent_status`; each is
+`null` when there is nothing to say. When the note names something the worker waits for and its
+agent works or is ready, the orchestrator waits again, at most three times in a row; otherwise it
+escalates and names both.
 
 A task's commit message reaches the commit through `.lean-ctx/lean-herdr/.tmp-commit-hint`: the
 builder writes it right before `wt step commit`, and `lean-herdr llm generate` takes it as the

@@ -28,7 +28,7 @@ from lean_herdr.orders.orders import (
     Order,
     addenda_lines,
     fold,
-    last_note_at,
+    last_note,
     message_from,
 )
 from lean_herdr.settings import AwaitSettings, LlmSettings, RoleSettings
@@ -39,6 +39,9 @@ POLL_INTERVAL_S = 1.0
 
 #: `agent_gone` after this many answered rounds in a row without the worker (spec A 4).
 GONE_ROUNDS = 2
+
+#: The longest text of a note `no_reply` carries.
+NOTE_MAX = 300
 
 #: At most one ring per wait call, none for an order its worker already took up.
 #: The payload lives in the order log.
@@ -159,10 +162,17 @@ def _result_for_state(order: Order) -> dict[str, Any] | None:
     return None
 
 
-def _note_age_min(events: list[Event], wall_now: float) -> int | None:
+def _note_age_min(note: Event | None, wall_now: float) -> int | None:
     """Whole minutes since the order's newest note -- None without one (spec A)."""
-    stamp = parse_time(last_note_at(events))
+    stamp = None if note is None else parse_time(note.at)
     return None if stamp is None else int((wall_now - stamp.timestamp()) // 60)
+
+
+def _note_text(note: Event | None) -> str | None:
+    """What the note says, on one line of at most `NOTE_MAX` characters."""
+    line = "" if note is None else " ".join(note.message.split())
+    line = line if len(line) <= NOTE_MAX else line[: NOTE_MAX - 1].rstrip() + "…"
+    return line or None
 
 
 def _wait_end(
@@ -230,7 +240,9 @@ def await_task(
     order, or after `max_wait_min` in all, and `no_reply` names which one as `reason`. The
     silence counts from the start of this call, on the monotonic clock: neither a suspended
     machine nor a note from before the call ends it early. `no_reply` and `agent_error`
-    carry `last_note_age_min`, None when the worker wrote none.
+    carry `last_note_age_min`, None when the worker wrote none; `no_reply` also carries
+    the text of that note as `last_note` and what herdr says of the agent as
+    `agent_status`, None when it says nothing.
     """
     derived = agent_name(req.role, req.worktree, settings=settings)
     name = derived
@@ -375,7 +387,8 @@ def await_task(
         # No state change before the deadline. The truth lives in the session
         # store, not in the lifecycle (H1): a crashed worker leaves the task
         # sitting on `created` or `working`.
-        note = {"last_note_age_min": _note_age_min(events, wall())}
+        newest_note = last_note(events)
+        note: dict[str, Any] = {"last_note_age_min": _note_age_min(newest_note, wall())}
         listing, worker = herdr.agent_list(), _worker_root(req.worktree, herdr=herdr, root=root)
         error = opencode.last_error(
             herdr, req.kind, name, listing, worker, role=req.role, rang_at=rang_at
@@ -386,6 +399,11 @@ def await_task(
                     False, req.task_id, state=state, error=f"agent_error: {error}", **note
                 )
             )
+        entry = next((a for a in listing if a.get("name") == name), {})
+        note |= {
+            "last_note": _note_text(newest_note),
+            "agent_status": entry.get("agent_status") or None,
+        }
         return (
             result := order_result(
                 False, req.task_id, state=state, error="no_reply", **note, **reason

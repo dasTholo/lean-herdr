@@ -1538,6 +1538,25 @@ def test_silence_ends_the_wait_after_note_max_age_min(herdr, tmp_path):
     assert (result["ok"], result["error"]) == (False, "no_reply")
     assert result["reason"] == "silent"
     assert result["last_note_age_min"] is None
+    assert result["last_note"] is None and result["agent_status"] is None
+
+
+def test_no_reply_says_what_the_worker_was_on_and_what_herdr_says_of_it(herdr, tmp_path):
+    _, proc = herdr
+    agents = [{"name": "orch", "agent_status": "idle"}, {"name": WORKER, "agent_status": "working"}]
+    proc.replies[("agent", "list")] = {"result": {"agents": agents}}
+    result, _ = noted_wait(herdr, tmp_path, notes=(60,), old_note=3600, timeout_ms=None)
+    assert (result["error"], result["last_note"]) == ("no_reply", "still at it"), "the newest"
+    assert result["agent_status"] == "working"
+
+
+def test_the_note_is_one_line_of_300_characters_at_most(herdr, tmp_path):
+    long = "waiting for\n  the gate " + "x" * 400
+    clock = iter([0.0, 0.0, 99.0])
+    events = (created(), ("working", WORKER, {}), ("note", WORKER, {"message": long}))
+    result = wait(herdr, tmp_path, *events, timeout_ms=1_000, now=lambda: next(clock))
+    assert result["last_note"].startswith("waiting for the gate xx")
+    assert len(result["last_note"]) == 300 and result["last_note"].endswith("…")
 
 
 def test_a_note_just_before_the_limit_starts_the_silence_anew(herdr, tmp_path):
@@ -1612,3 +1631,4 @@ def test_a_session_error_beats_no_reply_at_both_limits(
     assert result["error"] == "agent_error: APIError: 401"
     assert "last_note_age_min" in result
     assert "reason" not in result
+    assert "last_note" not in result and "agent_status" not in result

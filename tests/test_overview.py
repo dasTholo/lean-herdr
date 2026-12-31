@@ -148,10 +148,50 @@ def test_a_marker_of_another_repository_is_still_a_mismatch(monkeypatch, root):
         overview(root=root, herdr=silent_herdr(monkeypatch))
 
 
-def test_main_prints_one_line_and_takes_no_arguments(monkeypatch, capsys, root):
+@pytest.fixture
+def cli(monkeypatch, capsys, root):
     monkeypatch.setattr("shutil.which", which_stub(False))
     monkeypatch.setattr(module, "canonical_root", lambda: root)
-    assert module.main([]) == 0
-    assert json.loads(capsys.readouterr().out)["ok"] is True
-    assert module.main(["--all"]) == 0
-    assert json.loads(capsys.readouterr().out)["error"].startswith("usage_error: ")
+
+    def run(*argv):
+        assert module.main(list(argv)) == 0
+        return json.loads(capsys.readouterr().out)
+
+    return run
+
+
+def test_main_prints_one_line_and_refuses_what_it_does_not_know(cli):
+    assert cli() == {"ok": True, "repo": "repo", "orders": []}
+    for argv in (["--all"], ["--run"], ["--run", "x", "--task", "o-1"]):
+        assert cli(*argv)["error"].startswith("usage_error: ")
+
+
+def test_run_and_task_show_only_that(cli, root):
+    created(root, "o-1", plan="x", step="plan")
+    created(root, "o-2", plan="y", step="plan")
+    created(root, "o-3", plan="x", step="implement")
+    created(root, "o-4")
+    for argv, found in (
+        ([], ["o-4", "o-3", "o-2", "o-1"]),
+        (["--run", "x"], ["o-3", "o-1"]),
+        (["--task", "o-4"], ["o-4"]),
+    ):
+        answer = cli(*argv)
+        assert answer["ok"] is True and "damaged" not in answer
+        assert [row["task_id"] for row in answer["orders"]] == found
+
+
+def test_a_run_or_a_task_nobody_knows_is_an_error_that_names_it(cli, root):
+    created(root, "o-1", plan="x", step="plan")
+    assert cli("--run", "z") == {"ok": False, "repo": "repo", "error": "run_not_found: z"}
+    assert cli("--task", "o-9") == {"ok": False, "repo": "repo", "error": "task_not_found: o-9"}
+
+
+def test_a_damaged_order_is_named_beside_the_run_it_may_belong_to(cli, root):
+    created(root, "o-1", plan="x", step="plan")
+    created(root, "o-2", plan="x", step="plan")
+    (path,) = (state_dir(root) / "o-1" / "events").glob("*.json")
+    path.write_bytes(path.read_bytes() + b" ")
+    answer = cli("--run", "x")
+    assert [row["task_id"] for row in answer["orders"]] == ["o-2"] and answer["damaged"] == ["o-1"]
+    assert cli("--task", "o-1")["orders"][0]["error"].startswith("chain_broken")

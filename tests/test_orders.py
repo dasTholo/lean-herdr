@@ -9,7 +9,7 @@ from lean_herdr.orders.orders import (
     Order,
     fold,
     is_terminal,
-    last_note_at,
+    last_note,
     message_from,
     newest_open,
 )
@@ -229,5 +229,5 @@ def test_a_note_changes_neither_the_state_nor_the_messages():
 def test_the_newest_note_is_found_by_its_time():
     first = event(NOTE_KIND, seq=2, message="a")
     later = replace(event(NOTE_KIND, seq=3, message="b"), at="2026-09-03T07:22:04Z")
-    assert last_note_at([created(), first, later]) == "2026-09-03T07:22:04Z"
-    assert last_note_at([created(), event("working", seq=2)]) is None
+    assert last_note([created(), first, later]) == later
+    assert last_note([created(), event("working", seq=2)]) is None

@@ -1,11 +1,14 @@
 """`lean-herdr overview`: every order of the project in one JSON line. Writes nothing.
 
+`--run <slug>` and `--task <id>` show only the orders of this run, or only this order.
+
 The rows are also what the vault's board is made of, so the command and the board cannot
 disagree about an order.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from dataclasses import dataclass, replace
@@ -24,7 +27,7 @@ from lean_herdr.orders.orderlog import (
 )
 from lean_herdr.orders.orders import Order, fold
 from lean_herdr.workers.awaiting import order_verdict
-from lean_herdr.workers.dispatch import raw_agent_list
+from lean_herdr.workers.dispatch import UsageError, _Parser, raw_agent_list
 
 #: `agent list` is local and fast; a hung herdr must not hold up a report.
 AGENTS_TIMEOUT_S = 2.0
@@ -128,19 +131,43 @@ def _orders_dir(root: Path) -> Path:
     return state_dir(root) if named else home / "orders"
 
 
-def overview(*, root: Path, herdr: Herdr | None = None) -> dict[str, Any]:
-    views = all_views(orders_dir=_orders_dir(root), herdr=herdr)
-    return {"ok": True, "repo": root.name, "orders": [view.row for view in views]}
+def overview(
+    *, root: Path, herdr: Herdr | None = None, run: str | None = None, task: str | None = None
+) -> dict[str, Any]:
+    """Every order, or only those of `run`, or only `task`. A filter without a hit is an error.
+
+    Nobody can say which run a damaged order belongs to: with `run`, `damaged` names those.
+    """
+    rows = [view.row for view in all_views(orders_dir=_orders_dir(root), herdr=herdr)]
+    answer: dict[str, Any] = {"ok": True, "repo": root.name}
+    if run is not None:
+        damaged = [row["task_id"] for row in rows if "error" in row]
+        answer |= {"damaged": damaged} if damaged else {}
+        rows = [row for row in rows if row["run"] == run]
+    elif task is not None:
+        rows = [row for row in rows if row["task_id"] == task]
+    if not rows and (run is not None or task is not None):
+        missing = f"run_not_found: {run}" if run is not None else f"task_not_found: {task}"
+        return {**answer, "ok": False, "error": missing}
+    return {**answer, "orders": rows}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = _Parser(prog="lean-herdr overview", description="Every order of the project.")
+    only = p.add_mutually_exclusive_group()
+    only.add_argument("--run", metavar="SLUG", help="only the orders of this plan run")
+    only.add_argument("--task", metavar="ID", help="only this order")
+    return p
 
 
 def main(argv: list[str] | None = None) -> int:
     """Output: one JSON line on stdout. Exit ALWAYS 0."""
     result: dict[str, Any]
     try:
-        if argv:
-            result = {"ok": False, "error": f"usage_error: overview takes no arguments: {argv}"}
-        else:
-            result = overview(root=canonical_root())
+        args = build_parser().parse_args(argv)
+        result = overview(root=canonical_root(), run=args.run, task=args.task)
+    except UsageError as exc:
+        result = {"ok": False, "error": f"usage_error: {exc}"}
     except (OrderLogError, BusError) as exc:
         result = {"ok": False, "error": str(exc)}
     except Exception as exc:  # noqa: BLE001 -- never abort the caller

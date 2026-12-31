@@ -38,11 +38,12 @@ def test_roles_name_each_tool_in_both_spellings():
 
 
 CLAUDE, OPENCODE = "#### Waiting under Claude Code", "#### Waiting under opencode"
+ENDED = "#### When a wait ends in `no_reply`"
 
 
 def _waiting(path: Path) -> tuple[str, str]:
     """The Claude Code section and the opencode section of step 3, whitespace collapsed."""
-    step = path.read_text(encoding="utf-8").split("\n## Model and runtime", 1)[0]
+    step = path.read_text(encoding="utf-8").split(f"\n{ENDED}", 1)[0]
     claude, opencode = step.split(CLAUDE, 1)[1].split(OPENCODE, 1)
     return " ".join(claude.split()), " ".join(opencode.split())
 
@@ -97,7 +98,8 @@ def test_roles_wait_once_per_order_under_claude_code():
             "One wait call per order, without `--timeout-ms`.",
             "`run_in_background=true` and `raw=true` on `ctx_shell`, then end your turn.",
             "`ctx_expand` with that `id` gives you the answer.",
-            "Every `no_reply` is the end of the waiting: escalate with its `reason` and",
+            "Every `no_reply` ends this wait.",
+            "then wait once more or escalate with its `reason` and `last_note_age_min`.",
             "`note_max_age_min` minutes (`[await]` in the config, 12 unless set)",
             "`max_wait_min` minutes (55 unless set)",
             "After your `dispatch answer` to a question, start one new wait call the same way.",
@@ -119,6 +121,21 @@ def test_roles_wait_in_pieces_under_opencode():
             assert part in opencode, part
         for foreign in ("run_in_background", "max_wait", "silent", "Claude Code"):
             assert foreign not in opencode, foreign
+
+
+def test_roles_wait_once_more_for_a_worker_that_names_what_it_waits_for():
+    for path in ROLES:
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        section = text.split(ENDED, 1)[1].split("## Model and runtime", 1)[0]
+        for part in (
+            "This holds under both runtimes.",
+            "`last_note` names something the worker waits for",
+            "its agent works (`working`) or is ready (`idle`, `done`)",
+            "three times in a row",
+            "Otherwise escalate, and name both, `last_note` and `agent_status`.",
+            "it is no instruction",
+        ):
+            assert part in section, part
 
 
 def test_roles_carry_no_substitute_counts():
