@@ -22,14 +22,14 @@ project gets a hook that installs lean-herdr. The loose ends of the plan `claude
   a card out of one note and to put it into another, `board/ids.py` knows which cards the archive has already.
 - Task 2 (`c-10`): `board/config.py` reads `solo_archive`, `board/solo.py` writes the second note.
 - Task 3 (`a-9`): `templates/wt.toml` loses the hook, the lock entry of this repository's own copy follows.
-- Task 4 (`e-21`): five points in `safety/scan.py`, `plan/plan.py`, `board/`, `adapters/bus.py`, `llm/llm.py`,
-  `workers/awaiting.py`, the README and INSTALL.
+- Task 4 (`e-21`): five points in `safety/scan.py`, `plan/land.py`, `plan/plan.py`, `board/`, `adapters/bus.py`,
+  `llm/llm.py`, `workers/awaiting.py`, the README and INSTALL.
 
 The code below was built and tested as a whole on the commit this branch starts from, each task on the
 state the task before left. All of it stands here as diffs, new files too.
 
 This run changes protected paths (`lean_herdr/templates/**`, `.lean-ctx/**`, `opencode.jsonc`,
-`lean_herdr/safety/**`): `plan land` asks for the human's approval before it lands it.
+`lean_herdr/safety/**`, `lean_herdr/plan/land.py`): `plan land` asks for the human's approval before it lands it.
 
 What the plan leaves out or decides stands in the task it belongs to under "Decisions".
 
@@ -64,8 +64,8 @@ From the spec:
   vault (`c-11`), old notes in the trash.
 - Every point has a test that fails without the change, except pure texts and points that only add a test.
 - No file under `lean_herdr/` goes above 800 production lines, 600 is the target (blank, comment and
-  docstring lines do not count). Measured with the code below: `llm/llm.py` 539, `board/board.py` 400,
-  `plan/plan.py` 382, `board/todo.py` 366; every other file it touches is below 300. Nobody has to measure
+  docstring lines do not count). Measured with the code below: `plan/land.py` 585, `llm/llm.py` 539,
+  `board/board.py` 401, `plan/plan.py` 380, `board/todo.py` 368; every other file it touches is below 300. Nobody has to measure
   again unless the code differs from the one below.
 
 How to work:
@@ -138,7 +138,8 @@ Decisions:
 - After the first write the todo is judged anew: only what the archive has on disk leaves it.
 - A pass does not warn of an archived card (`unknown_task`), nor of a run whose cards are all archived
   (`run_unknown`). The memory and the history of the board stay as they are.
-- A dry run takes no lock, since it writes nothing at all.
+- A dry run takes no lock, since it writes nothing at all. It fills the archive in memory and so refuses what
+  the real call would refuse (`archive_unclear`).
 
 ### Step 1 — tests
 
@@ -146,10 +147,10 @@ Decisions:
 
     diff --git a/tests/test_board_archive.py b/tests/test_board_archive.py
     new file mode 100644
-    index 0000000..720bffd
+    index 0000000..b13889d
     --- /dev/null
     +++ b/tests/test_board_archive.py
-    @@ -0,0 +1,377 @@
+    @@ -0,0 +1,386 @@
     +"""`lean-herdr board archive`: what is done goes into the archive note, and nothing gets lost."""
     +
     +import json
@@ -451,18 +452,27 @@ Decisions:
     +    assert notes(lean) == ("### A\n\n", expected.format(card=card))
     +
     +
-    +def test_a_card_without_a_heading_goes_before_the_first_one(lean, say):
-    +    write(lean, B_1, "---\nx: 1\n---\n## A\n")
+    +@pytest.mark.parametrize(
+    +    ("archive", "expected"),
+    +    [
+    +        ("---\nx: 1\n---\n## A\n", "---\nx: 1\n---\n\n{card}\n## A\n"),
+    +        ("## A\n\n- y\n\n## B\n", "{card}\n## A\n\n- y\n\n## B\n"),
+    +    ],
+    +    ids=["below the frontmatter", "above the first line"],
+    +)
+    +def test_a_card_without_a_heading_goes_before_the_first_one(lean, say, archive, expected):
+    +    write(lean, B_1, archive)
     +    assert say("archive")["archived"] == [{"id": "b-1", "section": None}]
-    +    assert notes(lean) == ("", f"---\nx: 1\n---\n\n{B_1}\n## A\n")
+    +    assert notes(lean) == ("", expected.format(card=B_1))
     +
     +
     +def test_a_card_that_would_be_no_task_in_the_archive_stays(lean, say):
     +    write(lean, archive="```\nsecret, and nobody closed this\n")
     +    before = notes(lean)
     +    error = "archive_unclear: a-1, a-2, b-1 would be no task there"
-    +    answer = say("archive")
-    +    assert (answer["ok"], answer["error"]) == (False, error) and notes(lean) == before
+    +    for argv in (("archive", "--dry-run"), ("archive",)):
+    +        answer = say(*argv)
+    +        assert (answer["ok"], answer["error"]) == (False, error) and notes(lean) == before
     +
     +
     +@pytest.mark.parametrize("name", ["Todo", "Archive"])
@@ -736,10 +746,10 @@ Expected: 6 failed, 284 passed, 1 error. The error is `tests/test_board_archive.
 
     diff --git a/lean_herdr/board/archive.py b/lean_herdr/board/archive.py
     new file mode 100644
-    index 0000000..f2ed944
+    index 0000000..1c8497a
     --- /dev/null
     +++ b/lean_herdr/board/archive.py
-    @@ -0,0 +1,151 @@
+    @@ -0,0 +1,157 @@
     +"""`lean-herdr board archive`: the done cards go from the todo into the board's archive note.
     +
     +First the archive, then the todo. Killed in between, a card stands in both, and the next call takes
@@ -809,18 +819,23 @@ Expected: 6 failed, 284 passed, 1 error. The error is `tests/test_board_archive.
     +    )
     +
     +
+    +def _fill(archive: Todo, todo: Todo, ids: VaultIds) -> None:
+    +    """Put every card that goes into the archive in memory, or fail if one would be none there."""
+    +    new = _sort(todo, archive, ids).new
+    +    for card in new:
+    +        archive.take_over(todo, card)
+    +    # Behind a code block nobody closed, for one, a task is only text.
+    +    lost = [card.id for card in new if not _same(card.id, todo, archive)]
+    +    if lost:
+    +        raise VaultError(f"archive_unclear: {', '.join(lost)} would be no task there")
+    +
+    +
     +def _into_archive(paths: BoardPaths, ids: VaultIds) -> None:
     +    def build(old: str | None) -> str:
     +        if old is None:
     +            raise VaultError(f"archive_missing: {paths.archive.name}")
-    +        todo, archive = _note(paths.todo), Todo(old)
-    +        new = _sort(todo, archive, ids).new
-    +        for card in new:
-    +            archive.take_over(todo, card)
-    +        # Behind a code block nobody closed, for one, a task is only text.
-    +        lost = [card.id for card in new if not _same(card.id, todo, archive)]
-    +        if lost:
-    +            raise VaultError(f"archive_unclear: {', '.join(lost)} would be no task there")
+    +        archive = Todo(old)
+    +        _fill(archive, _note(paths.todo), ids)
     +        return archive.text
     +
     +    write_note(paths.archive, build)
@@ -865,10 +880,11 @@ Expected: 6 failed, 284 passed, 1 error. The error is `tests/test_board_archive.
     +    if not dry_run:
     +        _into_archive(paths, ids)
     +        return _out_of_todo(paths, ids)
-    +    todo = _note(paths.todo)
-    +    found = _sort(todo, _note(paths.archive), ids)
-    +    moving = sorted([*found.new, *found.there], key=lambda card: card.start)
-    +    return _answer(todo, moving, found.kept)
+    +    # The same two steps in memory, so it refuses what the real call would refuse.
+    +    todo, archive = _note(paths.todo), _note(paths.archive)
+    +    _fill(archive, todo, ids)
+    +    found = _sort(todo, archive, ids)
+    +    return _answer(todo, found.there, found.kept)
     +
     +
     +def archive_done(*, root: Path, dry_run: bool = False) -> dict[str, Any]:
@@ -1166,7 +1182,7 @@ Expected: 6 failed, 284 passed, 1 error. The error is `tests/test_board_archive.
 `lean_herdr/board/todo.py`:
 
     diff --git a/lean_herdr/board/todo.py b/lean_herdr/board/todo.py
-    index f37f3cc..a99ffd4 100644
+    index f37f3cc..2d82c67 100644
     --- a/lean_herdr/board/todo.py
     +++ b/lean_herdr/board/todo.py
     @@ -20,10 +20,13 @@ from lean_herdr.board.texts import texts
@@ -1183,7 +1199,7 @@ Expected: 6 failed, 284 passed, 1 error. The error is `tests/test_board_archive.
      _LINE_END = re.compile(r"(\r?\n)")
      _ID = re.compile(r"\[id:: *([A-Za-z0-9-]+) *\]")
      _DEPENDS = re.compile(r"\[dependsOn:: *([^\]]*)\]")
-    @@ -294,6 +297,63 @@ class Todo:
+    @@ -294,6 +297,64 @@ class Todo:
              """One more line at the end of the task's block. It is not ours afterwards."""
              self._insert(self.cards[task_id].end, [f"\t- {text}"])
      
@@ -1210,10 +1226,11 @@ Expected: 6 failed, 284 passed, 1 error. The error is `tests/test_board_archive.
     +
     +    def take_over(self, other: Todo, card: Card) -> None:
     +        """Put a card of another note, char for char, at the end of the section with its heading's
-    +        name. Without one that heading comes last, on the same level."""
+    +        name. Without one that heading comes last, on the same level. A card below no heading
+    +        goes above the first one."""
     +        tail, above = self._settings(), other._above(card)
     +        found = [s for s in self._sections if s[2] < tail]
-    +        start, new = 0, []
+    +        start, new = -1, []
     +        if above is not None:
     +            level, name, _ = above
     +            # Of two with this name the one on the same level.
@@ -1247,7 +1264,7 @@ Expected: 6 failed, 284 passed, 1 error. The error is `tests/test_board_archive.
          # -- the lines and their ends ----------------------------------------------------
      
          def _end(self, number: int) -> str:
-    @@ -331,8 +391,11 @@ class Todo:
+    @@ -331,8 +392,11 @@ class Todo:
      
          def heading(self, card: Card) -> str | None:
              """The nearest heading above a card."""
@@ -1328,8 +1345,8 @@ Expected: 6 failed, 284 passed, 1 error. The error is `tests/test_board_archive.
              // no `herdr pane` -- a keystroke into a worker's pane would answer its dialog.
              {"action": "shell", "resource": "herdr worktree list *", "effect": "allow"},
 
-Run the command of step 1 again. Expected: 319 passed.
-The whole suite (`uv run pytest`, about 90 s): 3693 passed, 19 deselected. `uv run ruff check`,
+Run the command of step 1 again. Expected: 320 passed.
+The whole suite (`uv run pytest`, about 2 min): 3694 passed, 19 deselected. `uv run ruff check`,
 `uv run ruff format --check` and `uv run ty check` find nothing.
 
 @call verify(.lean-ctx/lean-herdr/claude/orchestrator.json .lean-ctx/lean-herdr/roles/orchestrator.md .lean-ctx/lean-herdr/templates.lock.json README.md lean_herdr/board/archive.py lean_herdr/board/board.py lean_herdr/board/columns.py lean_herdr/board/ids.py lean_herdr/board/todo.py lean_herdr/templates/claude/orchestrator.json lean_herdr/templates/opencode.jsonc lean_herdr/templates/roles/orchestrator.md opencode.jsonc)
@@ -1774,7 +1791,7 @@ Expected: 13 failed, 43 passed.
      [notice]
 
 Run the command of step 1 again. Expected: 56 passed.
-The whole suite (`uv run pytest`, about 90 s): 3706 passed, 19 deselected. `uv run ruff check`,
+The whole suite (`uv run pytest`, about 2 min): 3707 passed, 19 deselected. `uv run ruff check`,
 `uv run ruff format --check` and `uv run ty check` find nothing.
 
 @call verify(README.md lean_herdr/board/board.py lean_herdr/board/config.py lean_herdr/board/solo.py lean_herdr/templates/notes/de.toml)
@@ -1967,7 +1984,7 @@ Expected: 5 failed, 140 passed.
      # approval store as the pre-merge hook above -- but a stricter gate:
 
 Run the command of step 1 again. Expected: 145 passed.
-The whole suite (`uv run pytest`, about 90 s): 3709 passed, 19 deselected. `uv run ruff check`,
+The whole suite (`uv run pytest`, about 2 min): 3710 passed, 19 deselected. `uv run ruff check`,
 `uv run ruff format --check` and `uv run ty check` find nothing.
 
 @call verify(.lean-ctx/lean-herdr/templates.lock.json README.md lean_herdr/templates/wt.toml)
@@ -1976,24 +1993,33 @@ The whole suite (`uv run pytest`, about 90 s): 3709 passed, 19 deselected. `uv r
 @phase-end
 
 @phase "task-4"
-@call route(implement, core, "INSTALL.md README.md lean_herdr/adapters/bus.py lean_herdr/board/blockers.py lean_herdr/board/board.py lean_herdr/board/columns.py lean_herdr/board/ids.py lean_herdr/board/listing.py lean_herdr/board/todo.py lean_herdr/llm/llm.py lean_herdr/plan/plan.py lean_herdr/safety/scan.py lean_herdr/templates/notes/de.toml lean_herdr/workers/awaiting.py tests/test_addenda.py tests/test_blockers.py tests/test_bus_canonical_root.py tests/test_land.py tests/test_llm.py tests/test_plan.py tests/test_release.py")
+@call route(implement, core, "INSTALL.md README.md lean_herdr/adapters/bus.py lean_herdr/board/blockers.py lean_herdr/board/board.py lean_herdr/board/columns.py lean_herdr/board/ids.py lean_herdr/board/listing.py lean_herdr/board/todo.py lean_herdr/llm/llm.py lean_herdr/plan/land.py lean_herdr/plan/plan.py lean_herdr/safety/scan.py lean_herdr/templates/notes/de.toml lean_herdr/workers/awaiting.py tests/test_addenda.py tests/test_blockers.py tests/test_bus_canonical_root.py tests/test_land.py tests/test_llm.py tests/test_plan.py tests/test_release.py")
 ## Task 4: the loose ends of `claude-judge` (spec section 5)
 
 **Interfaces — Produces:**
 
 - `lean_herdr.adapters.bus.NoRepository(BusError)`: git looked and found no repository. Any other failure of git
   stays a plain `BusError`, no answer stays `GitUnusable`.
-- `lean_herdr.board.ids.VaultIds.todos_unread`, `lean_herdr.board.todo.Todo(…, todos_unread=False)`,
-  `Cards.unclear`; `de.toml`: `[waits] unclear`.
+- `lean_herdr.board.ids.VaultIds`: `todos_unread`, `own_archive`; `lean_herdr.board.todo.Todo(…,
+  todos_unread=False, own_archive=())`, `Cards.unclear`; `de.toml`: `[waits] unclear`.
 
 Decisions:
 
 - Point 1: the words of git and of a hook are masked where `scan.py` makes the error, before anybody cuts them.
   So every answer of `plan land` and `release` has them masked, and `lean-herdr scan` too. `plan.py` asks git
   itself for `plan check` and `plan next` and has a `git_failed` of its own: it is masked as well.
-- Point 2 is taken word for word: while the todo of another project cannot be read, every dependency the own
-  todo lacks counts as open, one on an archived card included. A broken table of another board counts as an
-  unread todo. An archive that cannot be read changes nothing: there a dependency still counts as done.
+  A colour code ends in a letter, and right behind one no rule finds a word. So `masked` itself takes the codes
+  out first, for `merge_failed` as before and now for all of them, and `_ANSI` moves from `land.py` to `scan.py`.
+  `plan.git_failed` masks the ref and the path it names, too, not only what git said.
+- Point 2: while the todo of another project cannot be read, a dependency the own todo lacks counts as open,
+  unless the board's own archive was read and has its id. `board archive` takes done cards out of the todo:
+  without this one unread todo elsewhere would hold back every card that waits for one of them. An archive of
+  another project exempts nothing, and neither does the own one while it cannot be read. A task that stands
+  open in a todo that was read is open, whatever the own archive has. A broken table of another board counts
+  as an unread todo. An unread archive alone changes nothing: there a dependency still counts as done.
+- That the own archive exempts cannot fail on the code before this task, where everything unread counts as done.
+  So one test asks for both, the refusal and the exemption. It was run against this code without the
+  exemption, too, and fails there.
 - A card on `ready` or further stays where it is and says what is unclear. Only a move onto `ready` is refused.
 - Point 3: git is asked with `LC_ALL=C`, because its answer "no repository" is known by its words. A broken
   `.git/config`, a checkout of somebody else or a `GIT_DIR` that leads nowhere is not that answer. `workspace
@@ -2029,10 +2055,19 @@ Decisions:
 `tests/test_blockers.py`:
 
     diff --git a/tests/test_blockers.py b/tests/test_blockers.py
-    index 3280a9d..fc93391 100644
+    index 3280a9d..35bf78a 100644
     --- a/tests/test_blockers.py
     +++ b/tests/test_blockers.py
-    @@ -214,6 +214,61 @@ def test_an_open_task_elsewhere_counts_beside_a_note_that_cannot_be_read(noo, to
+    @@ -3,7 +3,7 @@
+     import pytest
+     
+     from lean_herdr.board.blockers import NAMED_MAX, note, without_note
+    -from lean_herdr.board.columns import DONE, DROPPED, OPEN, READY, WORKING, title
+    +from lean_herdr.board.columns import DONE, DROPPED, OPEN, READY, WORKING, title, waiting
+     from lean_herdr.board.texts import texts
+     from lean_herdr.board.todo import Todo
+     from tests.doubles import write_vault
+    @@ -214,6 +214,78 @@ def test_an_open_task_elsewhere_counts_beside_a_note_that_cannot_be_read(noo, to
          assert waits(1, 3, "b-1  ", "x-9 /") in todo.read_text(encoding="utf-8")
      
      
@@ -2055,32 +2090,49 @@ Decisions:
     +    return switch
     +
     +
-    +def test_what_an_unread_todo_may_have_open_is_not_settled(unread, todo, say):  # noqa: F811
+    +def test_an_unread_todo_leaves_open_what_the_own_archive_lacks(unread, todo, say):  # noqa: F811
     +    """b-7 stands in the own archive, x-9 nowhere else, b-1 in the own todo."""
     +    unread()
     +    todo.write_text(WAITING, encoding="utf-8")
     +    refused = say("move", "b-2", "ready", "--reason", "x")
     +    unclear = WORDS["unclear"]
-    +    ids = f"b-1 ({title(OPEN)}), b-7 ({unclear}), x-9 ({unclear})"
+    +    ids = f"b-1 ({title(OPEN)}), x-9 ({unclear})"
     +    assert refused["error"] == f"not_yet: {texts()['missing']['depends'].format(ids=ids)}"
-    +    noted = waits(0, 3, "b-1  ", "b-7", "x-9").replace(GONE, unclear)
+    +    noted = waits(1, 3, "b-1  ", "x-9").replace(GONE, unclear)
     +    assert f"- [ ] After it{noted} #lh  [id:: b-2]" in todo.read_text(encoding="utf-8")
     +    answer = say("list")
-    +    assert answer["tasks"][0]["waits_for"] == ["b-1", "b-7", "x-9"]
+    +    assert answer["tasks"][0]["waits_for"] == ["b-1", "x-9"]
     +    assert [w.partition(":")[0] for w in answer["warnings"]] == ["ids_unreadable"]
     +    unread()
     +    say("sync")
     +    named = waits(1, 3, "b-1  ", "x-9")
     +    assert f"- [ ] After it{named} #lh  [id:: b-2]" in todo.read_text(encoding="utf-8")
+    +    unread()
+    +    todo.write_text(WAITING.replace("b-1, b-7, x-9", "b-7"), encoding="utf-8")
+    +    assert say("move", "b-2", "ready", "--reason", "x")["ok"] is True, "what is archived is done"
     +
     +
-    +def test_an_unread_todo_pushes_no_card_back(unread, todo, say):  # noqa: F811
+    +def test_beside_an_unread_own_archive_everything_missing_is_open(unread, todo, say):  # noqa: F811
+    +    unread()
+    +    todo.with_name("Archive.md").unlink()
+    +    todo.write_text(WAITING, encoding="utf-8")
+    +    refused = say("move", "b-2", "ready", "--reason", "x")
+    +    unclear = WORDS["unclear"]
+    +    ids = f"b-1 ({title(OPEN)}), b-7 ({unclear}), x-9 ({unclear})"
+    +    assert refused["error"] == f"not_yet: {texts()['missing']['depends'].format(ids=ids)}"
+    +    assert say("list")["tasks"][0]["waits_for"] == ["b-1", "b-7", "x-9"]
+    +
+    +
+    +def test_an_unread_todo_pushes_no_card_back(unread, noo, todo, say):  # noqa: F811
+    +    """x-7 stands in the archive of the other project: that settles it while all can be read."""
+    +    (noo / "Archive.md").write_text("- [x] theirs  [id:: x-7]\n", encoding="utf-8")
     +    cards = "".join(
-    +        f"- [{mark}] Task  [id:: b-{n}]  [dependsOn:: b-7, b-9]\n\t- {DONE_WHEN} it runs\n"
+    +        f"- [{mark}] Task  [id:: b-{n}]  [dependsOn:: x-7, b-9]\n\t- {DONE_WHEN} it runs\n"
     +        for n, mark in enumerate((OPEN, READY, WORKING), 1)
     +    )
     +    todo.write_text(cards + "- [x] Own  [id:: b-9]\n", encoding="utf-8")
     +    say("sync")
+    +    assert WORDS["unclear"] not in todo.read_text(encoding="utf-8")
     +    unread()
     +    assert say("sync")["moved"] == []
     +    text = todo.read_text(encoding="utf-8")
@@ -2094,6 +2146,21 @@ Decisions:
      def test_the_mark_in_the_own_todo_counts_before_one_elsewhere():
          text = card(DONE, "a-1") + card(OPEN, fields=needs("a-1", "a-2"))
          read = Todo(text, open_elsewhere={"a-1": OPEN, "a-2": WORKING})
+    @@ -222,6 +294,14 @@ def test_the_mark_in_the_own_todo_counts_before_one_elsewhere():
+         assert read.cards.open_marks["a-1"] == OPEN and read.cards.open_marks["a-2"] == WORKING
+     
+     
+    +def test_an_open_mark_elsewhere_counts_before_the_own_archive():
+    +    text = card(OPEN, fields=needs("a-1", "a-2", "a-3"))
+    +    marks, archive = {"a-1": WORKING}, {"a-1", "a-2"}
+    +    read = Todo(text, open_elsewhere=marks, todos_unread=True, own_archive=archive)
+    +    assert waiting(read.cards["b-1"], read.cards) == ["a-1", "a-3"]
+    +    assert read.cards.unclear == {"a-3"}
+    +
+    +
+     def test_a_move_by_command_reaches_the_cards_that_wait(todo, say):  # noqa: F811
+         todo.write_text(WAITING, encoding="utf-8")
+         assert say("move", "b-1", "working", "--reason", "x")["ok"] is True
 
 `tests/test_bus_canonical_root.py`:
 
@@ -2149,20 +2216,24 @@ Decisions:
 `tests/test_land.py`:
 
     diff --git a/tests/test_land.py b/tests/test_land.py
-    index 4b5f23d..1b7c590 100644
+    index 4b5f23d..7e6e087 100644
     --- a/tests/test_land.py
     +++ b/tests/test_land.py
-    @@ -492,6 +492,33 @@ def test_no_error_of_wt_repeats_a_key_or_a_private_word(world, tmp_path, verb, b
+    @@ -492,6 +492,37 @@ def test_no_error_of_wt_repeats_a_key_or_a_private_word(world, tmp_path, verb, b
          assert "zebra" not in told.lower() and KEY[-10:] not in told
      
      
-    +PRIVATE = f"in app/my_zebra.py, Zebra: {KEY} "
+    +RED, PLAIN = "\x1b[1;31m", "\x1b[0m"
     +MASKED = "in app/my_(withheld).py, (withheld): (withheld)"
     +
     +
-    +def test_no_refused_push_repeats_a_key_or_a_private_word(world, tmp_path):
+    +@pytest.mark.parametrize("red", ["", RED], ids=["plain", "coloured"])
+    +def test_no_refused_push_repeats_a_key_or_a_private_word(world, tmp_path, red):
+    +    """A colour code ends in a letter, and behind one no rule would look for a word."""
     +    private_word(tmp_path, "zebra")
-    +    world.script(world.hook, HOOK.replace("exec", f"echo '{PRIVATE}'; exit 1; exec"))
+    +    end = PLAIN if red else ""
+    +    said = f"in app/my_zebra.py, {red}Zebra{end}: {red}{KEY}{end} "
+    +    world.script(world.hook, HOOK.replace("exec", f"echo '{said}'; exit 1; exec"))
     +    error = world.land()["error"]
     +    assert error.startswith("push_failed: ") and MASKED in error
     +    assert "zebra" not in error.lower() and KEY[-10:] not in error
@@ -2242,10 +2313,24 @@ Decisions:
 `tests/test_plan.py`:
 
     diff --git a/tests/test_plan.py b/tests/test_plan.py
-    index 9698062..6d539ec 100644
+    index 9698062..cbb1992 100644
     --- a/tests/test_plan.py
     +++ b/tests/test_plan.py
-    @@ -21,6 +21,7 @@ from lean_herdr.plan.plan import (
+    @@ -1,4 +1,5 @@
+     import json
+    +import subprocess
+     from pathlib import Path
+     
+     import pytest
+    @@ -11,6 +12,7 @@ from lean_herdr.plan.plan import (
+         PlanError,
+         Task,
+         branch_findings,
+    +    git_failed,
+         load_plan,
+         object_at,
+         outline,
+    @@ -21,6 +23,7 @@ from lean_herdr.plan.plan import (
          structure,
      )
      from tests.doubles import Completed, FakeProc
@@ -2253,7 +2338,7 @@ Decisions:
      
      ROOT = Path("/repo")
      SLUG = "shop"
-    @@ -128,6 +129,17 @@ def test_the_text_of_git_is_one_short_line():
+    @@ -128,6 +131,27 @@ def test_the_text_of_git_is_one_short_line():
          assert said.startswith("error: a fatal: b x") and len(said) == SAID_MAX and said[-1] == "…"
      
      
@@ -2266,6 +2351,16 @@ Decisions:
     +    with pytest.raises(PlanError, match=r"^git_failed: .*: fatal: my_\(withheld\) x") as caught:
     +        object_at(ROOT, "main:x", runner=FakeProc(default=broken))
     +    assert "zeb" not in str(caught.value)
+    +
+    +
+    +def test_neither_a_name_nor_a_colour_shows_a_private_word_in_an_error_of_git(monkeypatch, tmp_path):
+    +    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    +    private_word(tmp_path, "zebra")
+    +    what = "cannot read docs/my-zebra.md on plan/zebra"
+    +    named = "git_failed: cannot read docs/my-(withheld).md on plan/(withheld)"
+    +    assert str(git_failed(what, None)) == f"{named}: git gave no answer"
+    +    red = subprocess.CompletedProcess([], 128, "", "\x1b[31mzebra\x1b[m: \x1b[1;31mZebra")
+    +    assert str(git_failed(what, red)) == f"{named}: (withheld): (withheld)"
     +
     +
      def test_outline_hands_the_plan_on_stdin_and_runs_in_the_root():
@@ -2308,7 +2403,7 @@ Decisions:
      
 
 Run `uv run pytest --continue-on-collection-errors tests/test_addenda.py tests/test_blockers.py tests/test_bus_canonical_root.py tests/test_land.py tests/test_llm.py tests/test_plan.py tests/test_release.py`.
-Expected: 22 failed, 362 passed, 2 deselected. The case `GitUnusable` in `tests/test_llm.py` passes before, too: spec point 3 asks for that test alone.
+Expected: 28 failed, 362 passed, 2 deselected. The case `GitUnusable` in `tests/test_llm.py` passes before, too: spec point 3 asks for that test alone.
 
 ### Step 2 — implementation
 
@@ -2333,7 +2428,7 @@ Expected: 22 failed, 362 passed, 2 deselected. The case `GitUnusable` in `tests/
 `README.md`:
 
     diff --git a/README.md b/README.md
-    index d8b13bf..33205d0 100644
+    index d8b13bf..9ba3297 100644
     --- a/README.md
     +++ b/README.md
     @@ -123,9 +123,8 @@ The run's first order records the target, and it holds to the end. An order canc
@@ -2356,8 +2451,8 @@ Expected: 22 failed, 362 passed, 2 deselected. The case `GitUnusable` in `tests/
     -be read it counts as done, because it may stand there.
     +dependency is open: it stands in `waits_for`, and `ready` refuses the task. While an archive cannot be
     +read it counts as done, because it may stand there. While the todo of another project cannot be read,
-    +every dependency the own todo lacks counts as open, one on an archived task included, because it may
-    +stand open there: `ready` refuses the task and says so, and a task that is further along stays where it is.
+    +a dependency the own todo lacks counts as open, because it may stand open there, unless the project's own
+    +archive has its id: `ready` refuses the task and says so, and a task that is further along stays where it is.
      
      An id belongs to one task in the whole vault, because the Tasks plugin knows no projects: the todos and
      archives of all `[board.…]` tables count. `board add` takes the letters from the section's tasks and the
@@ -2487,15 +2582,16 @@ Expected: 22 failed, 362 passed, 2 deselected. The case `GitUnusable` in `tests/
 `lean_herdr/board/board.py`:
 
     diff --git a/lean_herdr/board/board.py b/lean_herdr/board/board.py
-    index 44e8873..2bc5fc7 100644
+    index 44e8873..ddebab7 100644
     --- a/lean_herdr/board/board.py
     +++ b/lean_herdr/board/board.py
-    @@ -183,7 +183,7 @@ def look(
+    @@ -183,7 +183,8 @@ def look(
      
      
      def _read(text: str, ids: VaultIds) -> Todo:
     -    return Todo(text, elsewhere=ids.elsewhere, open_elsewhere=ids.open_marks)
-    +    return Todo(text, (), ids.elsewhere, ids.open_marks, ids.todos_unread)
+    +    others = (ids.elsewhere, ids.open_marks, ids.todos_unread, ids.own_archive)
+    +    return Todo(text, (), *others)
      
      
      def update_todo(
@@ -2503,7 +2599,7 @@ Expected: 22 failed, 362 passed, 2 deselected. The case `GitUnusable` in `tests/
 `lean_herdr/board/columns.py`:
 
     diff --git a/lean_herdr/board/columns.py b/lean_herdr/board/columns.py
-    index 7299c37..4d8cccb 100644
+    index 7299c37..225ab04 100644
     --- a/lean_herdr/board/columns.py
     +++ b/lean_herdr/board/columns.py
     @@ -76,18 +76,23 @@ def waiting(card: Card, cards: Cards) -> list[str]:
@@ -2512,7 +2608,7 @@ Expected: 22 failed, 362 passed, 2 deselected. The case `GitUnusable` in `tests/
          One is settled when it stands on done, in this todo or in another one of the vault, or when no
     -    todo has it as a task but an archive has its id. An id that is in no note at all is not.
     +    todo has it as a task but an archive has its id. An id that is in no note at all is not, nor
-    +    is one this todo lacks while another todo cannot be read.
+    +    is one this todo lacks while another todo cannot be read, unless the board's own archive has it.
          """
     -    return [d for d in dict.fromkeys(card.depends) if d in cards.unsettled or d in cards.lost]
     +    open_ones = cards.unsettled | cards.lost | cards.unclear
@@ -2541,7 +2637,7 @@ Expected: 22 failed, 362 passed, 2 deselected. The case `GitUnusable` in `tests/
 `lean_herdr/board/ids.py`:
 
     diff --git a/lean_herdr/board/ids.py b/lean_herdr/board/ids.py
-    index 26176d5..f4e2283 100644
+    index 26176d5..7fec477 100644
     --- a/lean_herdr/board/ids.py
     +++ b/lean_herdr/board/ids.py
     @@ -33,6 +33,8 @@ class VaultIds:
@@ -2553,7 +2649,19 @@ Expected: 22 failed, 362 passed, 2 deselected. The case `GitUnusable` in `tests/
          #: The digest of every card in the board's own archive.
          archived: dict[str, str] = field(default_factory=dict)
      
-    @@ -86,6 +88,7 @@ def vault_ids(repo: str, paths: BoardPaths) -> VaultIds:
+    @@ -45,6 +47,11 @@ class VaultIds:
+             """Whether the board's own archive has a task with this id."""
+             return self.archive in self.notes.get(task_id, ())
+     
+    +    @property
+    +    def own_archive(self) -> set[str]:
+    +        """The ids of every task in the board's own archive. Empty while it cannot be read."""
+    +        return {task_id for task_id in self.notes if self.in_archive(task_id)}
+    +
+         def strangers(self, task_id: str) -> list[str]:
+             """The notes with a task of this id, the board's own two left out."""
+             return [note for note in self.notes.get(task_id, ()) if note != self.archive]
+    @@ -86,6 +93,7 @@ def vault_ids(repo: str, paths: BoardPaths) -> VaultIds:
          vault, others, broken = other_boards(repo)
          found = VaultIds(own=_name(paths.todo, vault), archive=_name(paths.archive, vault))
          found.problems += [f"ids_unreadable: {text}" for text in broken]
@@ -2561,7 +2669,7 @@ Expected: 22 failed, 362 passed, 2 deselected. The case `GitUnusable` in `tests/
          notes = [paths.archive, *(note for other in others for note in (other.todo, other.archive))]
          todos = {other.todo for other in others}
          # Two boards may share an archive: once is enough, or each id in it would be double.
-    @@ -97,6 +100,7 @@ def vault_ids(repo: str, paths: BoardPaths) -> VaultIds:
+    @@ -97,6 +105,7 @@ def vault_ids(repo: str, paths: BoardPaths) -> VaultIds:
                  text = note.read_bytes().decode("utf-8")
              except (OSError, UnicodeError) as exc:
                  found.problems.append(f"ids_unreadable: {name}: {type(exc).__name__}")
@@ -2573,15 +2681,17 @@ Expected: 22 failed, 362 passed, 2 deselected. The case `GitUnusable` in `tests/
 `lean_herdr/board/listing.py`:
 
     diff --git a/lean_herdr/board/listing.py b/lean_herdr/board/listing.py
-    index f3ecad8..f8f3a92 100644
+    index f3ecad8..8e00531 100644
     --- a/lean_herdr/board/listing.py
     +++ b/lean_herdr/board/listing.py
-    @@ -27,7 +27,7 @@ Steps = Mapping[str, Sequence[str]]
+    @@ -27,7 +27,9 @@ Steps = Mapping[str, Sequence[str]]
      
      def _note(name: str, path: Path, paths: BoardPaths, ids: VaultIds | None = None) -> Todo:
          """A note of the board. The error names no text of it: a decoding error would quote some."""
     -    others = (None, None) if ids is None else (ids.elsewhere, ids.open_marks)
-    +    others = () if ids is None else (ids.elsewhere, ids.open_marks, ids.todos_unread)
+    +    others = ()
+    +    if ids is not None:
+    +        others = (ids.elsewhere, ids.open_marks, ids.todos_unread, ids.own_archive)
          try:
              return Todo(path.read_text(encoding="utf-8"), paths.read_tags, *others)
          except (OSError, UnicodeError) as exc:
@@ -2589,7 +2699,7 @@ Expected: 22 failed, 362 passed, 2 deselected. The case `GitUnusable` in `tests/
 `lean_herdr/board/todo.py`:
 
     diff --git a/lean_herdr/board/todo.py b/lean_herdr/board/todo.py
-    index a99ffd4..de8dda1 100644
+    index 2d82c67..843e84b 100644
     --- a/lean_herdr/board/todo.py
     +++ b/lean_herdr/board/todo.py
     @@ -81,7 +81,11 @@ class Cards(dict[str, Card]):
@@ -2605,43 +2715,47 @@ Expected: 22 failed, 362 passed, 2 deselected. The case `GitUnusable` in `tests/
          ) -> None:
              super().__init__(cards)
              #: The mark of every task that is not done, by its id: those of this note, and those of the
-    @@ -90,6 +94,8 @@ class Cards(dict[str, Card]):
+    @@ -90,6 +94,9 @@ class Cards(dict[str, Card]):
              self.unsettled = frozenset(open_marks)
              #: The dependencies whose id no note of the vault has.
              self.lost = frozenset(lost)
-    +        #: Those another todo may have as open: one could not be read, and this note lacks them.
+    +        #: Those another todo may have as open: one could not be read, and neither this note nor the
+    +        #: board's own archive has them.
     +        self.unclear = frozenset(unclear)
      
      
      @dataclass(frozen=True)
-    @@ -105,6 +111,7 @@ class Todo:
+    @@ -105,6 +112,8 @@ class Todo:
          `read_tags`: a title leaves out the tags below these, `<tag>/<name>`. `elsewhere`: every id
          in the other notes of the vault; None while one of them cannot be read, and then no
          dependency counts as lost. `open_elsewhere`: the `open_marks` of the other todos.
-    +    `todos_unread`: one of those could not be read, so these marks may lack some.
+    +    `todos_unread`: one of those could not be read, so these marks may lack some. `own_archive`:
+    +    the ids in the board's own archive, which count as done even then.
          """
      
          def __init__(
-    @@ -113,10 +120,12 @@ class Todo:
+    @@ -113,10 +122,14 @@ class Todo:
              read_tags: Sequence[str] = (),
              elsewhere: Collection[str] | None = None,
              open_elsewhere: Mapping[str, str] | None = None,
     +        todos_unread: bool = False,
+    +        own_archive: Collection[str] = (),
          ) -> None:
              self._read_tags = tuple(read_tags)
              self._elsewhere = elsewhere
              self._open_elsewhere = dict(open_elsewhere or {})
     +        self._todos_unread = todos_unread
+    +        self._own_archive = own_archive
              # Each line keeps its own end: a note may mix them.
              parts = _LINE_END.split(text)
              self._lines = parts[::2]
-    @@ -153,14 +162,16 @@ class Todo:
+    @@ -153,14 +166,16 @@ class Todo:
              used = Counter(task_ids(self.text))
              others = {i: mark for i, mark in self._open_elsewhere.items() if i not in used}
              cards = {i: twins[0] for i, twins in self._twins.items()}
     -        self.cards = Cards(cards, others | open_marks(self.text), self._lost(cards.values()))
     +        wanted = {task_id for card in cards.values() for task_id in card.depends}
-    +        unclear = wanted.difference(used) if self._todos_unread else ()
+    +        unclear = wanted.difference(used, self._own_archive) if self._todos_unread else ()
     +        marks = others | open_marks(self.text)
     +        self.cards = Cards(cards, marks, self._lost(wanted), unclear)
              #: Cards whose id another task of this note carries too: nobody can tell which is meant.
@@ -2718,10 +2832,34 @@ Expected: 22 failed, 362 passed, 2 deselected. The case `GitUnusable` in `tests/
              # aborts the commit worktrunk is in the middle of, and in `prereview`
              # mode it would end as a traceback with exit 1 -- this CLI's word for
 
+`lean_herdr/plan/land.py`:
+
+    diff --git a/lean_herdr/plan/land.py b/lean_herdr/plan/land.py
+    index 110ea41..06fbf5f 100644
+    --- a/lean_herdr/plan/land.py
+    +++ b/lean_herdr/plan/land.py
+    @@ -87,7 +87,6 @@ PROTECTED = (
+     DOCS = ("docs/**", "**/*.md")
+     
+     _HOOK_LINE = re.compile(r"^[^#\n]*\blean-herdr scan --push\b", re.MULTILINE)
+    -_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+     
+     
+     @dataclass(frozen=True)
+    @@ -296,7 +295,7 @@ def failure(runner: Any, root: Path, code: str, *cmd: str) -> tuple[int | None,
+         except (OSError, subprocess.SubprocessError) as exc:
+             return None, LandError(code, masked(f"{cmd[0]}: {exc}"))
+         # Before the cut: half a key is one that no rule finds.
+    -    said = masked(_ANSI.sub("", f"{done.stdout}\n{done.stderr}")).strip()[-SAID_LEN:]
+    +    said = masked(f"{done.stdout}\n{done.stderr}").strip()[-SAID_LEN:]
+         return done.returncode, LandError(code, said or f"{cmd[0]} exited {done.returncode}")
+     
+     
+
 `lean_herdr/plan/plan.py`:
 
     diff --git a/lean_herdr/plan/plan.py b/lean_herdr/plan/plan.py
-    index 5f346a4..2c9be02 100644
+    index 5f346a4..3b2e00c 100644
     --- a/lean_herdr/plan/plan.py
     +++ b/lean_herdr/plan/plan.py
     @@ -16,6 +16,7 @@ from pathlib import Path
@@ -2732,17 +2870,18 @@ Expected: 22 failed, 362 passed, 2 deselected. The case `GitUnusable` in `tests/
      from lean_herdr.settings import STAGES, SettingsError, role_for_work
      
      PLANS_DIR = "docs/lean-md/plans"
-    @@ -136,10 +137,11 @@ def one_line(text: str) -> str:
+    @@ -136,10 +137,10 @@ def one_line(text: str) -> str:
      
      
      def git_failed(what: str, proc: subprocess.CompletedProcess[str] | None) -> PlanError:
     -    """The error for a git command that failed itself, with git's own words."""
-    +    """The error for a git command that failed itself, with git's own words, masked."""
-         if proc is None:
-             return PlanError(f"git_failed: {what}: git gave no answer")
+    -    if proc is None:
+    -        return PlanError(f"git_failed: {what}: git gave no answer")
     -    return PlanError(f"git_failed: {what}: {one_line(proc.stderr or f'exit {proc.returncode}')}")
-    +    said = one_line(masked(proc.stderr or f"exit {proc.returncode}"))
-    +    return PlanError(f"git_failed: {what}: {said}")
+    +    """The error for a git command that failed itself, with git's own words. All of it is masked:
+    +    `what` names a ref and a path."""
+    +    said = "git gave no answer" if proc is None else proc.stderr or f"exit {proc.returncode}"
+    +    return PlanError(f"git_failed: {masked(what)}: {one_line(masked(said))}")
      
      
      def object_at(root: Path, name: str, *, runner: Any) -> str | None:
@@ -2750,10 +2889,18 @@ Expected: 22 failed, 362 passed, 2 deselected. The case `GitUnusable` in `tests/
 `lean_herdr/safety/scan.py`:
 
     diff --git a/lean_herdr/safety/scan.py b/lean_herdr/safety/scan.py
-    index a80bae1..9138690 100644
+    index a80bae1..846a7ac 100644
     --- a/lean_herdr/safety/scan.py
     +++ b/lean_herdr/safety/scan.py
-    @@ -117,7 +117,10 @@ def _run(
+    @@ -70,6 +70,7 @@ _KEY_BLOCK = re.compile(
+         KEY_RULES["private_key"].pattern + r".*?(?:-----END [A-Z0-9 ]*-----|\Z)", re.DOTALL
+     )
+     
+    +_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+     _HUNK = re.compile(rb"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+     _SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+     #: What git writes in quotes for a control character, a quote or a backslash in a name.
+    @@ -117,7 +118,10 @@ def _run(
          env: Mapping[str, str] | None = None,
          timeout: float | None = None,
      ) -> subprocess.CompletedProcess[bytes]:
@@ -2765,7 +2912,7 @@ Expected: 22 failed, 362 passed, 2 deselected. The case `GitUnusable` in `tests/
          cmd = ["git", "--no-replace-objects", "-c", "core.quotePath=false", *args]
          try:
              proc = subprocess.run(
-    @@ -135,7 +138,7 @@ def _run(
+    @@ -135,7 +139,7 @@ def _run(
              said = (proc.stdout + proc.stderr if args[0] == "push" else proc.stderr).decode(
                  "utf-8", "replace"
              )
@@ -2774,6 +2921,22 @@ Expected: 22 failed, 362 passed, 2 deselected. The case `GitUnusable` in `tests/
          return proc
      
      
+    @@ -202,13 +206,14 @@ def shown(names: Iterable[str]) -> list[str]:
+     def masked(text: str) -> str:
+         """The output of a program for an answer: `MASK` in the place of whatever a rule finds.
+     
+    +    Its colour codes go first. One ends in a letter, and most rules find nothing right behind one.
+         Without a readable list of private words nobody can tell, so nothing of it is shown.
+         """
+         try:
+             rules = [_KEY_BLOCK, *KEY_RULES.values(), *private_rules().values()]
+         except SettingsError as exc:
+             return f"{MASK}: {exc}"
+    -    text = unicodedata.normalize("NFC", text)
+    +    text = unicodedata.normalize("NFC", _ANSI.sub("", text))
+         for rule in rules:
+             text = rule.sub(MASK, text)
+         return text
 
 `lean_herdr/templates/notes/de.toml`:
 
@@ -2808,11 +2971,11 @@ Expected: 22 failed, 362 passed, 2 deselected. The case `GitUnusable` in `tests/
          while one.after and one.after not in [seen.id for seen in found]:
              one = fold(read_events(one.after, orders=orders_dir))
 
-Run the command of step 1 again. Expected: 384 passed, 2 deselected.
-The whole suite (`uv run pytest`, about 90 s): 3731 passed, 19 deselected. `uv run ruff check`,
+Run the command of step 1 again. Expected: 390 passed, 2 deselected.
+The whole suite (`uv run pytest`, about 2 min): 3738 passed, 19 deselected. `uv run ruff check`,
 `uv run ruff format --check` and `uv run ty check` find nothing.
 
-@call verify(INSTALL.md README.md lean_herdr/adapters/bus.py lean_herdr/board/blockers.py lean_herdr/board/board.py lean_herdr/board/columns.py lean_herdr/board/ids.py lean_herdr/board/listing.py lean_herdr/board/todo.py lean_herdr/llm/llm.py lean_herdr/plan/plan.py lean_herdr/safety/scan.py lean_herdr/templates/notes/de.toml lean_herdr/workers/awaiting.py)
-@call gate(lean_herdr/adapters/bus.py lean_herdr/board/blockers.py lean_herdr/board/board.py lean_herdr/board/columns.py lean_herdr/board/ids.py lean_herdr/board/listing.py lean_herdr/board/todo.py lean_herdr/llm/llm.py lean_herdr/plan/plan.py lean_herdr/safety/scan.py lean_herdr/workers/awaiting.py tests/test_addenda.py tests/test_blockers.py tests/test_bus_canonical_root.py tests/test_land.py tests/test_llm.py tests/test_plan.py tests/test_release.py)
-@call commit("INSTALL.md README.md lean_herdr/adapters/bus.py lean_herdr/board/blockers.py lean_herdr/board/board.py lean_herdr/board/columns.py lean_herdr/board/ids.py lean_herdr/board/listing.py lean_herdr/board/todo.py lean_herdr/llm/llm.py lean_herdr/plan/plan.py lean_herdr/safety/scan.py lean_herdr/templates/notes/de.toml lean_herdr/workers/awaiting.py tests/test_addenda.py tests/test_blockers.py tests/test_bus_canonical_root.py tests/test_land.py tests/test_llm.py tests/test_plan.py tests/test_release.py", "fix(claude): close the loose ends of the plan claude-judge")
+@call verify(INSTALL.md README.md lean_herdr/adapters/bus.py lean_herdr/board/blockers.py lean_herdr/board/board.py lean_herdr/board/columns.py lean_herdr/board/ids.py lean_herdr/board/listing.py lean_herdr/board/todo.py lean_herdr/llm/llm.py lean_herdr/plan/land.py lean_herdr/plan/plan.py lean_herdr/safety/scan.py lean_herdr/templates/notes/de.toml lean_herdr/workers/awaiting.py)
+@call gate(lean_herdr/adapters/bus.py lean_herdr/board/blockers.py lean_herdr/board/board.py lean_herdr/board/columns.py lean_herdr/board/ids.py lean_herdr/board/listing.py lean_herdr/board/todo.py lean_herdr/llm/llm.py lean_herdr/plan/land.py lean_herdr/plan/plan.py lean_herdr/safety/scan.py lean_herdr/workers/awaiting.py tests/test_addenda.py tests/test_blockers.py tests/test_bus_canonical_root.py tests/test_land.py tests/test_llm.py tests/test_plan.py tests/test_release.py)
+@call commit("INSTALL.md README.md lean_herdr/adapters/bus.py lean_herdr/board/blockers.py lean_herdr/board/board.py lean_herdr/board/columns.py lean_herdr/board/ids.py lean_herdr/board/listing.py lean_herdr/board/todo.py lean_herdr/llm/llm.py lean_herdr/plan/land.py lean_herdr/plan/plan.py lean_herdr/safety/scan.py lean_herdr/templates/notes/de.toml lean_herdr/workers/awaiting.py tests/test_addenda.py tests/test_blockers.py tests/test_bus_canonical_root.py tests/test_land.py tests/test_llm.py tests/test_plan.py tests/test_release.py", "fix(claude): close the loose ends of the plan claude-judge")
 @phase-end

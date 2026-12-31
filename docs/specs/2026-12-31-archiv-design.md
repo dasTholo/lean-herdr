@@ -51,7 +51,7 @@ lean-herdr board archive [--dry-run]
 ## 5. `e-21`: Restpunkte aus `claude-judge`
 
 1. `push_failed`, `git_failed` und `check_broken` geben kein privates Wort und keinen Schlüssel aus, nach derselben Regel wie `merge_failed`.
-2. Ist die Todo eines anderen Projekts nicht lesbar, zählt eine Abhängigkeit, die nicht in der eigenen Todo steht, als ungeklärt: Die Karte darf nicht nach „Bereit“, und die Antwort nennt den Grund. Eine Karte, die schon weiter ist, wird deswegen nicht zurückgeschoben.
+2. Ist die Todo eines anderen Projekts nicht lesbar, zählt eine Abhängigkeit, die nicht in der eigenen Todo steht, als ungeklärt: Die Karte darf nicht nach „Bereit“, und die Antwort nennt den Grund. Nur wenn die eigene Archivnotiz gelesen wurde und die ID enthält, gilt die Abhängigkeit weiter als erledigt; Archive anderer Projekte zählen dafür nicht. Eine Karte, die schon weiter ist, wird deswegen nicht zurückgeschoben.
 3. Auf dem Weg eines Commits gilt eine `config.toml`, die ein Link ins Leere ist, als nicht lesbar. Ein Fehler von Git, der nicht „kein Repository“ bedeutet, führt ebenfalls dazu, dass kein Anbieter gefragt wird. Auch der schon vorhandene Zweig dafür bekommt einen Test.
 4. Das Vorab-Review einer Runde bekommt die Nachträge bis zu dieser Runde, nicht die späterer Runden.
 5. README und INSTALL sagen genau, welche Fehler in der `config.toml` die Anfrage aufhalten, nennen das nicht antwortende Git und sind an den genannten Stellen klar formuliert.
