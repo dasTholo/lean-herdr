@@ -25,6 +25,7 @@ from lean_herdr.adapters.bus import (
     canonical_root,
     read_registry,
 )
+from lean_herdr.adapters.claude import EFFORTS as CLAUDE_EFFORTS
 from lean_herdr.adapters.dialogs import BLOCKED, blocked_dialog, dialog_text
 from lean_herdr.adapters.herdr import (
     FIRST_START_TIMEOUT_MS,
@@ -112,9 +113,6 @@ ROLE_ENV = "LEAN_HERDR_ROLE"
 #: reused worker keeps them, whatever the config says by then.
 MODEL_ENV = "LEAN_HERDR_MODEL"
 EFFORT_ENV = "LEAN_HERDR_EFFORT"
-
-#: What `claude --effort` takes.
-CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 #: Words the positional slot takes INSTEAD of a role: no worker, no kind, no model. The
 #: first five write into the log; `close` closes the panes of a branch (spec A 3.3).

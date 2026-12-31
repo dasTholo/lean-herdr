@@ -4,7 +4,7 @@ from pathlib import Path
 
 from lean_herdr.settings import SETTINGS_PATH
 from lean_herdr.workspace.checkcmd import workspace_check
-from lean_herdr.workspace.envcheck import sandbox_warning
+from lean_herdr.workspace.envcheck import llm_warnings, sandbox_warning
 from tests.doubles import which_stub, write_vault
 
 
@@ -37,6 +37,16 @@ def test_check_reports_the_split_environment(monkeypatch, tmp_path):
     monkeypatch.setenv("FLATPAK_ID", "md.obsidian.Obsidian")
     warnings = workspace_check(root=tmp_path)["warnings"]
     assert sandbox_warning(tmp_path) in warnings, warnings
+
+
+def test_a_missing_claude_is_named_while_it_writes_the_commit_messages(monkeypatch, tmp_path):
+    monkeypatch.setattr("shutil.which", which_stub(False))
+    (line,) = llm_warnings({})
+    assert "[llm].provider is 'claude'" in line and "not on PATH" in line
+    assert line in workspace_check(root=tmp_path)["warnings"]
+    assert llm_warnings({"llm": {"provider": "openrouter"}}) == []
+    monkeypatch.setattr("shutil.which", which_stub(True))
+    assert llm_warnings({}) == []
 
 
 def test_check_names_a_key_both_files_set(monkeypatch, tmp_path):

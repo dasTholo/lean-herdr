@@ -449,7 +449,7 @@ the same JSON line, beside `verdict`:
 
 Only `reject` changes anything. `pass` and `skipped` are the same to the
 orchestrator: the strong reviewer runs either way. Every failure of the
-pre-review itself -- no key, timeout, an unresolvable worktree -- is
+pre-review itself -- no `claude`, no key, timeout, an unresolvable worktree -- is
 `skipped` with a reason, never a rejection.
 
 An order of a plan gives the judge a sharper picture: a `plan` order is judged against the
@@ -471,7 +471,8 @@ there is, the judge reads code.
 
     # .lean-ctx/lean-herdr/config.toml -- the durable place
     [llm]
-    model = "xiaomi/mimo-v2.6-flash"    # both
+    provider = "claude"                 # both; or "openrouter"
+    model = "haiku"                     # both
     prereview_model = ""                # the judge only; empty: share `model`
     prereview_effort = "low"            # the judge thinks harder than the formatter
 
@@ -481,7 +482,8 @@ there is, the judge reads code.
 Precedence for the judge's model: `--model` on the CLI, then
 `$LEAN_HERDR_PREREVIEW_MODEL`, then `[llm].prereview_model`, then
 `$LEAN_HERDR_LLM_MODEL`, then `[llm].model`, then the same key in
-`models.auto.toml` beside the config, then the built-in default.
+`models.auto.toml` beside the config, then the built-in default: `haiku` with
+`provider = "claude"`, where a name with a slash and `models.auto.toml` do not count.
 For its effort: `--effort`, then `[llm].prereview_effort`, then the built-in
 `low` — three levels, and no environment one for either mode's effort. It
 deliberately does NOT fall back to `[llm].effort`: that one is the commit
@@ -637,8 +639,9 @@ one's.
 
 ## Keeping the model current
 
-`[llm].model` can be kept current from OpenRouter's catalogue: the cheapest
-model that can reason and clears the floors you set.
+With `[llm] provider = "openrouter"`, `[llm].model` can be kept current from OpenRouter's
+catalogue: the cheapest model that can reason and clears the floors you set. With `claude`, the
+default, `workspace up` fetches nothing here and `models.auto.toml` does not count.
 
     lean-herdr models list     # what would qualify, cheapest first
     lean-herdr models check    # the winner, and what runs today
@@ -664,7 +667,8 @@ missing evidence is not a pass.
 ## Choosing the provider
 
 Which OpenRouter provider serves a model is lean-herdr's call, not OpenRouter's -- for every
-opencode role with an `openrouter/` model and for both `[llm]` models. It fetches the model's
+opencode role with an `openrouter/` model and, with `[llm] provider = "openrouter"`, for both
+`[llm]` models. A project with neither asks OpenRouter nothing. lean-herdr fetches the model's
 endpoints, prices the consumer's own recent requests at each of them -- a role's last
 `mix_sessions` sessions in opencode.db, a default request where there are none -- and ranks:
 
@@ -730,8 +734,8 @@ another model (`model_changed`) loads the new order at its next start. A running
 the places behind its leader and the `[providers]` settings it loaded until its next start or
 until the leader changes. `providers` in
 `dispatch`'s answer says what happened (`refresh`, `reload`, `top`) and never changes `ok`.
-`llm generate` and the pre-review send the order of their model as `provider`. Without an
-OpenRouter key nothing is ranked (`no_key`), and nothing fails. Only the operator runs
+`llm generate` and the pre-review at OpenRouter send the order of their model as `provider`.
+Without an OpenRouter key nothing is ranked (`no_key`), and nothing fails. Only the operator runs
 `lean-herdr providers`: no agent's allowlist names it.
 
 ## Checking the prediction
@@ -754,8 +758,8 @@ happened, in the same `lean-herdr.db`, and lets it correct the endpoints that le
   orchestrator's session the same way, one that runs already included (`bound` in their answer).
   Sessions nothing bound -- interactive opencode, an order that ended before its session was
   seen -- are not collected;
-- every `llm generate` and pre-review request, with who served it and what it cost, as OpenRouter
-  answered;
+- every `llm generate` and pre-review request to OpenRouter, with who served it and what it cost,
+  as OpenRouter answered;
 - with `$OPENROUTER_MANAGEMENT_KEY` set, OpenRouter's `/activity` bill per day, model and endpoint
   (named by its tag, e.g. `deepinfra/fp8`), fetched at most once a UTC day.
 
@@ -787,8 +791,8 @@ it has requests -- and so are password and session files untouched that long.
 
 ### Where the costs come from
 
-- `llm generate` and the pre-review: the real cost of every request, as OpenRouter answers it
-  (`usage.cost`).
+- `llm generate` and the pre-review at OpenRouter: the real cost of every request, as it answers
+  it (`usage.cost`). Asked through `claude` they run on your Claude login, and nothing is recorded.
 - opencode roles, the orchestrator among them: an estimate per request, out of its tokens and
   the price of that moment. opencode.db keeps no generation id, so there is no per-request bill
   for them; `actual_cost` stays empty on their rows, and the real cost arrives only as a day's
@@ -1106,9 +1110,14 @@ catalogue by itself; see [Keeping the model current](#keeping-the-model-current)
 `[providers]` decides whether starts and `workspace up` may re-rank the OpenRouter endpoints by
 themselves; see [Choosing the provider](#choosing-the-provider).
 
-Which model, and how hard it thinks, is configured per project in
-`.lean-ctx/lean-herdr/config.toml` under `[llm]` — the same file the role
-settings live in. For the commit generator: `--model` beats
+Who writes the commit messages and judges a diff, with which model, and how hard it thinks, is
+configured per project in `.lean-ctx/lean-herdr/config.toml` under `[llm]` — the same file the role
+settings live in. `provider` is `claude` or `openrouter`, and `claude` without the key: it starts
+the program `claude` once per call, on your own login, with `haiku`. It gets the prompt on stdin
+and nothing else: no tools, MCP servers, hooks, settings, `CLAUDE.md` or saved session. When it
+fails, nobody asks OpenRouter instead. A model name with a slash is one of OpenRouter's and does
+not count with `claude`, `models.auto.toml` neither, and an effort `claude` does not know
+(`minimal`) is not sent. For the commit generator: `--model` beats
 `$LEAN_HERDR_LLM_MODEL`, which beats `[llm].model`, which beats the same key
 in `models.auto.toml` beside it, which beats the built-in; `--effort` beats
 `[llm].effort`, which beats the built-in `minimal`. The pre-review judge has
@@ -1139,7 +1148,7 @@ Which model and which runtime each role gets is configured per role, in
 A suggested set, as of 2026-10-24: `openrouter/xiaomi/mimo-v2.6-flash` for the orchestrator,
 `openrouter/xiaomi/mimo-v2.6-pro` for the plan reviewer, and the task reviewer on Claude Code with
 `opus` -- a different model than the builder on `sonnet`. `xiaomi/mimo-v2.6-flash` stays the built-in
-`[llm]` model. The template carries these lines commented out; no role has a built-in model. The one-task
+`[llm]` model for `provider = "openrouter"`. The template carries these lines commented out; no role has a built-in model. The one-task
 probe of plan opencode-v2 is what turns "suggested" into "tested".
 
 `effort` is how hard a role's runtime thinks: `low`, `medium`, `high`, `xhigh` or `max` under

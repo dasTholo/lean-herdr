@@ -86,8 +86,8 @@ def wait(
         # NEVER None here: prereview() would then call file_settings(),
         # which runs a real `git rev-parse` and reads this checkout's own
         # .lean-ctx/lean-herdr/config.toml. In production main() hands the
-        # validated block down; in a test we hand down an empty one.
-        llm_cfg=llm_cfg if llm_cfg is not None else LlmSettings(),
+        # validated block down; in a test we hand down one that asks `request`.
+        llm_cfg=llm_cfg if llm_cfg is not None else LlmSettings(provider="openrouter"),
     )
 
 
@@ -142,6 +142,21 @@ def test_a_rejection_stands_beside_the_verdict_never_instead(herdr, tmp_path, mo
     assert result["prereview"] == "reject"
     assert result["prereview_note"] == "debug leftover: print()"
     assert result["ok"] is True, "a pre-review is not a failure of the order"
+
+
+def test_claude_judges_by_default_and_openrouter_hears_nothing(herdr, tmp_path, monkeypatch):
+    prompts = []
+
+    def ask(prompt, **_kw):
+        prompts.append(prompt)
+        return "PREREVIEW: reject\ndebug leftover: print()"
+
+    monkeypatch.setattr("lean_herdr.adapters.claude.ask", ask)
+    runner, _request = llm_doubles("", monkeypatch, tmp_path)
+    log = completed_log(tmp_path)
+    result = wait(herdr, log, prereview=True, runner=runner, llm_cfg=LlmSettings())
+    assert (result["prereview"], result["prereview_note"]) == ("reject", "debug leftover: print()")
+    assert "add a parser" in prompts[0] and "+print('debug')" in prompts[0]
 
 
 def test_a_pass_changes_nothing_about_the_answer(herdr, tmp_path, monkeypatch):

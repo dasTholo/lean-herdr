@@ -596,10 +596,10 @@ def test_main_reads_config_toml_exactly_once_per_call(monkeypatch, tmp_path, cap
     names a test as its guard -- so one has to actually count.
 
     The overlay is a SECOND file, and only the wait mode reads it -- the one
-    mode whose judge uses the model it names. Both counts are held here.
+    mode whose judge uses the model it names, and only at OpenRouter. Both counts are held here.
     """
     root = tmp_path / "repo"
-    _write_config(root, BUILDER_CONFIG)
+    _write_config(root, BUILDER_CONFIG + '\n[llm]\nprovider = "openrouter"\n')
     write_role_fixture(root, "builder")
     reads: list[str] = []
     real = read_settings
@@ -736,7 +736,7 @@ def test_a_broken_overlay_is_a_config_error_too(monkeypatch, tmp_path, capsys):
     operator learns the daily check wrote nonsense on the next dispatch.
     """
     root = tmp_path / "repo"
-    _write_config(root, "")
+    _write_config(root, '[llm]\nprovider = "openrouter"\n')
     (root / OVERLAY_PATH).write_text('[llm]\neffort = "enormous"\n', encoding="utf-8")
     monkeypatch.setattr("lean_herdr.workers.dispatch.canonical_root", lambda *a, **kw: root)
     _no_launch(monkeypatch)
@@ -762,7 +762,7 @@ def test_the_overlay_reaches_dispatch_under_config_toml(monkeypatch, tmp_path):
     config.toml that is silent on it.
     """
     root = tmp_path / "repo"
-    _write_config(root, '[llm]\nprereview_model = "by/hand"\n')
+    _write_config(root, '[llm]\nprovider = "openrouter"\nprereview_model = "by/hand"\n')
     (root / OVERLAY_PATH).write_text('[llm]\nmodel = "auto/pick"\n', encoding="utf-8")
     monkeypatch.setattr("lean_herdr.workers.dispatch.canonical_root", lambda *a, **kw: root)
     seen = []

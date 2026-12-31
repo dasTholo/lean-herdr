@@ -820,7 +820,9 @@ def test_up_carries_every_value_out_of_a_real_config_file(monkeypatch, tmp_path)
 #: The same config with the daily check switched on. `[models]` is the
 #: fifth top-level table and the only one `up` reads for anything but the
 #: pane it opens.
-AUTO_ON = CONFIG + "\n[models]\nauto = true\n"
+OPENROUTER_LLM = '\n[llm]\nprovider = "openrouter"\n'
+MODELS_ON = CONFIG + "\n[models]\nauto = true\n"
+AUTO_ON = MODELS_ON + OPENROUTER_LLM
 
 
 def test_up_with_auto_off_never_asks_the_catalogue(monkeypatch, tmp_path):
@@ -872,15 +874,15 @@ def test_up_with_auto_on_carries_the_catalogue_answer(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("llm_block", "expected"),
+    ("llm_keys", "expected"),
     [
-        ('\n[llm]\neffort = "high"\nprereview_effort = "medium"\n', ("high", "medium")),
+        ('effort = "high"\nprereview_effort = "medium"\n', ("high", "medium")),
         ("", (GENERATE_EFFORT, PREREVIEW_EFFORT)),
     ],
     ids=["both levels from [llm]", "both levels from llm.py"],
 )
 def test_up_hands_the_catalogue_both_effort_levels_in_order(
-    monkeypatch, tmp_path, llm_block, expected
+    monkeypatch, tmp_path, llm_keys, expected
 ):
     """One `[llm].model` serves two jobs, so the check has to know both efforts.
 
@@ -888,7 +890,7 @@ def test_up_hands_the_catalogue_both_effort_levels_in_order(
     purpose: two equal ones would let a swap in `workspace_up` pass. The fallback
     row takes the constants from llm.py, the way `up` does.
     """
-    _write_config(tmp_path, AUTO_ON + llm_block)
+    _write_config(tmp_path, AUTO_ON + llm_keys)
     herdr, _ = herdr_with(monkeypatch, {})
     seen: dict[str, object] = {}
 
@@ -1217,7 +1219,7 @@ def test_up_without_providers_auto_ranks_nothing(monkeypatch, tmp_path):
 
 
 def test_up_with_both_autos_asks_the_catalogue_before_the_providers(monkeypatch, tmp_path):
-    _write_config(tmp_path, PROVIDERS_ON + "\n[models]\nauto = true\n")
+    _write_config(tmp_path, AUTO_ON + "\n[providers]\nauto = true\n")
     herdr, _ = herdr_with(monkeypatch, {})
     order: list[str] = []
     monkeypatch.setattr(
@@ -1237,6 +1239,42 @@ def test_up_with_both_autos_asks_the_catalogue_before_the_providers(monkeypatch,
     answer = workspace.workspace_up(root=tmp_path, herdr=herdr)
     assert order == ["start", "catalogue", "providers"]
     assert answer["models"]["reason"] == "fresh" and answer["providers_llm"] == {}
+
+
+def _asked(monkeypatch) -> list[str]:
+    """Everything `up` asks OpenRouter behind the start, by name."""
+    seen: list[str] = []
+    for name, answer in {
+        "llm.catalog.check": {"reason": "fresh"},
+        "providers.rank.refresh": "unchanged",
+        "providers.observe.collect": None,
+    }.items():
+        monkeypatch.setattr(
+            f"lean_herdr.{name}",
+            lambda *a, name=name, answer=answer, **kw: (seen.append(name), answer)[1],
+        )
+    monkeypatch.setattr(workspace, "start_orchestrator", lambda **kw: {"ok": True})
+    return seen
+
+
+def test_with_claude_up_asks_openrouter_nothing(monkeypatch, tmp_path):
+    """Both `auto` switches on, and neither a price list nor a bill is fetched."""
+    text = MODELS_ON + "\n[providers]\nauto = true\n"
+    _write_config(tmp_path, text)
+    herdr, _ = herdr_with(monkeypatch, {})
+    asked = _asked(monkeypatch)
+    answer = workspace.workspace_up(root=tmp_path, herdr=herdr)
+    assert (answer, asked) == ({"ok": True, "providers_llm": {}}, [])
+
+
+def test_with_claude_a_role_on_openrouter_still_gets_its_bill(monkeypatch, tmp_path):
+    role = '\n[roles.builder]\nkind = "opencode"\nmodel = "openrouter/a/b"\n'
+    text = MODELS_ON + "\n[providers]\nauto = true\n" + role
+    _write_config(tmp_path, text)
+    herdr, _ = herdr_with(monkeypatch, {})
+    asked = _asked(monkeypatch)
+    answer = workspace.workspace_up(root=tmp_path, herdr=herdr)
+    assert (answer["providers_llm"], asked) == ({}, ["providers.observe.collect"])
 
 
 def test_a_broken_providers_block_stops_up_before_anything_starts(monkeypatch, tmp_path):

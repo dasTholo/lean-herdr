@@ -342,7 +342,7 @@ def test_consumers_are_the_openrouter_opencode_roles_and_both_llm_models(tmp_pat
             "plan-writer": {"kind": "opencode", "model": "anthropic/claude-sonnet"},
             "orchestrator": {"model": "openrouter/z-ai/glm-4.6"},
         },
-        "llm": {"model": "a/generator", "prereview_model": "b/judge"},
+        "llm": {"provider": "openrouter", "model": "a/generator", "prereview_model": "b/judge"},
     }
     assert hooks.consumers(tmp_path, data) == [
         Consumer("builder", SLUG, "builder"),
@@ -353,9 +353,14 @@ def test_consumers_are_the_openrouter_opencode_roles_and_both_llm_models(tmp_pat
 
 
 def test_without_llm_keys_the_built_in_model_is_the_one_llm_consumer(tmp_path):
-    assert hooks.consumers(tmp_path, {}) == [
+    assert hooks.consumers(tmp_path, {"llm": {"provider": "openrouter"}}) == [
         Consumer(f"llm:{llm.DEFAULT_MODEL}", llm.DEFAULT_MODEL, None)
     ]
+
+
+def test_with_claude_the_llm_jobs_are_no_consumer(tmp_path):
+    assert hooks.consumers(tmp_path, {}) == []
+    assert hooks.consumers(tmp_path, {"llm": {"model": "a/generator"}}) == []
 
 
 def test_the_default_table_reaches_every_role(tmp_path):
@@ -368,7 +373,7 @@ def test_a_claude_role_on_an_openrouter_model_is_no_consumer(tmp_path):
     """claude reads no opencode config: no target order to keep for it (spec 1.2 D2)."""
     data = {
         "roles": {"reviewer": {"kind": "claude", "model": MODEL}},
-        "llm": {"model": "a/generator"},
+        "llm": {"provider": "openrouter", "model": "a/generator"},
     }
     assert hooks.consumers(tmp_path, data) == [Consumer("llm:a/generator", "a/generator", None)]
 
@@ -377,7 +382,8 @@ def test_refresh_llm_ranks_the_llm_consumers_only(data_dir, refreshes, tmp_path)
     config = tmp_path / SETTINGS_PATH
     config.parent.mkdir(parents=True)
     config.write_text(
-        f'[roles.builder]\nkind = "opencode"\nmodel = "{MODEL}"\n\n[llm]\nmodel = "a/generator"\n',
+        f'[roles.builder]\nkind = "opencode"\nmodel = "{MODEL}"\n\n'
+        '[llm]\nprovider = "openrouter"\nmodel = "a/generator"\n',
         encoding="utf-8",
     )
     assert hooks.refresh_llm(tmp_path, AUTO) == {"llm:a/generator": "switched"}
@@ -390,13 +396,24 @@ def no_key(monkeypatch, tmp_path):
     monkeypatch.setattr(openrouter, "AUTH_PATH", tmp_path / "absent" / "auth.json")
 
 
+#: `[providers].auto` with somebody who asks OpenRouter.
+AUTO_DATA = {"providers": {"auto": True}, "llm": {"provider": "openrouter"}}
+
+
+def test_check_misses_no_key_while_nobody_asks_openrouter(data_dir, no_key, tmp_path):
+    data = {"providers": {"auto": True}}
+    assert hooks.check(tmp_path, data) == []
+    role = {"roles": {"builder": {"kind": "opencode", "model": MODEL}}}
+    assert "no OpenRouter key" in hooks.check(tmp_path, data | role)[0]
+
+
 def test_check_says_nothing_while_auto_is_off(data_dir, no_key, tmp_path):
     assert hooks.check(tmp_path, {}) == []
     assert hooks.check(tmp_path, {"providers": {"auto": 1}}) == []
 
 
 def test_check_names_a_missing_key_when_auto_is_on(data_dir, no_key, tmp_path):
-    lines = hooks.check(tmp_path, {"providers": {"auto": True}})
+    lines = hooks.check(tmp_path, AUTO_DATA)
     assert len(lines) == 1 and "no OpenRouter key" in lines[0]
 
 
@@ -417,14 +434,14 @@ def test_check_takes_an_auth_json_that_is_not_utf8_for_no_key(data_dir, monkeypa
     auth = tmp_path / "auth.json"
     auth.write_bytes(b'{"openrouter": {"key": "caf\xe9"}}')
     monkeypatch.setattr(openrouter, "AUTH_PATH", auth)
-    lines = hooks.check(tmp_path, {"providers": {"auto": True}})
+    lines = hooks.check(tmp_path, AUTO_DATA)
     assert len(lines) == 1 and "no OpenRouter key" in lines[0]
 
 
 def test_check_says_nothing_for_a_key_and_a_store_of_this_version(data_dir, monkeypatch, tmp_path):
     monkeypatch.setenv(openrouter.KEY_ENV, "sk-test")
     store.connect().close()
-    assert hooks.check(tmp_path, {"providers": {"auto": True}}) == []
+    assert hooks.check(tmp_path, AUTO_DATA) == []
 
 
 # -- part D: binding the session, collecting with /activity (plan D) --------------
@@ -538,7 +555,7 @@ def test_reuse_binds_nothing(data_dir, pane, refreshes):
 def llm_config(tmp_path) -> None:
     config = tmp_path / SETTINGS_PATH
     config.parent.mkdir(parents=True)
-    config.write_text('[llm]\nmodel = "a/generator"\n', encoding="utf-8")
+    config.write_text('[llm]\nprovider = "openrouter"\nmodel = "a/generator"\n', encoding="utf-8")
 
 
 def test_refresh_llm_collects_with_activity_after_ranking(

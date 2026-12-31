@@ -79,11 +79,20 @@
 # judge reads code -- so they get separate keys, and the judge inherits
 # only where a line below says so.
 #
+# `provider` says who answers for both. "claude" starts the program `claude`
+# once per call, on your own login and without a key; its models are haiku,
+# sonnet, opus or a full name. A name with a slash and models.auto.toml then
+# do not count, and an effort claude does not know (`minimal`) is not sent.
+# "openrouter" asks over HTTP with an OpenRouter key; [models] and [providers]
+# below reach these two jobs only then. Neither stands in for the other.
+# provider = "claude"                 # claude | openrouter
+#
 # The commit generator:
 #   model:  --model > $LEAN_HERDR_LLM_MODEL > model
 #           > models.auto.toml model > built-in
 #   effort: --effort > effort > built-in "minimal"
-# model = "xiaomi/mimo-v2.6-flash"    # the judge falls back to this
+# model = "haiku"                     # the judge falls back to this;
+#                                     # openrouter: "xiaomi/mimo-v2.6-flash"
 # effort = "minimal"                  # THE GENERATOR ONLY -- not the judge
 #
 # The pre-review judge:
@@ -136,6 +145,7 @@
 # which loses to this file: an explicit [llm].model here survives every
 # check. Off by default -- without `auto = true` nothing is fetched and
 # nothing is written. `lean-herdr models check | apply` run either way.
+# With [llm].provider = "claude" `workspace up` fetches nothing here.
 
 # [models]
 # auto = false                 # true: `workspace up` may refresh the overlay
@@ -149,8 +159,9 @@
 
 # [providers] needs an OpenRouter key ($OPENROUTER_API_KEY or opencode's
 # auth.json). It ranks the OpenRouter endpoints of every opencode role with an
-# `openrouter/` model, and of both [llm] models, by what your own recent
-# requests would cost there, and pins that order (fallbacks stay allowed).
+# `openrouter/` model, and of both [llm] models while their provider is
+# openrouter, by what your own recent requests would cost there, and pins
+# that order (fallbacks stay allowed).
 # An endpoint under 95 % uptime leaves the order while a healthier one is
 # left, and tok/s count per `speed_weight` below. Off by default --
 # without `auto = true` neither a start nor `workspace up` fetches anything.

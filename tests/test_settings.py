@@ -263,6 +263,33 @@ def _write_llm_files(root, *, config=None, overlay=None):
         path.write_text(text, encoding="utf-8")
 
 
+def test_claude_is_the_provider_nobody_has_to_name():
+    from lean_herdr.settings import llm_settings
+
+    assert llm_settings({}).provider == "claude"
+    assert llm_settings({"llm": {"model": "sonnet"}}).provider == "claude"
+    assert llm_settings({"llm": {"provider": "openrouter"}}).provider == "openrouter"
+
+
+@pytest.mark.parametrize("value", ["openai", "Claude", ""])
+def test_a_provider_nobody_knows_is_refused_with_the_known_ones(value):
+    from lean_herdr.settings import SettingsError, llm_settings
+
+    with pytest.raises(SettingsError, match=r"llm.provider=.*'claude', 'openrouter'"):
+        llm_settings({"llm": {"provider": value}})
+
+
+@pytest.mark.parametrize(
+    "overlay", ['[llm]\nmodel = "auto/pick"\n', '[llm]\nmodel = "auto"\n', "[llm]\nmodel = 5\n"]
+)
+def test_with_claude_the_overlay_does_not_count(tmp_path, overlay):
+    """It names a model out of OpenRouter's catalogue. A broken one stops nothing, either."""
+    from lean_herdr.settings import LlmSettings, llm_settings_layered
+
+    _write_llm_files(tmp_path, overlay=overlay)
+    assert llm_settings_layered(tmp_path) == LlmSettings()
+
+
 def test_neither_file_is_every_default(tmp_path):
     """Both files are optional, exactly like the single one was."""
     from lean_herdr.settings import LlmSettings, llm_settings_layered
@@ -273,7 +300,9 @@ def test_neither_file_is_every_default(tmp_path):
 def test_the_overlay_alone_reaches_the_caller(tmp_path):
     from lean_herdr.settings import llm_settings_layered
 
-    _write_llm_files(tmp_path, overlay='[llm]\nmodel = "auto/pick"\n')
+    _write_llm_files(
+        tmp_path, config='[llm]\nprovider = "openrouter"\n', overlay='[llm]\nmodel = "auto/pick"\n'
+    )
     assert llm_settings_layered(tmp_path).model == "auto/pick"
 
 
@@ -295,11 +324,11 @@ def test_the_overlay_gives_model_and_nothing_else(tmp_path):
 
     _write_llm_files(
         tmp_path,
-        config='[llm]\nprereview_effort = "high"\n',
+        config='[llm]\nprovider = "openrouter"\nprereview_effort = "high"\n',
         overlay='[llm]\nmodel = "auto/pick"\neffort = "low"\nprereview_model = "auto/judge"\n',
     )
     got = llm_settings_layered(tmp_path)
-    assert got == LlmSettings(model="auto/pick", prereview_effort="high")
+    assert got == LlmSettings("auto/pick", prereview_effort="high", provider="openrouter")
 
 
 def test_config_toml_beats_the_overlay_where_it_speaks(tmp_path):
@@ -313,14 +342,14 @@ def test_config_toml_beats_the_overlay_where_it_speaks(tmp_path):
 
     _write_llm_files(
         tmp_path,
-        config='[llm]\nmodel = "by/hand"\nprereview_effort = "high"\n',
+        config='[llm]\nprovider = "openrouter"\nmodel = "by/hand"\nprereview_effort = "high"\n',
         overlay=(
             '[llm]\nmodel = "auto/pick"\nprereview_model = "auto/judge"\n'
             'effort = "low"\nprereview_effort = "minimal"\n'
         ),
     )
     got = llm_settings_layered(tmp_path)
-    assert got == LlmSettings(model="by/hand", prereview_effort="high")
+    assert got == LlmSettings("by/hand", prereview_effort="high", provider="openrouter")
 
 
 def test_an_empty_value_in_the_foreground_lets_the_overlay_through(tmp_path):
@@ -333,7 +362,7 @@ def test_an_empty_value_in_the_foreground_lets_the_overlay_through(tmp_path):
 
     _write_llm_files(
         tmp_path,
-        config='[llm]\nmodel = ""\n',
+        config='[llm]\nprovider = "openrouter"\nmodel = ""\n',
         overlay='[llm]\nmodel = "auto/pick"\n',
     )
     assert llm_settings_layered(tmp_path).model == "auto/pick"
@@ -370,7 +399,7 @@ def test_a_broken_overlay_is_loud_here(tmp_path, text):
     swallows it, and it does so for both files at once."""
     from lean_herdr.settings import SettingsError, llm_settings_layered
 
-    _write_llm_files(tmp_path, overlay=text)
+    _write_llm_files(tmp_path, config='[llm]\nprovider = "openrouter"\n', overlay=text)
     with pytest.raises(SettingsError):
         llm_settings_layered(tmp_path)
 
@@ -390,7 +419,9 @@ def test_a_broken_overlay_is_an_overlay_error_and_still_a_settings_error(tmp_pat
         llm_settings_layered,
     )
 
-    _write_llm_files(tmp_path, config='[llm]\nmodel = "by/hand"\n', overlay=text)
+    _write_llm_files(
+        tmp_path, config='[llm]\nprovider = "openrouter"\nmodel = "by/hand"\n', overlay=text
+    )
     with pytest.raises(OverlayError, match="lean-herdr models apply") as caught:
         llm_settings_layered(tmp_path)
     assert isinstance(caught.value, SettingsError)

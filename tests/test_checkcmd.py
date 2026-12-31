@@ -927,7 +927,13 @@ def test_a_project_init_never_touched_is_not_initialised(monkeypatch, repo, snap
             "switch_tolerance",
             id="the providers table",
         ),
-        pytest.param(None, "[llm]\nmodel = 5\n", "lean-herdr models apply", id="the overlay"),
+        pytest.param('[llm]\nprovider = "gpt"\n', None, "provider", id="the llm provider"),
+        pytest.param(
+            '[llm]\nprovider = "openrouter"\n',
+            "[llm]\nmodel = 5\n",
+            "lean-herdr models apply",
+            id="the overlay",
+        ),
     ],
 )
 def test_what_stops_up_or_dispatch_is_an_error(monkeypatch, repo, snapshot, config, overlay, names):
@@ -1400,7 +1406,8 @@ def test_providers_auto_without_a_key_is_named(monkeypatch, repo, snapshot, tmp_
     initialised(monkeypatch, repo)
     monkeypatch.setattr("shutil.which", which_stub(False))
     no_openrouter_key(monkeypatch, tmp_path_factory)
-    (repo / SETTINGS_PATH).write_text("[providers]\nauto = true\n", encoding="utf-8")
+    text = '[providers]\nauto = true\n\n[llm]\nprovider = "openrouter"\n'
+    (repo / SETTINGS_PATH).write_text(text, encoding="utf-8")
     warnings = workspace_check(root=repo)["warnings"]
     assert any("no OpenRouter key" in w for w in warnings), warnings
 

@@ -354,6 +354,10 @@ def model_warnings(data: dict[str, Any] | None = None) -> list[str]:
 #: missing key.
 EFFORTS = ("minimal", "low", "medium", "high")
 
+#: Who answers for both jobs of `[llm]`: the program `claude`, or OpenRouter over HTTP.
+CLAUDE, OPENROUTER = "claude", "openrouter"
+LLM_PROVIDERS = (CLAUDE, OPENROUTER)
+
 
 @dataclass(frozen=True)
 class LlmSettings:
@@ -361,8 +365,9 @@ class LlmSettings:
 
     Deliberately NOT part of RoleSettings. Those describe how a pane is
     split and what a worker is called, and dispatch.py reads every one
-    of them. These four are read by llm.py alone -- and by a process
-    worktrunk starts in repositories this project does not own.
+    of them. These are read by llm.py -- and by a process worktrunk
+    starts in repositories this project does not own. `provider` also
+    decides whether anything else may ask OpenRouter for these two jobs.
 
     The empty string means "not set", so the resolution chain in llm.py
     stays a plain first-non-empty. `None` would need a second spelling
@@ -373,6 +378,7 @@ class LlmSettings:
     prereview_model: str = ""
     effort: str = ""
     prereview_effort: str = ""
+    provider: str = CLAUDE
 
 
 LLM_ALLOWED = frozenset(f.name for f in fields(LlmSettings))
@@ -382,7 +388,7 @@ def llm_settings(data: dict[str, Any] | None = None) -> LlmSettings:
     """`[llm]` out of the settings file. No section: every default.
 
     Same strictness as settings_for(): an unknown key, a wrong type or
-    an effort level OpenRouter does not know is a SettingsError, never a
+    a provider or an effort level nobody knows is a SettingsError, never a
     silent fallback. Whoever writes `effort = "mininal"` must not go
     hunting for the bug in the model.
 
@@ -407,6 +413,8 @@ def llm_settings(data: dict[str, Any] | None = None) -> LlmSettings:
         if not isinstance(value, str):
             raise SettingsError(f"llm.{key}: {value!r} is {type(value).__name__}, not str")
     values = LlmSettings(**block)
+    if values.provider not in LLM_PROVIDERS:
+        raise SettingsError(f"llm.provider={values.provider!r}, allowed: {list(LLM_PROVIDERS)}")
     for key in ("effort", "prereview_effort"):
         level = getattr(values, key)
         if level and level not in EFFORTS:
@@ -437,6 +445,9 @@ def llm_settings_layered(root: str | Path, data: dict[str, Any] | None = None) -
     rule `llm._first()` follows -- so `model = ""` in config.toml lets the
     overlay through instead of blanking it.
 
+    With `provider = "claude"` the overlay does not count and is not even read:
+    it names a model out of OpenRouter's catalogue.
+
     `data` is config.toml ALREADY READ. `dispatch.main()` hands it in
     because it read the file for its RoleSettings anyway, and
     `test_main_reads_config_toml_exactly_once_per_call` counts that read.
@@ -448,6 +459,8 @@ def llm_settings_layered(root: str | Path, data: dict[str, Any] | None = None) -
     """
     base = Path(root)
     above = llm_settings(read_settings(base / SETTINGS_PATH) if data is None else data)
+    if above.provider == CLAUDE:
+        return above
     try:
         below = llm_settings(read_settings(base / OVERLAY_PATH))
     except SettingsError as exc:

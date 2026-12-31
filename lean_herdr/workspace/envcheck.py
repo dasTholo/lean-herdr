@@ -9,12 +9,20 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from lean_herdr.adapters import claude
 from lean_herdr.orders.orderlog import lean_ctx_data_dir
-from lean_herdr.settings import SettingsError, claude_settings_path, vault_conflicts
+from lean_herdr.settings import (
+    CLAUDE,
+    SettingsError,
+    claude_settings_path,
+    llm_settings,
+    vault_conflicts,
+)
 
 
 def sandbox_warning(root: Path) -> str | None:
@@ -41,6 +49,18 @@ def vault_warnings(root: Path) -> list[str]:
         return vault_conflicts(root)
     except SettingsError:
         return []
+
+
+def llm_warnings(data: dict[str, Any]) -> list[str]:
+    """A line when `[llm]` asks the program `claude` and there is none. `data` is valid."""
+    if llm_settings(data).provider != CLAUDE or shutil.which(claude.PROGRAM) is not None:
+        return []
+    line = (
+        f"[llm].provider is 'claude', but {claude.PROGRAM} is not on PATH -- a commit message is "
+        "then the builder's subject line or the file names, and a pre-review is `skipped`. "
+        "Install Claude Code, or set provider = 'openrouter'"
+    )
+    return [line]
 
 
 #: The tools that start a shell. The hook's matcher has to name every one.

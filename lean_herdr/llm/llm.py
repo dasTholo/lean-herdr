@@ -1,15 +1,18 @@
-"""The one HTTP call in this project: a small model, over urllib.
+"""A small model, asked once per call: through `claude`, or over HTTP at OpenRouter.
 
 Two consumers, one module. `generate()` turns worktrunk's rendered
 commit prompt into a commit message -- it IS the
 `commit.generation.command`. `prereview()` runs the same model over a
 branch diff before the expensive reviewer is built. Both go through
-`complete()`, and `complete()` is the only place that talks to the
-network.
+`_ask()`, which hands the prompt to the one provider `[llm]` names:
+`adapters/claude.py` starts the program, `complete()` below is the only
+place that talks to the network. Neither stands in for the other: a diff
+goes to nobody the human has not chosen.
 
 `request` is injectable throughout -- the pattern from
-`worktree.wt_switch()`, and `runner` still is where a real subprocess
-is left: `wt_diff()`. No test in this repository reaches the network.
+`worktree.wt_switch()`, and `runner` still is where `wt_diff()` starts
+a real subprocess. No test in this repository reaches the network or
+starts the real `claude`.
 
 Stdlib plus `worktree.find_worktree()`, reached as `lean-herdr llm` and never
 as a plugin handler. No third-party dependency -- the project declares
@@ -30,13 +33,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-from lean_herdr.adapters import openrouter
+from lean_herdr.adapters import claude, openrouter
 from lean_herdr.adapters.bus import GIT_TIMEOUT_S, BusError, canonical_root
 from lean_herdr.adapters.openrouter import ENDPOINT, api_key
 from lean_herdr.adapters.worktree import find_worktree
 from lean_herdr.orders.orders import COMMIT_RE
 from lean_herdr.settings import (
     EFFORTS,
+    OPENROUTER,
     SETTINGS_PATH,
     LlmSettings,
     OverlayError,
@@ -46,7 +50,12 @@ from lean_herdr.settings import (
     read_settings,
 )
 
-#: OpenRouter's slug, xiaomi/mimo-v2.6-flash since 2026-09-24 (spec B 10); z-ai/glm-5.3 before
+#: The floor of the chain while `[llm].provider` is `claude`, for both jobs. MEASURED
+#: 2026-12-31 on commit 3d30867, 2.3 to 4.0 s per call: two fitting commit messages, a clean
+#: diff passed, the same one with a debug line in it rejected for that line.
+CLAUDE_MODEL = "haiku"
+
+#: The floor with `openrouter`. OpenRouter's slug, xiaomi/mimo-v2.6-flash since 2026-09-24 (spec B 10); z-ai/glm-5.3 before
 #: it (2026-09-19), google/gemini-3.8-flash first (the design, spec 2.2). On a rendered commit
 #: prompt mimo-v2.6-flash wrote a valid message: 395 tokens in, 18 out, $0.00006 (plan B, task 1, M2).
 #: The floor of the chain, never the decision: `models.auto.toml`, `[llm]` in
@@ -73,6 +82,12 @@ MODEL_ENV = "LEAN_HERDR_LLM_MODEL"
 #                          >  DEFAULT_MODEL
 #     prereview() effort:  --effort  >  [llm].prereview_effort
 #                          >  PREREVIEW_EFFORT
+#
+# With `[llm].provider = "claude"`, the default, the levels and their order
+# are the same, but a name that fits OpenRouter alone does not count, and the
+# next level does: `models.auto.toml` is not read, a name with a slash is
+# passed over at every level, the flag included, and the floor is
+# CLAUDE_MODEL. An effort `claude` does not know -- `minimal` -- is not sent.
 #
 # Three things in there are deliberate and not a gap: the effort has NO
 # environment level (a flag and the file are enough for four values);
@@ -120,7 +135,8 @@ HINT_PATH = Path(".lean-ctx") / "lean-herdr" / ".tmp-commit-hint"
 #: staged, say -- and would become the subject of the next message, a squash's included.
 HINT_MAX_AGE_S = 600
 
-#: The generator's second order when a hint fixes the subject. `{hint}` is set with
+#: The generator's second order when a hint fixes the subject: part of the system message at
+#: OpenRouter, behind the prompt with `claude`. `{hint}` is set with
 #: `str.replace`, never `format`: a subject line may carry braces.
 HINT_SYSTEM = (
     "The subject line is fixed: `{hint}`. Write only the body, from the diff. Answer with "
@@ -323,6 +339,8 @@ def complete(
 ) -> str | None:
     """One completion, or None. Never raises, never blocks forever.
 
+    OpenRouter's side of `_ask()`.
+
     `system`, when given, goes ahead of the prompt as the system message;
     the prompt itself is sent unchanged.
 
@@ -476,6 +494,46 @@ def _first(*candidates: str | None, fallback: str) -> str:
     return next((c for c in candidates if c), fallback)
 
 
+def _ask(
+    prompt: str,
+    cfg: LlmSettings,
+    *models: str | None,
+    effort: str,
+    timeout_s: float,
+    request: Any,
+    env: Any,
+    auth_path: Any,
+    system: str | None = None,
+) -> str | None:
+    """One answer from the provider `cfg` names, or None. Never raises.
+
+    `models` are the candidates in the order of THE TWO CHAINS, without the floor: that one
+    and which names count are the provider's.
+    """
+    if cfg.provider == OPENROUTER:
+        return complete(
+            prompt,
+            effort=effort,
+            model=_first(*models, fallback=DEFAULT_MODEL),
+            timeout_s=timeout_s,
+            request=request,
+            env=env,
+            auth_path=auth_path,
+            system=system,
+        )
+    if len(prompt.encode("utf-8")) > MAX_PROMPT_BYTES:
+        return None
+    answer = claude.ask(
+        prompt,
+        model=_first(*(m for m in models if m and "/" not in m), fallback=CLAUDE_MODEL),
+        effort=effort,
+        system=system,
+        timeout_s=timeout_s,
+        env=env,
+    )
+    return _unfence(answer or "") or None
+
+
 def file_settings(root: Any = None, *, cwd: Any = None) -> LlmSettings:
     """`[llm]` from `<repo root>/.lean-ctx/lean-herdr/config.toml` -- NEVER raises.
 
@@ -555,11 +613,20 @@ def generate(
     cfg = file_settings() if settings is None else settings
     system = GENERATE_SYSTEM
     if hint is not None:
-        system = f"{GENERATE_SYSTEM} {HINT_SYSTEM.replace('{hint}', hint)}"
-    answer = complete(
+        order = HINT_SYSTEM.replace("{hint}", hint)
+        # `claude` takes the system prompt on its command line, where every process of the
+        # machine could read the hint: it goes through stdin, behind the prompt.
+        if cfg.provider == OPENROUTER:
+            system = f"{system} {order}"
+        else:
+            prompt = f"{prompt}\n\n{order}"
+    answer = _ask(
         prompt,
+        cfg,
+        model,
+        environ.get(MODEL_ENV),
+        cfg.model,
         effort=_first(effort, cfg.effort, fallback=GENERATE_EFFORT),
-        model=_first(model, environ.get(MODEL_ENV), cfg.model, fallback=DEFAULT_MODEL),
         timeout_s=timeout_s,
         request=request,
         env=env,
@@ -636,8 +703,8 @@ def prereview(
 ) -> tuple[str, str]:
     """(`pass` | `reject` | `skipped`, note). Never raises.
 
-    `skipped` for every failure of the machinery itself -- no key,
-    timeout, unparsable answer, empty diff, a diff over the cap. NEVER
+    `skipped` for every failure of the machinery itself -- no key, no
+    `claude`, timeout, unparsable answer, empty diff, a diff over the cap. NEVER
     `reject`. That is the technical form of the design decision: the
     model may block, its plumbing may not.
 
@@ -667,17 +734,15 @@ def prereview(
         return "skipped", "diff_too_large"
     environ = os.environ if env is None else env
     cfg = file_settings() if settings is None else settings
-    answer = complete(
+    answer = _ask(
         (PLAN_PREREVIEW_PROMPT if plan else PREREVIEW_PROMPT).format(order=order, diff=diff),
+        cfg,
+        model,
+        environ.get(PREREVIEW_MODEL_ENV),
+        cfg.prereview_model,
+        environ.get(MODEL_ENV),
+        cfg.model,
         effort=_first(effort, cfg.prereview_effort, fallback=PREREVIEW_EFFORT),
-        model=_first(
-            model,
-            environ.get(PREREVIEW_MODEL_ENV),
-            cfg.prereview_model,
-            environ.get(MODEL_ENV),
-            cfg.model,
-            fallback=DEFAULT_MODEL,
-        ),
         timeout_s=timeout_s,
         request=request,
         env=env,
@@ -820,7 +885,9 @@ def build_parser() -> argparse.ArgumentParser:
         ".lean-ctx/lean-herdr/config.toml, then the same key in "
         "models.auto.toml beside it, then the built-in default. "
         "prereview: beats $LEAN_HERDR_PREREVIEW_MODEL, then "
-        "[llm].prereview_model, then those same four",
+        "[llm].prereview_model, then those same four. "
+        "With [llm].provider = 'claude' a name with a slash and models.auto.toml "
+        "do not count",
     )
     p.add_argument(
         # EFFORTS, not a second spelling of the same four words: the
@@ -872,7 +939,8 @@ def main(argv: list[str] | None = None) -> int:
         hint: str | None = None
         try:
             hint = take_hint()
-            if not api_key():
+            cfg = file_settings()
+            if cfg.provider == OPENROUTER and not api_key():
                 print(
                     f"lean-herdr llm: no ${openrouter.KEY_ENV} and no opencode key "
                     "store -- "
@@ -888,6 +956,7 @@ def main(argv: list[str] | None = None) -> int:
                 model=args.model,
                 effort=args.effort,
                 timeout_s=args.timeout or GENERATE_TIMEOUT_S,  # 0 is refused
+                settings=cfg,
                 hint=hint,
             )
         except Exception as exc:  # noqa: BLE001 -- a failure would abort the commit

@@ -19,7 +19,7 @@ DEEPSEEK = "deepseek/deepseek-v3.2"
 GEMINI = "google/gemini-3.8-flash"
 DATA = {
     "roles": {"builder": {"kind": "opencode", "model": "openrouter/" + DEEPSEEK}},
-    "llm": {"model": GEMINI},
+    "llm": {"provider": "openrouter", "model": GEMINI},
 }
 
 

@@ -20,7 +20,7 @@ Herdr installs no toolchains — these things must be present:
 | `worktrunk` (`wt`) >= 0.75.0 | one worktree per branch, merge, cleanup | `cargo install worktrunk` |
 | Herdr plugin `devashish2203/herdr-worktrunk` | optional: `dispatch` needs it no longer -- lean-herdr runs no `herdr worktree open`, and `wt switch` opens no workspace (measured); it needs `fzf` and `jq` | `herdr plugin install devashish2203/herdr-worktrunk` |
 | `opencode` >= 2.1.3 | roles that run on opencode, by default the orchestrator; every pane runs its own `opencode serve` (measured on 2.1.3); 1.x and 2.0.x are not supported | see the opencode project |
-| Claude Code >= 2.1.252 | orchestrator, builder and every other role on claude | see the Claude Code project |
+| Claude Code >= 2.1.252 | orchestrator, builder and every other role on claude; commit messages and pre-review (measured on 2.1.358), see [The commit generator](#the-commit-generator) | see the Claude Code project |
 
 herdr ships an integration per agent runtime that reports `working`, `idle` and `blocked` for a pane --
 `dispatch --await` and the blocked-dialog escalation build on it. Keep both current after every herdr
@@ -134,25 +134,42 @@ this repository counts: `lean-herdr workspace check` reads it before the machine
 generator can be scoped to one repository. A key with `*` is not evaluated. The machine-wide line works
 everywhere and stays the recommendation.
 
-The key is read from `$OPENROUTER_API_KEY`, else from opencode's own store at
-`~/.local/share/opencode/auth.json`. With neither, commits fall back to file
-names and nothing breaks.
+The program `claude` writes the message, on your own login and with the model `haiku`. It
+needs no key: whoever started `claude` once and logged in is done. lean-herdr starts it once
+per message, without tools, MCP servers, hooks, settings, `CLAUDE.md` or a saved session, in an
+empty temporary directory, and hands it the prompt on stdin. When it is missing, logged out or
+too slow, commits fall back to the builder's subject line or to file names and nothing breaks;
+OpenRouter is not asked instead. `lean-herdr workspace check` warns when it is missing.
+
+The flags it is started with were measured on `claude` 2.1.358. An older `claude` may not know
+them; commit texts and the pre-review then fall back: to the subject line or the file names, and
+to `skipped`.
+
+To ask OpenRouter instead, say so per project:
+
+    # .lean-ctx/lean-herdr/config.toml
+    [llm]
+    provider = "openrouter"
+
+Its key is read from `$OPENROUTER_API_KEY`, else from opencode's own store at
+`~/.local/share/opencode/auth.json`. With neither, commits fall back the same way.
 
     export OPENROUTER_API_KEY=<your key>
 
 **The new attack surface, named:** the builder may now run a command that
-sends the contents of its worktree to a third-party service. That was already
+sends the contents of its worktree to Anthropic or to OpenRouter. That was already
 true of every agent in this project, but here without a model in between that
 could refuse. In a repository with secrets in it, do not configure the
 generator.
 
 ## The provider choice
 
-`[providers]` needs the same OpenRouter key as the commit generator: `$OPENROUTER_API_KEY`,
-else opencode's `auth.json`. Without one, `lean-herdr providers` answers `no_key` and writes
-no target order and no `<role>.json`, and `lean-herdr workspace check` names the missing key
-while `[providers].auto` is on. A store written by a newer lean-herdr is named there too
-(`store_version`); every reader then takes its fallback. The store itself, `lean-herdr.db`,
+`[providers]` matters to whoever uses OpenRouter: an opencode role on an `openrouter/` model, or
+`[llm]` with `provider = "openrouter"`. It needs the key named above. Without one,
+`lean-herdr providers` answers `no_key` and writes no target order and no `<role>.json`, and
+`lean-herdr workspace check` names the missing key while `[providers].auto` is on and something
+asks OpenRouter. A store written by a newer lean-herdr is named there too (`store_version`);
+every reader then takes its fallback. The store itself, `lean-herdr.db`,
 appears key or not and `auto` or not: `lean-herdr providers` creates it, and so does every
 start or reuse of an opencode pane on an `openrouter/` model -- a start records in it which
 order the pane loaded.

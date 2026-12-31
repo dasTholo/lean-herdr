@@ -35,6 +35,7 @@ from lean_herdr.adapters import openrouter
 from lean_herdr.adapters.bus import BusError, canonical_root
 from lean_herdr.llm import llm
 from lean_herdr.settings import (
+    OPENROUTER,
     OVERLAY_PATH,
     SETTINGS_PATH,
     ModelsSettings,
@@ -406,7 +407,9 @@ def main(argv: list[str] | None = None) -> int:
             # `current` is the one answer that needs the overlay, and the one
             # place it stays loud: an OverlayError is a SettingsError. Read
             # BEFORE the fetch, so a broken file costs no request.
-            current = llm_settings_layered(root, data).model or llm.DEFAULT_MODEL
+            # Of `openrouter`, whatever provider is chosen: the other one has no overlay.
+            asked = {**data, "llm": {**data.get("llm", {}), "provider": OPENROUTER}}
+            current = llm_settings_layered(root, asked).model or llm.DEFAULT_MODEL
             models = fetch(requires=cfg.requires)
             if models is None:
                 result = {"ok": False, "error": "no_catalog"}

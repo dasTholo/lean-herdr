@@ -21,6 +21,7 @@ from lean_herdr.adapters.herdr import Herdr
 from lean_herdr.adapters.join import resolve_agent_id
 from lean_herdr.providers import observe, rank, store
 from lean_herdr.settings import (
+    OPENROUTER,
     SETTINGS_PATH,
     LlmSettings,
     ProvidersSettings,
@@ -66,7 +67,10 @@ def model_slug(model: str) -> str | None:
 
 
 def _llm_models(root: Path, data: dict[str, Any]) -> list[str]:
-    """Both `[llm]` models at file level: config > overlay > built-in (spec 6.2)."""
+    """Both `[llm]` models at file level: config > overlay > built-in (spec 6.2).
+
+    None while `claude` answers for both: no endpoint of OpenRouter serves them.
+    """
     from lean_herdr.llm.llm import DEFAULT_MODEL
 
     try:
@@ -76,6 +80,8 @@ def _llm_models(root: Path, data: dict[str, Any]) -> list[str]:
             cfg = llm_settings(data)
         except SettingsError:
             cfg = LlmSettings()
+    if cfg.provider != OPENROUTER:
+        return []
     generator = cfg.model or DEFAULT_MODEL
     return sorted({generator, cfg.prereview_model or generator})
 
@@ -326,14 +332,20 @@ def _collect(cfg: ProvidersSettings) -> None:
 
 
 def refresh_llm(root: Path, providers_cfg: ProvidersSettings) -> dict[str, str]:
-    """`refresh` for every `llm:` consumer of this project -- `workspace up` (spec 6.5)."""
+    """`refresh` for every `llm:` consumer of this project -- `workspace up` (spec 6.5).
+
+    A project without any consumer asks OpenRouter nothing, its bill included.
+    """
     try:
         data = read_settings(Path(root) / SETTINGS_PATH)
     except SettingsError:
         return {}
+    found = consumers(root, data)
+    if not found:
+        return {}
     answers = {
         c.consumer: _refresh(c.consumer, c.model, providers_cfg, allowed=True)
-        for c in consumers(root, data)
+        for c in found
         if c.role is None
     }
     _collect(providers_cfg)
@@ -344,7 +356,8 @@ def check(root: Path, data: Mapping[str, Any]) -> list[str]:
     """`workspace check`'s lines while `[providers].auto` is on: no key, a newer store (spec 8).
 
     Reads, writes nothing: the store's version comes out of the file header. A broken
-    `[providers]` block is `_config_errors`' to report, not this.
+    `[providers]` block is `_config_errors`' to report, not this. No key is missing while
+    nothing in this project asks OpenRouter.
     """
     try:
         cfg = providers_settings(dict(data))
@@ -353,7 +366,7 @@ def check(root: Path, data: Mapping[str, Any]) -> list[str]:
     if not cfg.auto:
         return []
     lines = []
-    if not openrouter.api_key():
+    if consumers(root, data) and not openrouter.api_key():
         lines.append(
             "[providers].auto is on but there is no OpenRouter key -- set $OPENROUTER_API_KEY "
             "or log opencode in to OpenRouter; until then nothing is ranked (no_key)"

@@ -30,6 +30,7 @@ from lean_herdr.adapters.herdr import (
     timeout_ms_for,
 )
 from lean_herdr.settings import (
+    OPENROUTER,
     ORCHESTRATOR_AGENT,
     SETTINGS_PATH,
     ProvidersSettings,
@@ -334,7 +335,8 @@ def workspace_up(*, root: Path | None = None, herdr: Herdr | None = None) -> dic
     read must not be answered with defaults.
 
     The overlay is not read here at all. It carries `model` alone, and
-    `up` needs only the two efforts out of `[llm]`.
+    `up` needs only the provider and the two efforts out of `[llm]`. While
+    the provider is `claude`, nothing here asks OpenRouter for these two jobs.
     """
     base = root if root is not None else canonical_root()
     path = base / SETTINGS_PATH
@@ -367,7 +369,7 @@ def workspace_up(*, root: Path | None = None, herdr: Herdr | None = None) -> dic
         providers_cfg=providers,
         effort=role.effort,
     )
-    if models.auto:
+    if models.auto and llm_cfg.provider == OPENROUTER:
         # AFTER the start, never before: `up` opens the working day, and a
         # price comparison must not stand between the operator and a running
         # orchestrator. Merged in additively -- `ok` belongs to the start

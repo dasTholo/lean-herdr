@@ -53,6 +53,19 @@ def no_user_lean_ctx_config(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def no_real_claude(monkeypatch, tmp_path_factory):
+    """`llm.py` starts the program `claude`, on the login of whoever runs the suite.
+
+    Never from a test: every test starts with a program that fails like a claude nobody is
+    logged in to. A test that wants an answer puts a program or a function of its own there.
+    """
+    program = tmp_path_factory.mktemp("no-real-claude") / "claude"
+    program.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    program.chmod(0o755)
+    monkeypatch.setattr("lean_herdr.adapters.claude.PROGRAM", str(program))
+
+
+@pytest.fixture(autouse=True)
 def no_management_key(monkeypatch):
     """`observe.collect` asks OpenRouter's `/activity` with `$OPENROUTER_MANAGEMENT_KEY`.
 

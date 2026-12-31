@@ -29,7 +29,7 @@ from tests.doubles import Completed
 #: it generate() calls file_settings(), which runs `git rev-parse` and
 #: reads THIS repository's own .lean-ctx/lean-herdr/config.toml -- a unit test
 #: that quietly depends on the checkout it runs in.
-NO_FILE = LlmSettings()
+NO_FILE = LlmSettings(provider="openrouter")
 
 DIFFSTAT_PROMPT = """<task>write a commit message</task>
 <diffstat>
@@ -189,7 +189,7 @@ def test_the_body_carries_model_and_effort(no_store):
 
 def test_the_precedence_runs_flag_environment_file_constant(no_store):
     """One test for the whole chain, so a reordering cannot hide."""
-    cfg = LlmSettings(model="file/model", effort="medium")
+    cfg = LlmSettings(model="file/model", effort="medium", provider="openrouter")
     env = {openrouter.KEY_ENV: "k", llm.MODEL_ENV: "env/model"}
 
     def sent(**kw):
@@ -217,7 +217,7 @@ def test_without_a_file_and_without_an_environment_the_constants_win(no_store):
         request=spy,
         env={openrouter.KEY_ENV: "k"},
         auth_path=no_store,
-        settings=LlmSettings(),
+        settings=NO_FILE,
     )
     body = spy.json_body()
     assert body["model"] == llm.DEFAULT_MODEL
@@ -238,7 +238,7 @@ def test_generate_asks_for_the_message_alone(no_store):
         request=spy,
         env={openrouter.KEY_ENV: "k"},
         auth_path=no_store,
-        settings=LlmSettings(),
+        settings=NO_FILE,
     )
     assert spy.json_body()["messages"] == [
         {"role": "system", "content": llm.GENERATE_SYSTEM},
@@ -307,10 +307,9 @@ def test_a_broken_overlay_costs_the_defaults_not_the_commit(tmp_path, capsys):
     `models.auto.toml` is written by a machine, and a machine that writes
     nonsense must not be able to abort every commit in this repository.
     """
-    path = tmp_path / OVERLAY_PATH
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("[llm]\nmodel = 5\n", encoding="utf-8")
-    assert llm.file_settings(tmp_path) == LlmSettings()
+    _write_config(tmp_path, '[llm]\nprovider = "openrouter"\n')
+    (tmp_path / OVERLAY_PATH).write_text("[llm]\nmodel = 5\n", encoding="utf-8")
+    assert llm.file_settings(tmp_path) == NO_FILE
     assert "ignoring the overlay" in capsys.readouterr().err
 
 
@@ -320,9 +319,11 @@ def test_a_broken_overlay_costs_the_overlay_and_not_config_toml(tmp_path, capsys
     One `try` around both files used to hand back the defaults here, and the
     commit ran on the built-in model although config.toml named another.
     """
-    _write_config(tmp_path, '[llm]\nmodel = "by/hand"\neffort = "low"\n')
+    _write_config(tmp_path, '[llm]\nprovider = "openrouter"\nmodel = "by/hand"\neffort = "low"\n')
     (tmp_path / OVERLAY_PATH).write_text("[llm]\nmodel = 5\n", encoding="utf-8")
-    assert llm.file_settings(tmp_path) == LlmSettings(model="by/hand", effort="low")
+    assert llm.file_settings(tmp_path) == LlmSettings(
+        model="by/hand", effort="low", provider="openrouter"
+    )
     err = capsys.readouterr().err
     assert "ignoring the overlay" in err, err
     assert str(OVERLAY_PATH) in err, err
@@ -334,7 +335,7 @@ def test_the_overlay_is_read_under_config_toml(tmp_path):
     The proof is `model`, because `model` is the one key the overlay gives --
     config.toml here is silent on it and speaks on `prereview_model` instead.
     """
-    _write_config(tmp_path, '[llm]\nprereview_model = "by/hand"\n')
+    _write_config(tmp_path, '[llm]\nprovider = "openrouter"\nprereview_model = "by/hand"\n')
     overlay = tmp_path / OVERLAY_PATH
     overlay.write_text('[llm]\nmodel = "auto/pick"\n', encoding="utf-8")
     got = llm.file_settings(tmp_path)
@@ -464,6 +465,7 @@ def test_generate_writes_the_message_and_exits_zero(monkeypatch, capsys, tmp_pat
     # $OPENROUTER_API_KEY the file would otherwise never be consulted.
     monkeypatch.setattr(llm.os, "environ", {})
     monkeypatch.setattr(llm.sys, "stdin", _Stdin(DIFFSTAT_PROMPT))
+    monkeypatch.setattr(llm, "file_settings", lambda: NO_FILE)
     monkeypatch.setattr(llm, "generate", lambda *a, **kw: "feat(llm): add the generator")
     assert llm.main(["generate"]) == 0
     captured = capsys.readouterr()
@@ -472,7 +474,8 @@ def test_generate_writes_the_message_and_exits_zero(monkeypatch, capsys, tmp_pat
 
 
 def test_the_flags_reach_generate(monkeypatch, tmp_path):
-    """The whole job of this CLI: three flags onto three keyword arguments."""
+    """The whole job of this CLI: three flags onto three keyword arguments, and the file."""
+    monkeypatch.setattr(llm, "file_settings", lambda: NO_FILE)
     monkeypatch.setattr(llm, "take_hint", lambda *a, **kw: None)
     monkeypatch.setattr(openrouter, "AUTH_PATH", tmp_path / "absent.json")
     monkeypatch.setattr(llm.os, "environ", {openrouter.KEY_ENV: "k"})
@@ -493,6 +496,7 @@ def test_the_flags_reach_generate(monkeypatch, tmp_path):
         "effort": "high",
         "timeout_s": 5.0,
         "hint": None,
+        "settings": NO_FILE,
     }
 
 
@@ -555,6 +559,7 @@ def test_generate_exits_zero_even_when_everything_breaks(monkeypatch, capsys, tm
 
 
 def test_a_missing_key_says_so_on_stderr(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(llm, "file_settings", lambda: NO_FILE)
     monkeypatch.setattr(llm, "take_hint", lambda *a, **kw: None)
     monkeypatch.setattr(openrouter, "AUTH_PATH", tmp_path / "absent.json")
     monkeypatch.setattr(llm.os, "environ", {})
@@ -681,7 +686,9 @@ def test_the_judges_precedence_runs_all_six_levels(no_store):
         prereview_model="file/judge",
         effort="minimal",
         prereview_effort="medium",
+        provider="openrouter",
     )
+    shared = LlmSettings(model="file/shared", provider="openrouter")
     both = {
         llm.MODEL_ENV: "env/shared",
         llm.PREREVIEW_MODEL_ENV: "env/judge",
@@ -694,12 +701,12 @@ def test_the_judges_precedence_runs_all_six_levels(no_store):
     assert (
         judged(
             no_store,
-            cfg=LlmSettings(model="file/shared"),
+            cfg=shared,
             env={llm.MODEL_ENV: "env/shared"},
         )["model"]
         == "env/shared"
     )
-    assert judged(no_store, cfg=LlmSettings(model="file/shared"))["model"] == "file/shared", (
+    assert judged(no_store, cfg=shared)["model"] == "file/shared", (
         "with nothing of its own the judge shares the model"
     )
     assert judged(no_store)["model"] == llm.DEFAULT_MODEL
@@ -713,11 +720,10 @@ def test_the_judge_gets_no_commit_instruction(no_store):
 def test_the_judge_does_not_inherit_the_commit_generators_effort(no_store):
     """`[llm].effort` is the formatter's `minimal`. Inheriting it would
     make the judge as thoughtless as the formatter, silently."""
-    cfg = LlmSettings(effort="minimal")
+    cfg = LlmSettings(effort="minimal", provider="openrouter")
+    own = LlmSettings(effort="minimal", prereview_effort="high", provider="openrouter")
     assert judged(no_store, cfg=cfg)["reasoning"] == {"effort": llm.PREREVIEW_EFFORT}
-    assert judged(no_store, cfg=LlmSettings(effort="minimal", prereview_effort="high"))[
-        "reasoning"
-    ] == {"effort": "high"}
+    assert judged(no_store, cfg=own)["reasoning"] == {"effort": "high"}
     assert judged(no_store, cfg=cfg, effort="low")["reasoning"] == {"effort": "low"}
 
 

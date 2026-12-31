@@ -57,7 +57,12 @@ from lean_herdr.settings import (
     workspace_settings,
 )
 from lean_herdr.workers.dispatch import LOG_COMMANDS, effort_problem
-from lean_herdr.workspace.envcheck import guard_warnings, sandbox_warning, vault_warnings
+from lean_herdr.workspace.envcheck import (
+    guard_warnings,
+    llm_warnings,
+    sandbox_warning,
+    vault_warnings,
+)
 from lean_herdr.workspace.templating import (
     LAYOUT,
     LOCK_PATH,
@@ -1048,6 +1053,7 @@ def workspace_check(*, root: Path | None = None, runner: Any = subprocess.run) -
         + ([] if sandbox is None else [sandbox])
         + vault_warnings(base)
         + guard_warnings(base, kinds)
+        + llm_warnings(data)
         + _role_warnings(base, data)
         + _claude_trust_warnings(base, data)
         + _layout_key_warnings(data)
