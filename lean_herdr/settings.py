@@ -393,7 +393,7 @@ def llm_settings(data: dict[str, Any] | None = None) -> LlmSettings:
     hunting for the bug in the model.
 
     Note who catches it, because the two consumers differ on purpose:
-    `llm.file_settings()` swallows this and takes the defaults -- it
+    `llm.file_settings()` swallows this and asks no provider at all -- it
     serves `lean-herdr llm generate`, where a raise would abort the
     commit worktrunk is in the middle of. `dispatch.main()` calls this
     function directly and lets it through as `config_error:` -- there

@@ -20,7 +20,7 @@ Herdr installs no toolchains — these things must be present:
 | `worktrunk` (`wt`) >= 0.75.0 | one worktree per branch, merge, cleanup | `cargo install worktrunk` |
 | Herdr plugin `devashish2203/herdr-worktrunk` | optional: `dispatch` needs it no longer -- lean-herdr runs no `herdr worktree open`, and `wt switch` opens no workspace (measured); it needs `fzf` and `jq` | `herdr plugin install devashish2203/herdr-worktrunk` |
 | `opencode` >= 2.1.3 | roles that run on opencode, by default the orchestrator; every pane runs its own `opencode serve` (measured on 2.1.3); 1.x and 2.0.x are not supported | see the opencode project |
-| Claude Code >= 2.1.252 | orchestrator, builder and every other role on claude; commit messages and pre-review (measured on 2.1.358), see [The commit generator](#the-commit-generator) | see the Claude Code project |
+| Claude Code >= 2.1.358 | orchestrator, builder and every other role on claude; commit messages and pre-review, see [The commit generator](#the-commit-generator) | see the Claude Code project |
 
 herdr ships an integration per agent runtime that reports `working`, `idle` and `blocked` for a pane --
 `dispatch --await` and the blocked-dialog escalation build on it. Keep both current after every herdr
@@ -152,7 +152,8 @@ To ask OpenRouter instead, say so per project:
     provider = "openrouter"
 
 Its key is read from `$OPENROUTER_API_KEY`, else from opencode's own store at
-`~/.local/share/opencode/auth.json`. With neither, commits fall back the same way.
+`~/.local/share/opencode/auth.json`. With neither, commits fall back the same way. They do so too
+when `config.toml` cannot be read or holds a wrong value: then neither provider is asked.
 
     export OPENROUTER_API_KEY=<your key>
 

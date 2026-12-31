@@ -1131,7 +1131,10 @@ in `models.auto.toml` beside it, which beats the built-in; `--effort` beats
 `[llm].effort`, which beats the built-in `minimal`. The pre-review judge has
 keys of its own — see the work-order section. `models.auto.toml` is what
 `lean-herdr models` writes, and it loses to every line an operator wrote by
-hand. A broken `models.auto.toml` costs the overlay alone, a broken `config.toml` the defaults -- neither costs the commit.
+hand. A broken `models.auto.toml` costs the overlay alone. A `config.toml` that cannot be read or holds
+a wrong value asks no provider at all, since nobody knows which one you chose: the commit message then
+comes from the builder's subject line or the file names, `llm prereview` answers `skipped`, and stderr
+says why. A missing file, or one without `[llm]` or `provider`, means `claude`. Neither costs the commit.
 
 Which model and which runtime each role gets is configured per role, in
 `[roles.orchestrator]`, `[roles.builder]`, `[roles.reviewer]`, `[roles.plan-writer]` and `[roles.plan-reviewer]`:
@@ -1156,8 +1159,8 @@ Which model and which runtime each role gets is configured per role, in
 A suggested set, as of 2026-10-24: `openrouter/xiaomi/mimo-v2.6-flash` for the orchestrator,
 `openrouter/xiaomi/mimo-v2.6-pro` for the plan reviewer, and the task reviewer on Claude Code with
 `opus` -- a different model than the builder on `sonnet`. `xiaomi/mimo-v2.6-flash` stays the built-in
-`[llm]` model for `provider = "openrouter"`. The template carries these lines commented out; no role has a built-in model. The one-task
-probe of plan opencode-v2 is what turns "suggested" into "tested".
+`[llm]` model for `provider = "openrouter"`. The template carries these lines commented out; no role
+has a built-in model. The one-task probe of plan opencode-v2 is what turns "suggested" into "tested".
 
 `effort` is how hard a role's runtime thinks: `low`, `medium`, `high`, `xhigh` or `max` under
 `kind = "claude"`, handed over as `claude --effort`. Without the key the runtime's own default holds.

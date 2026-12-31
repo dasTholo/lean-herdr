@@ -10,6 +10,7 @@ runs a real subprocess, so it still needs a `subprocess.run` double. Two
 seams, two doubles -- that is the shape of the module now.
 """
 
+import io
 import json
 import os
 import subprocess
@@ -265,11 +266,11 @@ def _write_config(root: Path, text: str) -> Path:
     return path
 
 
-def test_a_broken_settings_file_costs_the_defaults_not_the_commit(tmp_path, capsys):
+def test_a_broken_settings_file_costs_the_provider_not_the_commit(tmp_path, capsys):
     """The hard invariant, at the one place that could break it."""
     _write_config(tmp_path, "[llm]\nmodel = 5\n")
-    assert llm.file_settings(tmp_path) == LlmSettings()
-    assert "ignoring the settings file" in capsys.readouterr().err
+    assert llm.file_settings(tmp_path) == LlmSettings(provider="")
+    assert "no provider is asked" in capsys.readouterr().err
 
 
 def test_a_directory_that_is_no_repository_costs_the_defaults(tmp_path, capsys):
@@ -277,7 +278,7 @@ def test_a_directory_that_is_no_repository_costs_the_defaults(tmp_path, capsys):
     assert "ignoring the settings file" in capsys.readouterr().err
 
 
-def test_an_undecodable_repo_root_costs_the_defaults_not_the_run(monkeypatch, capsys):
+def test_an_undecodable_repo_root_costs_the_provider_not_the_run(monkeypatch, capsys):
     """The last stretch of the same path F1 closed one layer further in.
 
     `canonical_root()` runs `git rev-parse` with `text=True` and no
@@ -292,13 +293,62 @@ def test_an_undecodable_repo_root_costs_the_defaults_not_the_run(monkeypatch, ca
         raise UnicodeDecodeError("utf-8", b"\xe9", 0, 1, "invalid start byte")
 
     monkeypatch.setattr(llm, "canonical_root", boom)
-    assert llm.file_settings() == LlmSettings()
-    assert "ignoring the settings file" in capsys.readouterr().err
+    assert llm.file_settings() == LlmSettings(provider="")
+    assert "no provider is asked" in capsys.readouterr().err
 
 
 def test_a_missing_file_is_the_normal_case_and_says_nothing(tmp_path, capsys):
     assert llm.file_settings(tmp_path) == LlmSettings()
     assert capsys.readouterr().err == "", "an absent file is not a complaint"
+
+
+def _spy_both_providers(monkeypatch, root: Path) -> list[str]:
+    """`root` is the project, and every request to either provider lands in the list."""
+    asked: list[str] = []
+
+    def claude_ask(*_a, **_kw):
+        asked.append("claude")
+
+    def openrouter_complete(*_a, **_kw):
+        asked.append("openrouter")
+
+    monkeypatch.setattr(llm, "canonical_root", lambda *_a, **_kw: root)
+    monkeypatch.setattr(llm.claude, "ask", claude_ask)
+    monkeypatch.setattr(llm, "complete", openrouter_complete)
+    monkeypatch.setattr(llm, "take_hint", lambda: None)
+    monkeypatch.setattr(llm, "api_key", lambda: "k")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(DIFFSTAT_PROMPT))
+    return asked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '[llm]\nprovider = "openrouter"\neffort = "lwo"\n',
+        '[llm\nprovider = "openrouter"\n',
+        None,
+    ],
+    ids=["typo-in-effort", "malformed-toml", "a-directory"],
+)
+def test_a_provider_nobody_can_read_gets_no_request(text, monkeypatch, tmp_path, capsys):
+    if text is None:
+        (tmp_path / SETTINGS_PATH).mkdir(parents=True)
+    else:
+        _write_config(tmp_path, text)
+    asked = _spy_both_providers(monkeypatch, tmp_path)
+    assert llm.main(["generate"]) == 0
+    out, err = capsys.readouterr()
+    assert asked == []
+    assert out == "Changes to lean_herdr/llm.py, tests/test_llm.py\n"
+    assert "no provider is asked" in err and str(SETTINGS_PATH) in err, err
+    assert llm.prereview("the order", "+a line") == ("skipped", "settings_unreadable")
+    assert asked == []
+
+
+def test_a_missing_file_asks_claude(monkeypatch, tmp_path, capsys):
+    asked = _spy_both_providers(monkeypatch, tmp_path)
+    assert llm.main(["generate"]) == 0
+    assert asked == ["claude"]
 
 
 def test_a_broken_overlay_costs_the_defaults_not_the_commit(tmp_path, capsys):

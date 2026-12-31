@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from lean_herdr.adapters import claude, openrouter
-from lean_herdr.adapters.bus import GIT_TIMEOUT_S, BusError, canonical_root
+from lean_herdr.adapters.bus import GIT_TIMEOUT_S, BusError, GitUnusable, canonical_root
 from lean_herdr.adapters.openrouter import ENDPOINT, api_key
 from lean_herdr.adapters.worktree import find_worktree
 from lean_herdr.orders.orders import COMMIT_RE
@@ -55,9 +55,13 @@ from lean_herdr.settings import (
 #: diff passed, the same one with a debug line in it rejected for that line.
 CLAUDE_MODEL = "haiku"
 
-#: The floor with `openrouter`. OpenRouter's slug, xiaomi/mimo-v2.6-flash since 2026-09-24 (spec B 10); z-ai/glm-5.3 before
-#: it (2026-09-19), google/gemini-3.8-flash first (the design, spec 2.2). On a rendered commit
-#: prompt mimo-v2.6-flash wrote a valid message: 395 tokens in, 18 out, $0.00006 (plan B, task 1, M2).
+#: `LlmSettings.provider` when config.toml is there but cannot be trusted: nobody is asked.
+NO_PROVIDER = ""
+
+#: The floor with `openrouter`. OpenRouter's slug, xiaomi/mimo-v2.6-flash since 2026-09-24
+#: (spec B 10); z-ai/glm-5.3 before it (2026-09-19), google/gemini-3.8-flash first (the design,
+#: spec 2.2). On a rendered commit prompt mimo-v2.6-flash wrote a valid message: 395 tokens in,
+#: 18 out, $0.00006 (plan B, task 1, M2).
 #: The floor of the chain, never the decision: `models.auto.toml`, `[llm]` in
 #: .lean-ctx/lean-herdr/config.toml, `$LEAN_HERDR_LLM_MODEL` and the CLI flag
 #: beat it, in that rising order. See the precedence block below.
@@ -510,6 +514,8 @@ def _ask(
     `models` are the candidates in the order of THE TWO CHAINS, without the floor: that one
     and which names count are the provider's.
     """
+    if cfg.provider == NO_PROVIDER:
+        return None
     if cfg.provider == OPENROUTER:
         return complete(
             prompt,
@@ -540,10 +546,14 @@ def file_settings(root: Any = None, *, cwd: Any = None) -> LlmSettings:
     Never, and that is the whole reason this wrapper exists next to
     `settings.llm_settings()`. worktrunk starts `lean-herdr llm generate`
     in EVERY repository on the machine, and a failing generation command
-    aborts the commit (spec 2.3). A missing file, a directory that is
-    not a repository, a broken TOML and a bad value therefore all cost
-    the built-in defaults -- never the commit. The reason goes to
+    aborts the commit (spec 2.3). The reason for whatever it gives up goes to
     stderr, where an operator sees it without the commit paying for it.
+
+    A missing file, no `[llm]` in it and a directory that is no repository are
+    the built-in defaults. A config.toml that cannot be read or holds a wrong
+    value is `provider = NO_PROVIDER`: nobody knows which provider the human
+    chose, so none gets a request. The same goes for a git that cannot say
+    where the file is.
 
     `SETTINGS_PATH` is relative and gets joined onto the repo root, not
     onto $PWD: the generator runs in the builder's worktree, and a
@@ -554,31 +564,38 @@ def file_settings(root: Any = None, *, cwd: Any = None) -> LlmSettings:
 
     Two files, one rule: `models.auto.toml` below, `config.toml` above. A
     broken overlay costs the overlay alone -- config.toml still counts, and
-    the reason goes to stderr. A broken config.toml costs the defaults.
-    Neither costs the commit.
+    the reason goes to stderr.
     """
     try:
-        base = Path(root) if root is not None else canonical_root(cwd)
+        try:
+            base = Path(root) if root is not None else canonical_root(cwd)
+        except BusError as exc:
+            if isinstance(exc, GitUnusable):
+                raise
+            # No repository, no project: nobody has chosen anything there.
+            print(f"lean-herdr llm: ignoring the settings file: {exc}", file=sys.stderr)
+            return LlmSettings()
         try:
             return llm_settings_layered(base)
         except OverlayError as exc:
             # The machine's file is broken, the operator's may not be. Losing
             # `[llm].model` and `effort` over a file the daily check wrote would
             # punish the operator for the machine: drop the overlay, keep
-            # config.toml. A broken config.toml raises again below and costs the
-            # defaults, exactly as before.
+            # config.toml.
             print(f"lean-herdr llm: ignoring the overlay: {exc}", file=sys.stderr)
             return llm_settings(read_settings(base / SETTINGS_PATH))
-    except (SettingsError, BusError, OSError, subprocess.SubprocessError, ValueError) as exc:
-        # BusError covers every way `canonical_root()` fails: no repository,
-        # and -- as GitUnusable -- a git that is missing, hung, or answers a
-        # path that does not decode. OSError, SubprocessError and ValueError
-        # stay as the belt on this function's own promise: it never raises,
-        # because a raise here aborts the commit worktrunk is in the middle of,
-        # and in `prereview` mode it would end as a traceback with exit 1 --
-        # this CLI's word for "the model rejected".
-        print(f"lean-herdr llm: ignoring the settings file: {exc}", file=sys.stderr)
-        return LlmSettings()
+    except (SettingsError, GitUnusable, OSError, subprocess.SubprocessError, ValueError) as exc:
+        # GitUnusable: a git that is missing, hung, or answers a path that does
+        # not decode. OSError, SubprocessError and ValueError stay as the belt
+        # on this function's own promise: it never raises, because a raise here
+        # aborts the commit worktrunk is in the middle of, and in `prereview`
+        # mode it would end as a traceback with exit 1 -- this CLI's word for
+        # "the model rejected".
+        print(
+            f"lean-herdr llm: no provider is asked, {SETTINGS_PATH} cannot be trusted: {exc}",
+            file=sys.stderr,
+        )
+        return LlmSettings(provider=NO_PROVIDER)
 
 
 def generate(
@@ -734,6 +751,8 @@ def prereview(
         return "skipped", "diff_too_large"
     environ = os.environ if env is None else env
     cfg = file_settings() if settings is None else settings
+    if cfg.provider == NO_PROVIDER:
+        return "skipped", "settings_unreadable"
     answer = _ask(
         (PLAN_PREREVIEW_PROMPT if plan else PREREVIEW_PROMPT).format(order=order, diff=diff),
         cfg,
