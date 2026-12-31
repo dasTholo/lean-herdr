@@ -19,8 +19,17 @@ from lean_herdr.orders.orderlog import OrderLogError, append, read_events
 from lean_herdr.plan import land as module
 from lean_herdr.plan import landcopy, plancmd
 from lean_herdr.plan.adopt import HUMAN
-from lean_herdr.plan.land import PROTECTED, Lander, hook_problem, landings, matches
+from lean_herdr.plan.land import (
+    PROTECTED,
+    Lander,
+    hook_problem,
+    is_merged,
+    land,
+    landings,
+    matches,
+)
 from lean_herdr.plan.landcfg import LandSettings, land_settings
+from lean_herdr.plan.plan import plan_path
 from lean_herdr.plan.plancmd import main, next_result
 from lean_herdr.safety.scan import MARKER, ScanError
 from lean_herdr.settings import SettingsError, project_settings, settings_for
@@ -213,6 +222,29 @@ def test_the_answer_names_files_findings_and_commits(world):
     protected, commits = world.land()["problems"]
     assert protected["files"] == [".config/wt.toml"] and protected["approve"] == world.tip()
     assert commits["commits"] == [loose]
+
+
+def test_no_answer_names_a_file_with_a_private_word_in_it(world, tmp_path):
+    machine = tmp_path / "xdg/lean-herdr/config.toml"
+    machine.parent.mkdir(parents=True)
+    machine.write_text('[scan]\nprivate = ["zebra"]\n')
+    world.work(".claude/Zebra.md", "x\n")
+    world.review("o-4")
+    world.git("-C", str(world.worktree), "mv", "app/1.py", "app/zebra.py")
+    (world.worktree / "my_zebra.txt").write_text("x")
+    untracked(world)
+    answer = world.land()
+    files = {one["code"]: one["files"] for one in answer["problems"] if "files" in one}
+    assert files == {
+        "dirty_worktree": [
+            "D  app/1.py",
+            "A  (name withheld)",
+            "?? left.txt",
+            "?? (name withheld)",
+        ],
+        "protected_paths": ["(name withheld)"],
+    }
+    assert "zebra" not in json.dumps(answer).lower()
 
 
 def test_a_check_that_breaks_is_a_reason_too(world):
@@ -553,6 +585,40 @@ def test_two_landings_at_once_exclude_each_other(world):
     assert world.land()["ok"] is True
 
 
+def test_a_merge_that_outlives_its_landing_is_waited_for(world):
+    go, left = world.bin / "go", []
+    # At most ten seconds, should the test itself break off.
+    (world.bin / "before-merge").write_text(
+        f"n=0; while [ ! -e '{go}' ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done\n"
+    )
+
+    def killed(cmd, **kwargs):
+        """`plan land` dies while `wt merge` runs."""
+        if "merge" not in cmd:
+            return world(cmd, **kwargs)
+        mark, null = kwargs.get("preexec_fn"), subprocess.DEVNULL
+        left.append(subprocess.Popen(cmd, stdin=null, stdout=null, stderr=null, preexec_fn=mark))  # noqa: PLW1509
+        raise Killed
+
+    more = {"orders_dir": world.orders, "close": world.close}
+    with pytest.raises(Killed):
+        land(world.root, "shop", BOTH, {}, runner=killed, **more)
+    try:
+        answer = world.land()
+        assert answer["error"].startswith("land_running: ") and str(left[0].pid) in answer["error"]
+        assert landings(world.orders)[0].state == "created", "nobody ended it"
+    finally:
+        go.touch()
+        left[0].wait()
+    assert world.land()["ok"] is True and world.verbs() == [MERGE, REMOVE]
+    assert [one.state for one in landings(world.orders)] == ["completed"]
+
+
+def test_a_later_process_with_the_number_of_a_merge_holds_nobody(world):
+    (world.orders.parent / "land.lock").write_text(f"{os.getpid()} 1")
+    assert world.land()["ok"] is True
+
+
 def test_a_branch_that_moves_behind_the_checks_is_not_merged(world, monkeypatch):
     real = Lander._rebase
 
@@ -615,6 +681,23 @@ def test_what_came_during_a_landing_killed_before_its_merge_waits(world):
     assert waiting(world) == [late], "the landing had ended before the other one"
     assert codes(world.land()) == ["unchecked_commits"]
     assert world.land(approve=world.tip())["ok"] is True
+
+
+def test_what_came_behind_a_push_waits_until_the_next_call_ends_the_landing(world, monkeypatch):
+    def killed(*_args):
+        raise Killed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Lander, "_end", killed)
+        with pytest.raises(Killed):
+            world.land()
+    assert world.on_origin() == world.tip() and landings(world.orders)[0].state == "created"
+    late = world.on_target("docs/late.md", "x\n")
+    assert waiting(world) == [late]
+    assert [(one.state, one.end) for one in landings(world.orders)] == [("completed", late)]
+    world.on_target("docs/later.md", "x\n")
+    assert waiting(world) == [late], "the landing had ended before the other one"
+    assert world.land()["ok"] is True, "its own run has nothing left to do"
 
 
 def waiting(world):
@@ -722,6 +805,17 @@ def test_merged_is_unknown_when_git_does_not_answer(world, monkeypatch):
     world.land()
     monkeypatch.setattr(module, "commit_of", broken)
     assert world.land()["merged"] is None
+
+
+def test_merged_is_unknown_when_nobody_named_the_target(world):
+    order(world.orders, "o-7", "plan", plan="other", spec="docs/specs/x.md")
+
+    def merged(slug):
+        return is_merged(world.root, slug, world.orders, BOTH)
+
+    assert (merged("other"), merged("shop")) == (None, False)
+    world.on_target(plan_path("other"), "x\n")
+    assert merged("other") is True
 
 
 @pytest.mark.parametrize(

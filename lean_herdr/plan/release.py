@@ -35,8 +35,6 @@ from lean_herdr.plan.land import (
     LANDER,
     ORIGIN,
     Lander,
-    LandError,
-    alone,
     failure,
     fetch,
     for_an_agent,
@@ -49,6 +47,7 @@ from lean_herdr.plan.land import (
     worktree_of,
 )
 from lean_herdr.plan.landcfg import LandSettings, land_settings
+from lean_herdr.plan.landlock import LandError, alone
 from lean_herdr.plan.plan import one_line, plan_branch, plan_path, show, spec_tasks
 from lean_herdr.safety.scan import HEADS, ScanError, _run, commit_of, git, is_ancestor, scan_range
 from lean_herdr.settings import SettingsError, project_settings
@@ -95,6 +94,8 @@ class Release:
     ) -> None:
         self.root, self.branch, self.title, self.cfg = root, branch, title, cfg
         self.orders_dir, self.runner = orders_dir, runner
+        #: The orders of the releases this call ended.
+        self.broken_off: list[str] = []
         slug = branch.removeprefix(plan_branch(""))
         self.run = None
         if slug != branch:
@@ -141,8 +142,8 @@ class Release:
         """Every release the main branch carries, newest first."""
         return [one for one in self._orders if self._on(one.commit, self.base)]
 
-    def end_broken_off(self) -> dict[str, Any]:
-        """End every release that was killed before the main branch moved, and name its order.
+    def end_broken_off(self) -> None:
+        """End every release that was killed before the main branch moved, and keep its order's id.
 
         Under the lock of `alone`: nobody is at work on one of them.
         """
@@ -157,7 +158,7 @@ class Release:
         for task_id in gone:
             why = {"message": f"broken off before {self.cfg.main} moved"}
             append(task_id, "failed", LANDER, why, orders=self.orders_dir)
-        return {"broken_off": gone} if gone else {}
+            self.broken_off.append(task_id)
 
     @cached_property
     def known(self) -> list[str]:
@@ -388,6 +389,21 @@ class Release:
         return self._finish(self._move_main())
 
 
+def _failed(exc: Exception) -> dict[str, Any]:
+    """The answer of a call that broke off."""
+    if isinstance(exc, LandError):
+        return {"ok": False, "error": str(exc), "released": False, **exc.rest}
+    if isinstance(exc, ScanError):
+        return {"ok": False, "error": f"git_failed: {one_line(str(exc))}", "released": False}
+    if isinstance(exc, UsageError):
+        return {"ok": False, "error": f"usage_error: {exc}"}
+    if isinstance(exc, SettingsError):
+        return {"ok": False, "error": f"config_error: {exc}"}
+    if isinstance(exc, (OrderLogError, BusError)):
+        return {"ok": False, "error": str(exc)}
+    return {"ok": False, "error": f"release_crashed: {exc}"}
+
+
 def release(
     root: Path,
     branch: str,
@@ -408,17 +424,16 @@ def release(
     if approve is not None and for_an_agent():
         why = "--approve belongs to the human; end with the answer without it"
         return {"ok": False, "error": f"human_only: {why}"}
-    ended: dict[str, Any] = {}
+    ended: list[str] = []
     try:
         with alone(orders_dir):
             one = Release(root, branch, title, cfg, data, orders_dir=orders_dir, runner=runner)
-            ended = one.end_broken_off()
+            ended = one.broken_off
+            one.end_broken_off()
             answer = one.report() if approve is None else one.release(approve)
-    except LandError as exc:
-        answer = {"ok": False, "error": str(exc), "released": False, **exc.rest}
-    except ScanError as exc:
-        answer = {"ok": False, "error": f"git_failed: {one_line(str(exc))}", "released": False}
-    return {**answer, **ended}
+    except Exception as exc:  # noqa: BLE001 -- whatever happens, the answer names what it ended
+        answer = _failed(exc)
+    return {**answer, "broken_off": ended} if ended else answer
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -439,13 +454,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         if args.approve is not None:
             result = refreshed(result, root=root)
-    except UsageError as exc:
-        result = {"ok": False, "error": f"usage_error: {exc}"}
-    except SettingsError as exc:
-        result = {"ok": False, "error": f"config_error: {exc}"}
-    except (OrderLogError, BusError) as exc:
-        result = {"ok": False, "error": str(exc)}
     except Exception as exc:  # noqa: BLE001 -- one JSON line, whatever happens
-        result = {"ok": False, "error": f"release_crashed: {exc}"}
+        result = _failed(exc)
     sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
     return 0

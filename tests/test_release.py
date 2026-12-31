@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from lean_herdr.orders.orderlog import read_events, task_ids
+from lean_herdr.orders.orderlog import OrderLogError, append, read_events, task_ids
 from lean_herdr.orders.orders import fold
 from lean_herdr.plan import release as module
 from lean_herdr.plan.land import Lander
@@ -15,6 +15,7 @@ from lean_herdr.plan.landcfg import LandSettings
 from lean_herdr.plan.plancmd import next_result
 from lean_herdr.plan.release import Release, main, release
 from lean_herdr.safety.scan import ScanError
+from lean_herdr.settings import SettingsError
 from tests.landworld import BOTH, HOOK, World
 from tests.test_plancmd import order
 
@@ -313,6 +314,55 @@ def test_a_release_killed_before_main_moved_is_ended_by_the_next_call(world, mon
         assert (answer["ok"], answer["broken_off"]) == (ok, [left]), answer
     assert releases(world) == ["completed", "failed", "failed", "failed"]
     assert "broken_off" not in call(world, approve=tip)
+
+
+def left_open(world, monkeypatch):
+    """The order of a release that was killed before main moved."""
+
+    def killed(*_args):
+        raise Killed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "_advance", killed)
+        with pytest.raises(Killed):
+            call(world, approve=world.tip("dev"))
+    return task_ids(orders=world.orders)[0]
+
+
+@pytest.mark.parametrize(
+    ("error", "says"),
+    [
+        (OrderLogError("log_unreadable: o-9"), "log_unreadable: o-9"),
+        (SettingsError("scan.private is no list"), "config_error: scan.private is no list"),
+        (RuntimeError("boom"), "release_crashed: boom"),
+    ],
+    ids=["log", "settings", "crash"],
+)
+def test_what_a_call_ended_stands_in_its_answer_whatever_breaks_then(
+    world, monkeypatch, error, says
+):
+    def broken(*_args, **_kwargs):
+        raise error
+
+    left = left_open(world, monkeypatch)
+    monkeypatch.setattr(Release, "problems", broken)
+    assert call(world) == {"ok": False, "error": says, "broken_off": [left]}
+
+
+def test_a_log_that_breaks_between_two_of_them_leaves_the_first_in_the_answer(world, monkeypatch):
+    left = left_open(world, monkeypatch)
+    given = read_events(left, orders=world.orders)[0].payload
+    append("o-zzzzzzzzz-1", "created", "human", given, orders=world.orders)
+    ended = []
+
+    def one_only(task_id, *args, **kwargs):
+        if ended:
+            raise OrderLogError("log_locked: x")
+        ended.append(task_id)
+        return append(task_id, *args, **kwargs)
+
+    monkeypatch.setattr(module, "append", one_only)
+    assert call(world) == {"ok": False, "error": "log_locked: x", "broken_off": ended}
 
 
 def test_a_failed_push_is_repeated_alone(world):

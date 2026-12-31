@@ -142,6 +142,16 @@ def test_a_utf_16_file_and_an_unusual_name_are_read(repo, scan):
     assert scan()[0]["findings"][0]["file"] == "größe.bin"
 
 
+def test_a_name_git_writes_in_quotes_is_read_as_it_is(repo, scan, tmp_path):
+    repo.commit('say "a\\tb"\x01.txt', f"{KEY}\n")
+    (tmp_path / "machine.toml").write_text('[scan]\nprivate = ["zebra"]\n')
+    repo.commit("a\tZebra.txt", f"{KEY}\n")
+    answer, out = scan()
+    files = [f["file"] for f in answer["findings"] if f["line"]]
+    assert files == ['say "a\\tb"\x01.txt', "(name withheld)"]
+    assert "zebra" not in out.lower()
+
+
 def test_git_attributes_and_diff_settings_hide_nothing(repo, scan):
     repo.git("config", "diff.noprefix", "true")
     repo.git("config", "diff.x.textconv", "true")

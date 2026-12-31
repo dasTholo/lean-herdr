@@ -73,7 +73,8 @@ def read_traits(todo: Todo, paths: BoardPaths) -> tuple[dict[str, Traits], list[
         elif card.priorities and (priority == NORMAL or priority not in PRIORITIES):
             warnings.append(f"unknown_priority: {card.id}: {priority}")
             priority = NORMAL
-        areas = (area.casefold() for area in todo.tag_names(card, paths.area_tag))
+        # Not `casefold`, which makes `ss` of an `ß`: the name is told to the reader.
+        areas = (area.lower() for area in todo.tag_names(card, paths.area_tag))
         found[card.id] = Traits(kind, priority, tuple(dict.fromkeys(areas)))
     return found, warnings
 

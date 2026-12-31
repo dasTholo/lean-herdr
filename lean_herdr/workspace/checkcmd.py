@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 import lean_herdr
-from lean_herdr.adapters.bus import BusError, GitUnusable, canonical_root
+from lean_herdr.adapters.bus import BusError, GitUnusable, canonical_root, checkout_root
 from lean_herdr.adapters.dialogs import claude_trusts
 from lean_herdr.orders.orderlog import lean_ctx_config_dir
 from lean_herdr.plan.landcfg import land_settings
@@ -1017,9 +1017,13 @@ def workspace_check(*, root: Path | None = None, runner: Any = subprocess.run) -
     Never raises; starts, writes and fetches nothing. `ok` is the absence of
     `errors`. Outside a repository the answer carries no `root`, and nothing
     that needs one is asked.
+
+    `up` and `dispatch` read the main checkout, so that is what is checked. The templates are those
+    of the checkout the call comes from, the one `init` writes to: `checkout` names a linked worktree.
     """
     try:
         base = root if root is not None else canonical_root()
+        own = root if root is not None else checkout_root()
     except GitUnusable as exc:
         # BEFORE BusError, whose subclass it is: a git that is missing or hung
         # is not a directory outside a repository, and needs another repair.
@@ -1031,13 +1035,14 @@ def workspace_check(*, root: Path | None = None, runner: Any = subprocess.run) -
 
     errors, data, auto = _config_errors(base)
     install, warnings = machine_report(base, data=data, overlay_auto=auto, runner=runner)
-    templates, template_lines = _template_report(base)
+    templates, template_lines = _template_report(own)
     sandbox = sandbox_warning(base)
     roles = ("orchestrator", *work_roles(data).values())
     kinds = {role: settings_for(role, data).kind for role in roles}
     return {
         "ok": not errors,
         "root": str(base),
+        **({"checkout": str(own)} if own != base else {}),
         "errors": errors,
         "warnings": warnings
         + ([] if sandbox is None else [sandbox])

@@ -313,6 +313,18 @@ def test_a_grant_for_the_machine_is_refused_in_a_linked_worktree(monkeypatch, re
     assert proc.calls == [] and (files_of(repo), files_of(linked)) == before
 
 
+def test_several_grants_are_refused_in_one_sentence(monkeypatch, repo, linked):
+    monkeypatch.setattr("shutil.which", which_stub(True))
+    monkeypatch.chdir(linked)
+    grants: dict[str, Any] = {"trust_claude": True, "link_plugin": True, "approve_hooks": True}
+    answer = workspace_init(update=True, runner=FakeProc(default=""), **grants)
+    names = "--trust-claude and --link-plugin and --approve-hooks"
+    assert answer == {
+        "ok": False,
+        "error": f"linked_worktree: {names} belong in the main checkout -- run it in {repo}",
+    }
+
+
 def test_every_missing_precondition_becomes_one_line(monkeypatch, repo, tmp_path_factory):
     monkeypatch.setattr("shutil.which", which_stub(True))
     config = tmp_path_factory.mktemp("lean-ctx-no-key")

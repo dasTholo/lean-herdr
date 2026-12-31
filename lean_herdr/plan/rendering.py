@@ -4,8 +4,10 @@ lean-md 0.2.4 evaluates `@name` and `{{ … }}` inside a code fence too, and run
 knows there. What it cannot evaluate it replaces by a comment, with exit 0: a builder would read
 `<!-- lmd:{{ }} eval err: … -->` where the plan says `@property`. So the lines of every code block
 are swapped for tokens before lean-md sees them, and put back afterwards -- except in the body of
-a macro, where lean-md has parameters to fill in. What still comes out as
-an error of lean-md is one: no text leaves here with such a marker in it.
+a macro, where lean-md has parameters to fill in. So is a directive in an indented block: lean-md
+leaves most of them alone there, but takes a `@define` out and ends the phase at a `@phase-end`,
+without a word. What still comes out as an error of lean-md is one: no text leaves here with such a
+marker in it.
 """
 
 from __future__ import annotations
@@ -20,18 +22,22 @@ from typing import Any
 
 RENDER_TIMEOUT_S = 60.0
 
-#: A fence opens indented by at most three spaces; deeper, lean-md leaves the lines alone.
+#: One `>` of a quote.
+_QUOTE = r" {0,3}> ?"
+#: A fence opens indented by at most three spaces, in a quote as well.
 #: The text behind a backtick fence holds no backtick: "```x``` is" is a code span.
-_FENCE = re.compile(r" {0,3}(?P<mark>`{3,}(?!.*`)|~{3,})")
-#: How lean-md begins the body of a macro, at any indent.
+_FENCE = re.compile(rf"(?P<quote>(?:{_QUOTE})*) {{0,3}}(?P<mark>`{{3,}}(?!.*`)|~{{3,}})")
+#: A directive in an indented block. It is quoted there: nobody indents one that far to run it.
+_INDENTED = re.compile(r"(?: {4}| {0,3}\t)\s*@")
+#: How lean-md begins the body of a macro.
 _DEFINE = re.compile(r"\s*@define\s+[^\s(]+\s*\(")
 
 #: How every comment of lean-md begins, and the line that ends an aborted phase. Text that quotes
 #: one is swapped as well, so what the answer still holds of them is lean-md's own.
 _QUOTED = re.compile(r'<!-- lmd|PHASE_ABORTED(?= ")')
-#: Comments that are no error: a warning, and the two notes on an `@read` lean-md cannot serve. The
-#: rest of the phase is there, and the note tells the worker what is missing.
-_HARMLESS = r": WARNING|:@read (?:fallback=|unavailable: )"
+#: Comments that are no error: a warning, and the notes on an `@read` or a `@search` lean-md cannot
+#: serve. The rest of the phase is there, and the note tells the worker what is missing.
+_HARMLESS = r": WARNING|:@read (?:fallback=|unavailable: )|:@search unavailable: "
 _ERROR = re.compile(
     rf"<!-- lmd(?!{_HARMLESS})(?P<comment>.*?)(?:-->|$)|^(?P<abort>PHASE_ABORTED .*)$",
     re.MULTILINE,
@@ -73,31 +79,49 @@ class _Shield:
         return re.sub(rf"{self._name}(\d+)x", lambda hit: self._kept[int(hit[1])], text)
 
 
-def _blocks(lines: list[str]) -> list[tuple[int, int]]:
-    """The code between each pair of fences, as line ranges. A fence nobody closes is none.
+def _fence_end(lines: list[str], first: int, opened: re.Match[str]) -> tuple[int, int] | None:
+    """Where the code of a fence ends, and where the text goes on. None: nobody closes it.
 
-    Nor is one in the body of a macro. lean-md ends a body at the first `@define-end`, in a fence
-    or not. A `@define` in a fence is only quoted, and stays in its block.
+    A quote that ends closes the fence in it, like Markdown does.
+    """
+    mark, depth = opened["mark"], opened["quote"].count(">")
+    inside = re.compile(rf"(?:{_QUOTE}){{{depth}}}")
+    closing = re.compile(rf" {{0,3}}{re.escape(mark[0])}{{{len(mark)},}}\s*")
+    for at in range(first, len(lines)):
+        quoted = inside.match(lines[at])
+        if quoted is None:
+            return at, at
+        if closing.fullmatch(lines[at], quoted.end()):
+            return at, at + 1
+    return (len(lines), len(lines)) if depth else None
+
+
+def _blocks(lines: list[str]) -> list[tuple[int, int]]:
+    """The code between each pair of fences and every indented directive, as line ranges.
+
+    A fence nobody closes is none, nor is one in the body of a macro. lean-md ends a body at the
+    first `@define-end`, in a fence or not. A `@define` in code is only quoted, and stays there.
     """
     found: list[tuple[int, int]] = []
     at = 0
     while at < len(lines):
+        if _INDENTED.match(lines[at]):
+            found.append((at, at + 1))
+            at += 1
+            continue
         if _DEFINE.match(lines[at]):
             rest = range(at + 1, len(lines))
-            last = next((n for n in rest if lines[n].strip() == "@define-end"), None)
+            ends = (n for n in rest if lines[n].lstrip().startswith("@define-end"))
+            last = next(ends, None)
             if last is not None:
                 at = last + 1
                 continue
         opened = _FENCE.match(lines[at])
         at += 1
-        if opened is None:
-            continue
-        mark = opened["mark"]
-        closing = re.compile(rf" {{0,3}}{re.escape(mark[0])}{{{len(mark)},}}\s*")
-        end = next((n for n in range(at, len(lines)) if closing.fullmatch(lines[n])), None)
-        if end is not None:
-            found.append((at, end))
-            at = end + 1
+        ended = _fence_end(lines, at, opened) if opened else None
+        if ended is not None:
+            found.append((at, ended[0]))
+            at = ended[1]
     return found
 
 

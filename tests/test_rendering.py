@@ -81,7 +81,35 @@ run {{{{ a }}}}
 @call show(zed)
 {QUOTED_MACRO}@phase-end
 """
-_DEFINE = re.compile(r"^@define (\w+)\((\w+)\)\n(.*?)^@define-end\n", re.MULTILINE | re.DOTALL)
+#: Directives in an indented block, which the plan only shows. "AT" is their sign: an indented one
+#: in a diff of this file would be lost in turn by a lean-herdr that does not shield it.
+INDENTED = """\
+    ATdefine other(b)
+    run it
+    ATdefine-end
+
+\tATphase-end
+    ATif x
+the rest
+""".replace("AT", "@")
+#: Code in a quote, closed by its fence and by the end of the quote.
+QUOTED_FENCES = """\
+> ```py
+> say("{{ b }}")
+> ```
+> run {{ test_cmd }}
+>
+> > ~~~
+> > {{ c }}
+> run {{ test_cmd }}
+"""
+SEARCH = (
+    "<!-- lmd:@search unavailable: BACKEND_REQUIRED: backend exit 2: "
+    "ERROR: path does not exist: gone -->"
+)
+_DEFINE = re.compile(
+    r"^[ \t]*@define (\w+)\((\w+)\)\n(.*?)^[ \t]*@define-end\n", re.MULTILINE | re.DOTALL
+)
 #: The one variable the double knows.
 KNOWN = {"test_cmd": "uv run pytest"}
 
@@ -107,11 +135,13 @@ class LeanMd:
 
         if "--phase" in cmd:
             wanted = re.search(
-                rf'^@phase "{cmd[4]}"\n(.*?)^@phase-end$', text, re.MULTILINE | re.DOTALL
+                rf'^@phase "{cmd[4]}"\n(.*?)^[ \t]*@phase-end$', text, re.MULTILINE | re.DOTALL
             )
             if wanted is None:
                 return Completed(returncode=1, stderr=f'{file}: PhaseNotFound("{cmd[4]}")\n')
             text = wanted[1]
+        text = _DEFINE.sub("", text)
+        text = re.sub(r"^@search .*$", SEARCH, text, flags=re.MULTILINE)
         text = re.sub(r"^@call (\w+)\((.*)\)$", call, text, flags=re.MULTILINE)
         text = re.sub(
             r"^@read \S+ mode=(\w+)$", lambda hit: NOTES[hit[1]], text, flags=re.MULTILINE
@@ -158,6 +188,22 @@ def test_a_text_without_code_is_rendered_where_it_stands(tmp_path):
 def test_a_macro_of_the_plan_fills_its_fence_and_a_quoted_one_stays_as_it_is(tmp_path):
     text = task_1(worktree(tmp_path, MACRO_PLAN), LeanMd())
     assert text == f"```sh\nrun zed\n```\n{QUOTED_MACRO}".strip()
+
+
+def test_an_indented_directive_is_shown_and_not_run(tmp_path):
+    """lean-md takes such a macro out of the brief, and ends the phase at the other, in silence."""
+    text = task_1(worktree(tmp_path, PLAN.replace(CODE, INDENTED)), LeanMd())
+    assert text.endswith(f"run uv run pytest\n\n{INDENTED}".rstrip())
+
+
+def test_code_in_a_quote_is_code(tmp_path):
+    text = task_1(worktree(tmp_path, PLAN.replace(CODE, QUOTED_FENCES)), LeanMd())
+    assert text.endswith(QUOTED_FENCES.replace("{{ test_cmd }}", "uv run pytest").strip())
+
+
+def test_a_search_in_a_path_that_is_gone_costs_no_brief(tmp_path):
+    text = PLAN.replace(CODE, "@search foo path=gone\nafter\n")
+    assert task_1(worktree(tmp_path, text), LeanMd()).endswith(f"{SEARCH}\nafter")
 
 
 @pytest.mark.parametrize(
@@ -299,6 +345,18 @@ def test_the_real_lean_md_fills_the_fence_of_a_macro(tmp_path):
         pytest.skip("no lean-md on PATH")
     text = task_1(worktree(tmp_path, MACRO_PLAN), subprocess.run)
     assert "```sh\nrun zed\n```" in text and QUOTED_MACRO.strip() in text
+
+
+@pytest.mark.integration
+def test_the_real_lean_md_keeps_what_is_only_shown(tmp_path):
+    if shutil.which("lean-md") is None:
+        pytest.skip("no lean-md on PATH")
+    head = '@lean-md\nconsumer: ai\n\n@phase "task-1"\n'
+    shown = INDENTED.replace("run it", "run {{ b }}") + QUOTED_FENCES.replace("{{ test_cmd }}", "x")
+    text = f"{head}{shown}@search foo path=gone\nafter\n@phase-end\n"
+    answer = task_1(worktree(tmp_path, text), subprocess.run)
+    assert answer.startswith(shown.rstrip()) and answer.endswith("after")
+    assert SEARCH.split("BACKEND")[0] in answer
 
 
 @pytest.mark.integration

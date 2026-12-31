@@ -172,10 +172,13 @@ Then it merges with `wt merge`, whose gates run as always, closes the panes, rem
 scans every commit origin lacks once more and pushes the target. Only what was checked lands: a branch
 that moved since the checks stops the merge (`branch_moved`). What reaches the target while a landing
 is running, one that fails included, holds every push (`unchecked_commits`), a document too, until you
-approve it or origin has it. When `plan land` itself was killed before the merge, that lasts until its
-next call: nobody knows when it ended. What you commit after a landing is an ordinary commit. `merged`
+approve it or origin has it. When `plan land` itself was killed before the merge or behind its push,
+that lasts until its next call: nobody knows when it ended. What you commit after a landing is an
+ordinary commit. A `wt merge` can outlive the `plan land` that started it: as long as it runs, every
+other landing and release answers `land_running`. `merged`
 stands in every answer about a run, an error included: `true` once the target has the run, `null` when
-git cannot tell. Only a call that breaks off before it knows the run goes without it: a slug or a flag
+git cannot tell, or when no order names the target and the branch it is taken for lacks the run.
+Only a call that breaks off before it knows the run goes without it: a slug or a flag
 it does not take, no repository, an order log it cannot read. When a step fails after the merge, the
 answer says which of `merged`, `closed`, `removed` and `pushed` are done. The same command goes on at
 the first open step and never merges twice; until then `plan next` answers `land`. The merge may
@@ -219,7 +222,7 @@ while `main` stands where the checks saw it. Then the command pushes `main`, nev
 merges it back into `work` and into the feature's branch. A conflict there is a `merge_back_conflict`
 that names the files: that branch stays as it was, and you merge it. The same call goes on at the first
 open step. A release that was killed before `main` moved is over: the next call, with `--approve` or
-without, ends its order as failed and names it in `broken_off`.
+without, ends its order as failed and names it in `broken_off`, whatever else goes wrong in that call.
 
 It pushes neither `work` nor the feature's branch, and it leaves the panes and the worktree of a run.
 Its answer names the two commands that end them in `cleanup`.
@@ -925,7 +928,9 @@ in a worktree of `plan/<slug>`, which branches off the run's target.
 `lean-herdr workspace check` answers, without starting or writing anything,
 whether `up` and `dispatch` will run here and what gets quietly worse: the
 config, each template's state, the install, the plugin link, the commit
-generator and the ignore rules.
+generator and the ignore rules. Called in a linked worktree it reads the templates there, like `init`,
+and names that worktree in `checkout`; everything else is read in the main checkout, as `up` and
+`dispatch` do.
 
 For plan runs it also names a lean-md without `outline --json`, a missing lean-md gateway
 entry or skills directory, a missing `lmd-writing-plans` stub, and every file
@@ -1055,7 +1060,8 @@ out again counts: it would be pushed all the same.
 
 A finding names `commit`, `file`, `line` and `rule`, never the text it found; a private word appears
 as `private:<its number in the list>`. A finding in a name has `(file name)` as its `file`, and a file
-with such a name is `(name withheld)` in every other finding. An example in a test is exempt from the key rules when its own
+with such a name is `(name withheld)` in every other finding, and in what `plan land` and `release`
+say about protected paths and an unclean checkout. An example in a test is exempt from the key rules when its own
 line carries the comment `lean-herdr: scan-ok`, and `exemptions` lists it. Private words know no
 exemption. The exit code is 0 only when the search ran to its end and found nothing.
 

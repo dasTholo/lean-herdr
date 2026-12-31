@@ -35,6 +35,7 @@ def read(monkeypatch, tmp_path, line, table=TABLE):
         ("on `[priority:: high]` and [priority:: low] too  [id:: c-6]", Traits(None, NORMAL, ())),
         ("t #Typ/Bug #TEIL/Ui #teil/ui  [id:: c-6]", Traits("bug", NORMAL, ("ui",))),
         ("t #Typ/Bug #typ/bug  [id:: c-6]", Traits("bug", NORMAL, ())),
+        ("t #teil/Größe #teil/größe  [id:: c-6]", Traits(None, NORMAL, ("größe",))),
     ],
 )
 def test_a_card_names_its_traits_on_its_own_line(monkeypatch, tmp_path, line, traits):

@@ -113,6 +113,18 @@ def test_the_errors_of_plan_check_stand_in_the_answer(repo, log):
     assert [error["kind"] for error in answer["errors"]] == ["unknown_macro"]
 
 
+def test_a_plan_with_a_phase_nobody_can_render_is_refused(repo, log):
+    def runner(cmd, **kwargs):
+        if cmd[:2] == ["lean-md", "render"]:
+            return Completed(stdout="Rules\n<!-- lmd: unterminated @define x -->\n")
+        return repo(cmd, **kwargs)
+
+    answer = adopt(repo.root, "shop", SPEC, {}, [], orders_dir=log, runner=runner)
+    assert answer["ok"] is False and answer["error"].startswith("check_failed: "), answer
+    assert {error["kind"] for error in answer["errors"]} == {"render_failed"}
+    assert task_ids(orders=log) == []
+
+
 @pytest.mark.parametrize("spec", ["../x.md", "/etc/hostname", "docs/../../x.md"])
 def test_a_spec_outside_the_repository_is_named_as_that(repo, log, spec):
     assert refusal(repo, log, "spec_outside", spec)["error"] == (

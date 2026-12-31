@@ -817,6 +817,29 @@ def test_an_initialised_project_on_a_healthy_machine_is_ok_and_all_current(
     assert answer["install"]["plugin"] == "/snap/lean_herdr/plugin"
 
 
+def test_a_linked_worktree_answers_for_its_own_templates(
+    monkeypatch, repo, snapshot, tmp_path_factory
+):
+    """`init` writes there; `up` and `dispatch` read the main checkout from anywhere."""
+    linked = tmp_path_factory.mktemp("linked") / "feat"
+    who = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+    for cmd in (
+        [*who, "commit", "-q", "--allow-empty", "-m", "seed"],
+        ["worktree", "add", "-q", "-b", "feat", str(linked)],
+    ):
+        subprocess.run(["git", *cmd], cwd=repo, check=True, timeout=30)
+    initialised(monkeypatch, linked)
+    monkeypatch.chdir(linked)
+    answer = workspace_check(runner=healthy_machine())
+    assert (answer["root"], answer["checkout"]) == (str(repo), str(linked))
+    assert answer["templates"] == {relative: "current" for relative in LAYOUT.values()}
+    assert any(e.startswith("not_initialised:") for e in answer["errors"]), answer["errors"]
+    monkeypatch.chdir(repo)
+    answer = workspace_check(runner=healthy_machine())
+    assert answer["root"] == str(repo) and "checkout" not in answer
+    assert answer["templates"] == {relative: "missing" for relative in LAYOUT.values()}
+
+
 def test_check_changes_nothing_and_runs_nothing_that_writes(monkeypatch, repo, snapshot):
     """No start, no write, no fetch, no warm-up -- and no gesture that belongs to a human."""
     initialised(monkeypatch, repo)

@@ -18,7 +18,7 @@ import re
 import subprocess
 import sys
 import unicodedata
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NoReturn
@@ -65,6 +65,9 @@ KEY_RULES = {
 
 _HUNK = re.compile(rb"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+#: What git writes in quotes for a control character, a quote or a backslash in a name.
+_ESCAPE = re.compile(rb"\\([0-7]{3}|.)", re.DOTALL)
+_ESCAPED = dict(zip(b"abtnvfr", b"\a\b\t\n\v\f\r", strict=True))
 
 
 class ScanError(RuntimeError):
@@ -181,6 +184,28 @@ def _text(raw: bytes) -> str:
     return unicodedata.normalize("NFC", raw.replace(b"\0", b"").decode("utf-8", "replace"))
 
 
+def shown(names: Iterable[str]) -> list[str]:
+    """These file names for an answer: one that a rule finds is withheld."""
+    every = {**KEY_RULES, **private_rules()}
+    return [
+        WITHHELD if _hits(unicodedata.normalize("NFC", name), every) else name for name in names
+    ]
+
+
+def _name(raw: bytes) -> str:
+    """The file a `+++` line names."""
+
+    def character(hit: re.Match[bytes]) -> bytes:
+        code = hit[1]
+        return bytes([int(code, 8) if len(code) == 3 else _ESCAPED.get(code[0], code[0])])
+
+    # A tab ends a name with a space in it, quotes hold one with an escaped character.
+    raw = raw.rstrip(b"\t")
+    if raw.startswith(b'"') and raw.endswith(b'"'):
+        raw = _ESCAPE.sub(character, raw[1:-1])
+    return _text(raw).removeprefix("b/")
+
+
 def _added(diff: bytes) -> Iterator[tuple[str, int, str]]:
     """(file, line number, text) of every added line of a patch without context.
 
@@ -199,8 +224,7 @@ def _added(diff: bytes) -> Iterator[tuple[str, int, str]]:
         elif old or new:
             raise ScanError("a patch that does not add up")
         elif row.startswith(b"+++ "):
-            # A tab ends a name with a space in it, quotes hold one with control characters.
-            file = _text(row[4:].rstrip(b"\t")).strip('"').removeprefix("b/")
+            file = _name(row[4:])
         elif hunk := _HUNK.match(row):
             old, new = int(hunk[1] or 1), int(hunk[3] or 1)
             number = int(hunk[2])
