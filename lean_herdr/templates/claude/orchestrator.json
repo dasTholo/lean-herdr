@@ -1,5 +1,19 @@
 {
   "language": "English",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(Bash|Monitor|mcp__.+__(ctx_shell|shell|ctx_execute|ctx_call))$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "lean-herdr guard orchestrator || { echo 'lean-herdr is missing or cannot start, so its guard could not look at this call. That does not mean the command is forbidden. After a merge lean-herdr is being reinstalled: wait a minute, then repeat the same call.' >&2; exit 2; }",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  },
   "permissions": {
     "allow": [
       "Bash(lean-herdr dispatch:*)",

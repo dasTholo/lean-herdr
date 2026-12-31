@@ -86,7 +86,7 @@ command again. When
 the plan on the branch changes before task 1 is ordered, `plan next` escalates with `plan_changed`: put
 the approved version back, or approve the new one with the same command; the newest approval counts.
 Only you run this command: the role prompts and the permissions of every agent forbid it. A Claude deny
-rule covers the Bash tool; for a command through ctx_shell only the role prompt holds.
+rule covers the Bash tool, and `lean-herdr guard` every other way a claude agent starts a shell.
 
 An approval is two entries in the log. When `plan adopt` breaks off between them, the order stays open
 and no worker will ever end it: `plan next <slug>` keeps answering `step: await` with `of: plan`. Cancel
@@ -702,6 +702,16 @@ pane, and pushing stays with you. It grants the commands of its job:
 `lean-herdr board list`, `show`, `move` and `add`,
 `herdr worktree list`, `herdr workspace report-metadata`, `wt`, `git status`,
 `git log` and lean-ctx's other tools.
+
+A deny rule covers Claude Code's own Bash tool. Every role file therefore also runs `lean-herdr guard`
+before Bash, Monitor and the lean-ctx tools that start a shell, `ctx_call` included. It refuses, for
+every role, `git push`, `wt step push`, `lean-herdr plan adopt`, `lean-herdr plan land --approve`,
+`--no-verify`, `git commit -n`, `--no-hooks`, setting `core.hooksPath` and `pre-commit uninstall`; for
+every role but the orchestrator also `wt merge` and `lean-herdr plan land`. The program that starts
+counts, behind `cd … &&`, `env` or `bash -c` too, and a message that mentions one passes. A line that
+does not come apart is refused when it holds one of these words. The guard stops mistakes and orders
+smuggled into a text; a program that sets out to get around it can. An opencode agent has its
+permissions and its prompt alone.
 
 Every role file also sets `"language": "English"`: a claude worker reads the operator's own
 `~/.claude/settings.json` too, and what it writes lands in the order log and the commits. The

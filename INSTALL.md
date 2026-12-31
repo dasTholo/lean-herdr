@@ -11,7 +11,7 @@ Herdr installs no toolchains — these things must be present:
 
 | What | What for | Installation |
 |---|---|---|
-| `lean-herdr` (this project) | two entry points: `lean-herdr`, one binary with eleven verbs (board, dispatch, llm, models, overview, plan, plugin, providers, report, scan, workspace), and `pylsp`, lean-ctx's Python language server, which starts `ty server`; `ty` comes as a dependency, no `uv tool install ty` of its own | `uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@main"` — a snapshot of `main`, see [Updating](#updating). A python-lsp-server installed as a uv tool owns `pylsp` and makes this install refuse: `uv tool uninstall python-lsp-server` first |
+| `lean-herdr` (this project) | two entry points: `lean-herdr`, one binary with twelve verbs (board, dispatch, guard, llm, models, overview, plan, plugin, providers, report, scan, workspace), and `pylsp`, lean-ctx's Python language server, which starts `ty server`; `ty` comes as a dependency, no `uv tool install ty` of its own | `uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@main"` — a snapshot of `main`, see [Updating](#updating). A python-lsp-server installed as a uv tool owns `pylsp` and makes this install refuse: `uv tool uninstall python-lsp-server` first |
 | `herdr` >= 0.9.1 (measured on 0.9.1 in this tree) | panes, agents, workspaces; 0.9.1 takes the key `ctrl+c` | see the Herdr project |
 | `lean-ctx` >= 3.10.1 | agent bus, project memory, tool profiles | `cargo install lean-ctx` |
 | `lean-md` >= 0.2.4 | a plan's structure (`lean-herdr plan`), the briefs, the skills behind the lean-ctx gateway | by hand: the release asset under `~/.local/share/lean-ctx/addons/bin/lean-md/<version>/`, then `command` and `binary_sha256` of the `lean-md` gateway entry in `~/.config/lean-ctx/config.toml`, and a lean-ctx restart; `lean-md outline - --json` must answer |
@@ -62,7 +62,8 @@ of this project's `.config/wt.toml` -- read them before you grant it.
 `lean-herdr workspace init --update` brings the permissions for plan runs into
 `opencode.jsonc` and `.claude/settings.json`: `lean-herdr plan brief | check | next | show`
 and `wt step diff`, all of them reading only. A claude worker's role file denies
-`git push`, `wt merge` and `wt step push`.
+`git push`, `wt merge` and `wt step push`, and its `lean-herdr guard` hook refuses the same through
+lean-ctx. The hook needs `lean-herdr` on the PATH; without it no shell command of that role runs.
 
 ## Local hooks against keys and private words
 
@@ -243,7 +244,8 @@ Then, in every project that uses it:
 It also runs `lean-md skill install` again for `lmd-writing-plans` and `lmd-brainstorm`;
 lean-md refreshes only the seeds nobody edited. Commit what it changed, on `main`.
 
-A role of your own whose claude file copies an older `builder.json` needs the lint command's and the
+A role of your own whose claude file copies an older `builder.json` needs its `hooks` block as well;
+`workspace check` names every role without it. It also needs the lint command's and the
 formatter's writing forms in its own `allow` now -- see "After an update" in the README. A cheaper
 model for mechanical steps is a role of its own; the README's "A cheaper role for mechanical work"
 walks through the config, the prompt and the claude file.

@@ -1,15 +1,17 @@
-"""One binary, eleven verbs: `lean-herdr board | dispatch | llm | models | overview | plan | plugin | providers | report | scan | workspace`.
+"""One binary, twelve verbs: `lean-herdr board | dispatch | guard | llm | models | overview | plan | plugin | providers | report | scan | workspace`.
 
 A router, nothing more. Every verb hands off to a `main(argv) -> int` that
 already exists and already keeps its own contract. Eight keep the house
 contract: one JSON line on stdout, `ok` as the only truth, exit ALWAYS 0 --
-`plan brief` aside, the one plain-text answer a worker reads. Three
+`plan brief` aside, the one plain-text answer a worker reads. Four
 do not, on purpose, because a hook or a program calls them:
 
 * `llm` is worktrunk's commit generator and the manual pre-review. `generate`
   writes the message on stdout and exits 0; `prereview` exits 1 on `reject`.
 * `plugin` is Herdr's event and action handler: nothing on stdout, failures
   on stderr -- the plugin log -- and exit 0.
+* `guard` is Claude Code's hook before a tool call: its decision on stdout, nothing when the
+  call may go on.
 * `scan` is a hook before a merge and a push: its JSON line, and exit 1 unless it ran to
   the end and found nothing.
 
@@ -39,6 +41,7 @@ import sys
 VERBS = {
     "board": "lean_herdr.board.board",
     "dispatch": "lean_herdr.workers.dispatch",
+    "guard": "lean_herdr.safety.guard",
     "llm": "lean_herdr.llm.llm",
     "models": "lean_herdr.llm.catalog",
     "overview": "lean_herdr.board.overview",
@@ -53,17 +56,19 @@ VERBS = {
 #: The verbs outside the JSON contract, and the exit code an import crash
 #: ends them with. `llm` 1: a broken install is loud at the first commit.
 #: `plugin` 0: a handler never breaks anything. `scan` 1: a scan that cannot run holds the push.
-PLAIN_VERBS = {"llm": 1, "plugin": 0, "scan": 1}
+#: `guard` 2: the one code with which a Claude Code hook refuses the call.
+PLAIN_VERBS = {"guard": 2, "llm": 1, "plugin": 0, "scan": 1}
 
 USAGE = (
     "usage: lean-herdr "
-    "{board|dispatch|llm|models|overview|plan|plugin|providers|report|scan|workspace} ...\n"
+    "{board|dispatch|guard|llm|models|overview|plan|plugin|providers|report|scan|workspace} ...\n"
     "  board, dispatch, models, overview, plan, providers, report, workspace: "
     "one JSON line on stdout, exit 0\n"
     "  llm generate: the commit message on stdout, exit 0\n"
     "  llm prereview: the ruling on stdout, exit 1 on reject\n"
     "  plan brief: the brief on stdout, exit 1 with one line on stderr on failure\n"
     "  plugin <sub>: Herdr's handlers -- nothing on stdout, errors on stderr, exit 0\n"
+    "  guard [orchestrator]: Claude Code's PreToolUse hook, the event on stdin\n"
     "  scan [<from>..<to> | --push]: one JSON line, exit 1 on a finding or an error\n"
 )
 
