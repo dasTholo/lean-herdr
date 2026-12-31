@@ -217,7 +217,8 @@ you only notice in operation.
        the answer through another program.
        Of `herdr` you run `worktree list` and `workspace report-metadata`,
        nothing else; beyond that only `wt`, `git`, `lean-herdr dispatch` and
-       `lean-herdr plan next | show | land`.
+       `lean-herdr plan next | show | land`
+       and `lean-herdr release` without `--approve`.
     3. wt -C <path> step squash --stage none --yes
     4. wt -C <path> merge <target> --yes --no-commit --no-remove
     5. lean-herdr dispatch close --worktree <branch>
@@ -334,10 +335,12 @@ answer: ask for that job with `background_action=status` and its `job_id` until 
 - `land_off`: the human has not allowed it for this repository. Report that the plan is ready to
   merge, and stop.
 - `needs_release`: the run is finished and its target is the main branch, which only the human's
-  release reaches. Report that, and stop. When the answer says `merged` -- it merged while
-  `push = false` -- only the push is left: report that the human runs `lean-herdr plan land <slug>`.
+  release reaches. When the answer says `merged` -- it merged while `push = false` -- only the push is
+  left: report that the human runs `lean-herdr plan land <slug>`, and stop. Otherwise run
+  `lean-herdr release plan/<slug> --title "<one line>"`, in the background as well, report its answer,
+  and stop. It changes nothing: it shows the human what they would release.
 - `protected_paths` and `unchecked_commits` need the human's word on the commit in `approve`. They
-  give it themselves with `--approve`; you never pass that option.
+  give it themselves with `--approve`; you never pass that option, to `release` neither.
 
 Escalate as for a single task otherwise, with the `reason` from `plan next`.
 

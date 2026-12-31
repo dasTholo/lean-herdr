@@ -567,6 +567,15 @@ def test_every_opencode_role_names_the_approval_as_denied(role, gate_root):
     assert not may(role, "lean-herdr plan adopt shop --spec docs/specs/x.md", gate_root), role
 
 
+@pytest.mark.parametrize(
+    "command", ["lean-herdr plan land shop", "lean-herdr release dev --title x"]
+)
+def test_the_opencode_orchestrator_lands_and_looks_but_never_approves(command, gate_root):
+    assert may("orchestrator", command, gate_root)
+    assert not may("orchestrator", f"{command} --approve abc1234", gate_root)
+    assert not may("orchestrator", f"{command} --approve=abc1234", gate_root)
+
+
 @pytest.mark.parametrize("role", WORKERS)
 def test_no_claude_worker_may_push_or_merge(role):
     denied = claude_rules(role, "deny")
@@ -708,6 +717,7 @@ CLAUDE_ORCHESTRATOR_ALLOW = [
     "Bash(lean-herdr plan show:*)",
     "Bash(lean-herdr plan check:*)",
     "Bash(lean-herdr plan land:*)",
+    "Bash(lean-herdr release:*)",
     "Bash(lean-herdr overview:*)",
     "Bash(lean-herdr board list:*)",
     "Bash(lean-herdr board show:*)",

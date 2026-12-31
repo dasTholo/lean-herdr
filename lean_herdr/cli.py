@@ -1,7 +1,7 @@
-"""One binary, twelve verbs: `lean-herdr board | dispatch | guard | llm | models | overview | plan | plugin | providers | report | scan | workspace`.
+"""One binary, thirteen verbs: `lean-herdr board | dispatch | guard | llm | models | overview | plan | plugin | providers | release | report | scan | workspace`.
 
 A router, nothing more. Every verb hands off to a `main(argv) -> int` that
-already exists and already keeps its own contract. Eight keep the house
+already exists and already keeps its own contract. Nine keep the house
 contract: one JSON line on stdout, `ok` as the only truth, exit ALWAYS 0 --
 `plan brief` aside, the one plain-text answer a worker reads. Four
 do not, on purpose, because a hook or a program calls them:
@@ -48,6 +48,7 @@ VERBS = {
     "plan": "lean_herdr.plan.plancmd",
     "plugin": "lean_herdr.herdrplugin.main",
     "providers": "lean_herdr.providers.cli",
+    "release": "lean_herdr.plan.release",
     "report": "lean_herdr.orders.report",
     "scan": "lean_herdr.safety.scan",
     "workspace": "lean_herdr.workspace.workspace",
@@ -61,8 +62,8 @@ PLAIN_VERBS = {"guard": 2, "llm": 1, "plugin": 0, "scan": 1}
 
 USAGE = (
     "usage: lean-herdr "
-    "{board|dispatch|guard|llm|models|overview|plan|plugin|providers|report|scan|workspace} ...\n"
-    "  board, dispatch, models, overview, plan, providers, report, workspace: "
+    "{board|dispatch|guard|llm|models|overview|plan|plugin|providers|release|report|scan|workspace} ...\n"
+    "  board, dispatch, models, overview, plan, providers, release, report, workspace: "
     "one JSON line on stdout, exit 0\n"
     "  llm generate: the commit message on stdout, exit 0\n"
     "  llm prereview: the ruling on stdout, exit 1 on reject\n"

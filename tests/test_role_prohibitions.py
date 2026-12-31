@@ -67,7 +67,7 @@ PROHIBITIONS = [
     ),
     (
         "orchestrator.md",
-        "They give it themselves with `--approve`; you never pass that option.",
+        "They give it themselves with `--approve`; you never pass that option, to `release` neither.",
         "e-7: what checks a run changes on the human's word alone",
     ),
     (

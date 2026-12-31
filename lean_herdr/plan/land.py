@@ -20,7 +20,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from lean_herdr.orders.orderlog import append, new_task_id, read_events, task_ids
-from lean_herdr.orders.orders import COMMIT_RE, LAND, Order, fold, message_from
+from lean_herdr.orders.orders import COMMIT_RE, LAND, RELEASE, Order, fold, message_from
 from lean_herdr.plan import landcopy
 from lean_herdr.plan.adopt import HUMAN
 from lean_herdr.plan.landcfg import LandSettings
@@ -63,6 +63,7 @@ PROTECTED = (
     "lean_herdr/templates/**",
     ".github/**",
     "lean_herdr/plan/land*.py",
+    "lean_herdr/plan/release.py",
     "lean_herdr/plan/target.py",
     "lean_herdr/safety/**",
 )
@@ -118,6 +119,16 @@ def landings(orders_dir: str | Path) -> list[Landing]:
                     str(given.get("waived") or ""),
                 )
             )
+    return found
+
+
+def merged_back(orders_dir: str | Path) -> set[str]:
+    """The commits with which a release brought the main branch back into others."""
+    found = set()
+    for task_id in task_ids(orders=orders_dir):
+        events = read_events(task_id, orders=orders_dir)
+        if events and events[0].payload.get("step") == RELEASE:
+            found |= {commit for event in events for commit in event.payload.get("commits") or ()}
     return found
 
 
@@ -418,7 +429,8 @@ class Lander:
         if there and not is_ancestor(self.root, there, HEADS + self.target):
             why = f"origin/{self.target} has commits that {self.target} lacks"
             return [problem("remote_ahead", why)]
-        there = there or commit_of(self.root, ORIGIN + self.cfg.main)
+        main = commit_of(self.root, ORIGIN + self.cfg.main)
+        there = there or main
         if there is None:
             why = f"origin has neither {self.target} nor {self.cfg.main}"
             raise ScanError(why)
@@ -428,10 +440,13 @@ class Lander:
             if not one.approved and one.state != "failed"
             for commit in one.commits
         }
+        landed |= merged_back(self.orders_dir)
         tip = landing.tip if landing else self.tip
         approval = self.approval(tip)
         vouched = [approval.base] if approval else []
         vouched += [landing.waived] if landing and landing.waived else []
+        # A release brought what origin's main branch has.
+        vouched += [main] if main else []
         for commit in vouched:
             landed |= set(_commits(self.root, there, commit))
         loose = [

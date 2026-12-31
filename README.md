@@ -86,7 +86,11 @@ command again. When
 the plan on the branch changes before task 1 is ordered, `plan next` escalates with `plan_changed`: put
 the approved version back, or approve the new one with the same command; the newest approval counts.
 Only you run this command: the role prompts and the permissions of every agent forbid it. A Claude deny
-rule covers the Bash tool, and `lean-herdr guard` every other way a claude agent starts a shell.
+rule covers the Bash tool. `lean-herdr guard` refuses the same command where a claude agent starts it
+through Bash, Monitor or a lean-ctx tool that starts a shell. That is not every way: indirect forms can
+pass, such as a shell fed through a pipe, an alias or a command inside another tool, and an installed
+lean-herdr older than the guard lets every call through. [Setting up a project](#setting-up-a-project)
+lists what the guard refuses.
 
 An approval is two entries in the log. When `plan adopt` breaks off between them, the order stays open
 and no worker will ever end it: `plan next <slug>` keeps answering `step: await` with `of: plan`. Cancel
@@ -153,7 +157,7 @@ the run's:
 
 Protected are `.config/wt.toml`, `.pre-commit-config.yaml`, `pyproject.toml`, `.claude/**`,
 `.opencode/**`, `opencode.jsonc`, `.lean-ctx/**`, `.github/**`, `lean_herdr/templates/**`, the code of
-`plan land`, the scan and the guard, and `protect`.
+`plan land` and `release`, the scan and the guard, and `protect`.
 
 `--approve <commit>` is yours alone: an agent that passes it gets `human_only`, and nothing happens. It
 lifts `protected_paths` and `unchecked_commits`, for the branch standing on exactly this commit and for
@@ -168,6 +172,43 @@ reinstall lean-herdr itself, so the command works from a copy of its own package
 `removed` means the worktree; the answer names the branch apart, as `branch`, with `branch_removed`.
 `plan land` deletes no branch itself. `wt remove` deletes one only once the repository's default branch
 has its changes, so after a landing on `dev` the branch `plan/<slug>` stays until you delete it.
+
+### Releasing to main
+
+    lean-herdr release <branch> --title "…" [--approve <commit>]
+
+With a `work` branch of its own, `main` takes finished features and urgent fixes alone, each as one
+commit. `<branch>` is `work`, the branch of a feature, or `plan/<slug>` of a run whose target is `main`.
+What lies on `work` is released together, so a feature of several runs gets a branch and a tag of its own.
+
+Without `--approve` the command changes nothing. It fetches, runs the checks before a merge, and
+answers with the commit, the `runs` and `cards` it contains, the commits `without_run` and every
+obstacle in `problems`:
+
+| Code | Obstacle |
+|---|---|
+| `behind_main` | the branch lacks commits of `main` |
+| `main_differs` | `main` and `origin/main` differ |
+| `nothing_new` | the branch has the content of `main` |
+| `scan_findings` | the scan finds something in the new commits, the title or the author |
+| `no_worktree`, `dirty_worktree` | the branch is checked out nowhere, or not clean |
+| `checks_failed`, `branch_moved` | `wt hook pre-merge` fails, or the branch changed meanwhile |
+| `other_target` | the run goes to another branch |
+| `check_broken` | a check did not run to its end |
+
+The branch of a run also needs what [`plan land`](#landing-a-plan) needs: `not_ready`,
+`unreviewed_commits` and `protected_paths`.
+
+`--approve <commit>` releases exactly this commit, after the same checks; it lifts `protected_paths`
+alone. It is yours, for each release anew: an agent gets `human_only`, and no setting allows it for good.
+`main` gets one commit with the content of the branch and the old `main` as its only parent, and only
+while `main` stands where the checks saw it. Then the command pushes `main`, never with `--force`, and
+merges it back into `work` and into the feature's branch. A conflict there is a `merge_back_conflict`
+that names the files: that branch stays as it was, and you merge it. The same call goes on at the first
+open step.
+
+It pushes neither `work` nor the feature's branch, and it leaves the panes and the worktree of a run.
+Its answer names the two commands that end them in `cleanup`.
 
 ### Dialogs in worker panes
 
@@ -321,6 +362,7 @@ report still succeeds. A plan run reads them:
     lean-herdr plan show <slug>           # every task with its state, rounds and orders
     lean-herdr plan adopt <slug> --spec <path>   # yours alone: approve a finished plan
     lean-herdr plan land <slug>           # merge, close, remove, push; --approve is yours alone
+    lean-herdr release <branch> --title … # what a release to main would bring; --approve is yours alone
     lean-herdr plan brief --task o-…      # plain text: what a worker works from
 
 The state of every order at once, a damaged one beside the others, is one JSON line. It writes
@@ -753,7 +795,8 @@ runs the done-bar itself, `plan-reviewer.json` takes them back too;
 its `ctx_execute`, which runs arbitrary code, and denies `herdr agent`,
 `herdr pane`, `git push` and `wt step push` -- the orchestrator sends no key into a worker's
 pane, and it pushes through `lean-herdr plan land` alone. It grants the commands of its job:
-`lean-herdr dispatch`, `lean-herdr plan next`, `show`, `check` and `land`, `lean-herdr overview`,
+`lean-herdr dispatch`, `lean-herdr plan next`, `show`, `check` and `land`, `lean-herdr release` (the
+look alone: `--approve` is yours), `lean-herdr overview`,
 `lean-herdr board list`, `show`, `move` and `add`,
 `herdr worktree list`, `herdr workspace report-metadata`, `wt`, `git status`,
 `git log` and lean-ctx's other tools.
@@ -761,12 +804,19 @@ pane, and it pushes through `lean-herdr plan land` alone. It grants the commands
 A deny rule covers Claude Code's own Bash tool. Every role file therefore also runs `lean-herdr guard`
 before Bash, Monitor and the lean-ctx tools that start a shell, `ctx_call` included. It refuses, for
 every role, `git push`, `wt step push`, `lean-herdr plan adopt`, `lean-herdr plan land --approve`,
-`--no-verify`, `git commit -n`, `--no-hooks`, setting `core.hooksPath` and `pre-commit uninstall`; for
-every role but the orchestrator also `wt merge` and `lean-herdr plan land`. The program that starts
-counts, behind `cd … &&`, `env` or `bash -c` too, and a message that mentions one passes. A line that
-does not come apart is refused when it holds one of these words. The guard stops mistakes and orders
-smuggled into a text; a program that sets out to get around it can. An opencode agent has its
-permissions and its prompt alone.
+`lean-herdr release --approve`, `--no-verify`, `git commit -n`, `--no-hooks`, setting `core.hooksPath`
+and `pre-commit uninstall`; for every role but the orchestrator also `wt merge`, `lean-herdr plan land`
+and `lean-herdr release`. The orchestrator's `wt merge` has to name its target as a plain branch name,
+and it is refused where that target is the main branch beside a `work` branch of its own, or where the
+guard cannot read which branches these are.
+
+The program that starts counts, behind `cd … &&`, `env` or `bash -c` too, and a message that mentions
+one passes. A line that does not come apart is refused when it holds one of these words. The guard
+stops mistakes and orders smuggled into a text; it is no wall. Indirect forms can pass, such as a shell
+fed through a pipe, an alias or a command inside another tool, and a program that sets out to get
+around it can. An installed lean-herdr older than the guard answers the hook with a usage error and
+exit 0, so it lets every call through: reinstall after an update. An opencode agent has its permissions
+and its prompt alone.
 
 Every role file also sets `"language": "English"`: a claude worker reads the operator's own
 `~/.claude/settings.json` too, and what it writes lands in the order log and the commits. The
