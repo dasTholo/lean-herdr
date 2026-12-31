@@ -21,6 +21,8 @@ from tests.test_plancmd import CLEAN, PLAN_FILE, Repo, order
 
 SPEC = "docs/specs/shop-design.md"
 WORDS = texts()
+#: How a refusal names the open b-1.
+B_1 = f"b-1 ({title(OPEN)})"
 DONE_WHEN, GONE = WORDS["todo"]["done_when"], WORDS["todo"]["dropped"]
 TODO = f"""\
 ## B Surface
@@ -95,9 +97,10 @@ def test_a_pass_moves_the_card_of_a_run_and_answers_what_it_did(root, todo):
     line = WORDS["line"]["run"].format(run="shop", phase=WORDS["phase"]["plan"])
     expected = TODO.replace("- [ ] Build it  [id", f"- [/] Build it {'#lh'}  [id")
     expected = expected.replace(f"\t- {DONE_WHEN}", f"\t- {line}\n\t- {DONE_WHEN}")
-    expected = expected.replace("After it  [", "After it #lh  [").replace(
-        "Hooks  [", "Hooks #lh  ["
-    )
+    expected = expected.replace("Hooks  [", "Hooks #lh  [")
+    blocker = WORDS["waits"]["blocker"].format(id="b-1", column=title(WORKING))
+    waits = WORDS["waits"]["note"].format(blockers=blocker, settled=0, total=1)
+    expected = expected.replace("After it  [", f"After it {waits} #lh  [")
     assert todo.read_text(encoding="utf-8") == expected
     before = todo.stat().st_mtime_ns
     again = run_board(root=root, runner=git())
@@ -271,7 +274,7 @@ def test_a_refused_move_names_what_is_missing_and_moves_nothing(todo, say):
     before = say("sync") and todo.read_text(encoding="utf-8")
     lack = WORDS["missing"]
     for argv, error in (
-        (("b-2", "ready"), f"not_yet: {lack['done_when']}, {lack['depends'].format(ids='b-1')}"),
+        (("b-2", "ready"), f"not_yet: {lack['done_when']}, {lack['depends'].format(ids=B_1)}"),
         (("b-1", "acceptance"), f"not_yet: {lack['run']}"),
         (("ent-4", "done"), "decision: ent-4 is the human's to move"),
         (("b-9", "done"), "unknown_task: b-9"),
@@ -359,7 +362,7 @@ def test_an_id_with_text_behind_it_is_told_and_left_alone(root, todo, say, tail)
         refused = say(*argv)
         assert (refused["ok"], refused["error"]) == (False, reason)
     lack = say("move", "b-2", "ready", "--reason", "x")["error"]
-    assert WORDS["missing"]["depends"].format(ids="b-1") in lack
+    assert WORDS["missing"]["depends"].format(ids=B_1) in lack
     assert line in todo.read_text(encoding="utf-8")
 
 

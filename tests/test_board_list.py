@@ -221,7 +221,7 @@ def test_a_dependency_no_note_knows_is_told(monkeypatch, tmp_path, lean, say):
     write(lean, "b-1 x-9 n-1 n-2 a-9 b-2", "b-2")
     answer = say()
     assert answer["warnings"] == ["unknown_dependency: b-1 -> x-9"]
-    assert chains(answer)["b-1"][0] == ["b-2"]
+    assert chains(answer)["b-1"][0] == ["b-2", "x-9"], "no note has x-9: it is not done"
     (noo / "Archive.md").unlink()
     assert say()["warnings"] == ["ids_unreadable: Noo/Archive: FileNotFoundError"]
 

@@ -32,6 +32,7 @@ from lean_herdr.board.columns import (
     missing,
     move,
     settle,
+    tell,
     title,
 )
 from lean_herdr.board.config import BoardPaths, board_paths
@@ -188,18 +189,30 @@ def update_todo(
         nonlocal answer
         if old is None:
             raise VaultError(f"todo_missing: {paths.todo}")
-        state.todo, state.memory = Todo(old), memory.load(home)
+        state.todo = Todo(old, elsewhere=state.ids.elsewhere)
+        state.memory = memory.load(home)
         state.doubled = state.ids.doubled(state.todo)
+        unread = set(filter(state.runs.is_unknown, state.todo.cards))
         state.changes = settle(
             state.todo,
             state.memory,
             state.runs.by_task,
-            unknown=set(filter(state.runs.is_unknown, state.todo.cards)),
+            unknown=unread,
             doubled=state.doubled,
             tag=state.paths.tag,
             today=state.today,
         )
-        answer = act(state) if act is not None else {"ok": True}
+        answer = {"ok": True}
+        if act is not None:
+            answer = act(state)
+            # Other cards may wait for the one it moved.
+            tell(
+                state.todo,
+                state.memory,
+                state.runs.by_task,
+                unknown=unread,
+                doubled=state.doubled,
+            )
         return state.todo.text
 
     write_note(paths.todo, build)

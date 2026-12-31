@@ -43,6 +43,14 @@ failed = "Auftrag fehlgeschlagen: {text}"
 escalate = "Eskalation: {reason}"
 double = "ID doppelt, auch in {notes}"
 
+# What a card waits for: behind its title, and as `{ids}` in the refusal of a move below.
+# A note is found again by this form: after a change the old ones stay on the cards.
+[waits]
+note = "(Wartet auf: {blockers}, {settled} von {total} gelöst)"
+blocker = "{id} ({column})"
+more = " und {count} weitere"
+missing = "nicht gefunden"
+
 # What a column still asks of a card.
 [missing]
 mark = "unbekanntes Zeichen"

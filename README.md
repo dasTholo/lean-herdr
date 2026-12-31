@@ -511,7 +511,7 @@ out, the branch tag too.
 | Column | Mark | Asks for | Moved by |
 |---|---|---|---|
 | `open` | `[ ]` | nothing | you |
-| `ready` | `[>]` | a done-when line below the task, every `dependsOn` done | you |
+| `ready` | `[>]` | a done-when line below the task, no open `dependsOn` | you |
 | `working` | `[/]` | nothing | lean-herdr, or you without a run |
 | `prepush` | `[p]` | `plan next` answers `merge` | lean-herdr |
 | `acceptance` | `[a]` | the run's target carries the plan, `origin/main` does not | lean-herdr |
@@ -531,7 +531,11 @@ yourself.
 
 A pass runs after each write into the order log, with `plan next`, `dispatch close` and `workspace
 up`, and when a wait ends with `agent_gone`. A card you moved stays if its column asks for nothing
-more. Otherwise it comes back, and a line below it says what is missing. Below a task lean-herdr keeps
+more. Otherwise it comes back, and a line below it says what is missing. Behind the title of a task that
+waits for others stands which ones, each with its column, and how many of all are done (`[waits]` in
+`de.toml`): the first five by id, the rest as a number. The pass keeps it current and takes it away with
+the last open one; a task on `done` or `dropped` has none, and one with a doubled id keeps its line as it
+is. No answer shows it as part of a title, and your own text in parentheses stays. Below a task lean-herdr keeps
 at most four lines of its own: the run, a question, a trouble and that reason. Every other line is
 yours, and so are tasks without an id, subtasks and `ent-` tasks. It also sets the board's
 `tag`, on `ent-` tasks too. A tag `#lh` or one below `#lh/` that stands there already is replaced in its
@@ -559,7 +563,9 @@ the whole todo. `--ranked` puts first what comes next: by `priority_effective`, 
 of the todo. `--archive` adds `archived`, the id, title and date of the tasks in the archive note, and
 goes with no other option.
 Beside the warnings of a pass it tells of tasks that wait for each other (`dependency_cycle`, one shortest
-cycle per group) and of a dependency on an id no note of the vault has (`unknown_dependency`).
+cycle per group) and of a dependency on an id no note of the vault has (`unknown_dependency`). Such a
+dependency is open: it stands in `waits_for`, and `ready` refuses the task. While a note of the vault cannot
+be read it counts as done, because it may stand there.
 
 An id belongs to one task in the whole vault, because the Tasks plugin knows no projects: the todos and
 archives of all `[board.…]` tables count. `board add` takes the letters from the section's tasks and the

@@ -7,16 +7,16 @@ from __future__ import annotations
 
 import subprocess
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from lean_herdr.board.board import NO_BOARD, Pass, all_warnings, look, no_column, run_json, told
-from lean_herdr.board.columns import COLUMNS, mark_of, title, waiting
+from lean_herdr.board.board import NO_BOARD, all_warnings, look, no_column, run_json, told
+from lean_herdr.board.columns import COLUMNS, DONE, mark_of, title, waiting
 from lean_herdr.board.config import BoardPaths, board_paths
 from lean_herdr.board.overview import all_views
 from lean_herdr.board.ranking import order_key, read_ranks, read_traits, refusal
-from lean_herdr.board.todo import Todo, TodoError, ids_in, task_ids
+from lean_herdr.board.todo import Todo, TodoError, task_ids
 from lean_herdr.board.vaultfs import VaultError
 from lean_herdr.orders.orderlog import state_dir
 
@@ -24,20 +24,25 @@ from lean_herdr.orders.orderlog import state_dir
 Steps = Mapping[str, Sequence[str]]
 
 
-def _note(name: str, path: Path, paths: BoardPaths) -> Todo:
+def _note(
+    name: str, path: Path, paths: BoardPaths, elsewhere: Collection[str] | None = None
+) -> Todo:
     """A note of the board. The error names no text of it: a decoding error would quote some."""
     try:
-        return Todo(path.read_text(encoding="utf-8"), paths.read_tags)
+        return Todo(path.read_text(encoding="utf-8"), paths.read_tags, elsewhere)
     except (OSError, UnicodeError) as exc:
         raise VaultError(f"{name}_unreadable: {type(exc).__name__}") from exc
 
 
 def _waits(todo: Todo) -> dict[str, list[str]]:
-    """What each card still waits for, in the note's order. A settled card waits for nothing."""
+    """What each card still waits for, in the note's order, an id no note has at the end.
+
+    A card on done waits for nothing, whatever another task with its id does.
+    """
     place = {task_id: n for n, task_id in enumerate(dict.fromkeys(task_ids(todo.text)))}
     return {
-        card.id: sorted(waiting(card, todo.cards), key=place.__getitem__)
-        if card.id in todo.cards.unsettled
+        card.id: sorted(waiting(card, todo.cards), key=lambda i: place.get(i, len(place)))
+        if card.mark != DONE
         else []
         for card in todo.cards.values()
     }
@@ -104,16 +109,13 @@ def _cycles(waits: Steps, blocks: Steps) -> list[list[str]]:
     return found
 
 
-def _unknown(state: Pass) -> list[str]:
-    """Dependencies on an id no note of the vault has. Unsure while one cannot be read."""
-    if state.ids.problems:
-        return []
-    known = state.ids.taken.union(ids_in(state.todo.text))
+def _unknown(todo: Todo) -> list[str]:
+    """Dependencies on an id no note of the vault has."""
     return [
         f"unknown_dependency: {card.id} -> {task_id}"
-        for card in state.todo.cards.values()
+        for card in todo.cards.values()
         for task_id in dict.fromkeys(card.depends)
-        if task_id not in known
+        if task_id in todo.cards.lost
     ]
 
 
@@ -132,24 +134,27 @@ def list_tasks(
     paths = board_paths(root.name)
     if paths is None:
         return {"ok": False, "error": NO_BOARD}
-    todo = _note("todo", paths.todo, paths)
     mark = None if column is None else mark_of(column)
     if column is not None and mark is None:
         return {"ok": False, "error": no_column(column)}
     refused = refusal(kind, priority, paths.types)
     if refused is not None:
         return {"ok": False, "error": refused}
+    state = look(paths, all_views(orders_dir=state_dir(root)), root=root, runner=runner)
+    todo = _note("todo", paths.todo, paths, state.ids.elsewhere)
     try:
         cards = list(todo.cards.values()) if section is None else todo.inside(section)
     except TodoError as exc:
         return {"ok": False, "error": str(exc)}
     archived = _note("archive", paths.archive, paths).cards.values() if archive else ()
 
-    state = look(paths, all_views(orders_dir=state_dir(root)), root=root, runner=runner)
     state.todo, state.doubled = todo, state.ids.doubled(todo)
     waits = _waits(todo)
     blocks = _blocks(waits)
-    blocks_all = {task_id: _chain(task_id, blocks) for task_id in todo.cards}
+    blocks_all = {
+        card.id: _chain(card.id, blocks) if card.mark != DONE else []
+        for card in todo.cards.values()
+    }
     traits, unclear = read_traits(todo, paths)
     ranks = read_ranks(todo, traits, blocks_all)
     if ranked:
@@ -187,5 +192,5 @@ def list_tasks(
             {"id": card.id, "title": card.title, "done": card.completion} for card in archived
         ]
     cycles = [f"dependency_cycle: {' -> '.join(way)}" for way in _cycles(waits, blocks)]
-    warnings = told([*cycles, *all_warnings(state, None), *_unknown(state), *unclear])
+    warnings = told([*cycles, *all_warnings(state, None), *_unknown(todo), *unclear])
     return {**answer, **({"warnings": warnings} if warnings else {})}

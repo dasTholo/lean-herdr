@@ -9,6 +9,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from lean_herdr.board.blockers import blocker_list, note
 from lean_herdr.board.texts import texts
 from lean_herdr.board.todo import TAG, Card, Cards, Todo
 
@@ -74,9 +75,19 @@ def mark_of(name: str) -> str | None:
 def waiting(card: Card, cards: Cards) -> list[str]:
     """The dependencies of this card that are not settled, each once.
 
-    One is settled when its id is gone from the todo or stands on done.
+    One is settled when it stands on done or its id is only in another note of the vault. An id
+    that is in none of them is not.
     """
-    return [d for d in dict.fromkeys(card.depends) if d in cards.unsettled]
+    return [d for d in dict.fromkeys(card.depends) if d in cards.unsettled or d in cards.lost]
+
+
+def _blockers(card: Card, cards: Cards) -> list[tuple[str, str]]:
+    """What the card waits for, each with its column."""
+    gone = texts()["waits"]["missing"]
+    return [
+        (d, title(cards.open_marks[d]) if d in cards.open_marks else gone)
+        for d in waiting(card, cards)
+    ]
 
 
 def missing(card: Card, mark: str, cards: Cards, run: Run | None) -> str | None:
@@ -88,9 +99,9 @@ def missing(card: Card, mark: str, cards: Cards, run: Run | None) -> str | None:
     if mark not in COLUMNS.values():
         return words["mark"]
     if mark == READY:
-        open_ones = waiting(card, cards)
+        open_ones = _blockers(card, cards)
         lacks = [] if card.done_when else [words["done_when"]]
-        lacks += [words["depends"].format(ids=", ".join(open_ones))] if open_ones else []
+        lacks += [words["depends"].format(ids=blocker_list(open_ones))] if open_ones else []
         return ", ".join(lacks) or None
     if mark == DROPPED:
         return None if card.dropped else words["dropped"]
@@ -250,6 +261,8 @@ def settle(
 ) -> list[Change]:
     """One pass over every card: `todo` and `memory` are brought up to date in place.
 
+    First every move, then the words: what a card says about another one is true only then.
+
     `runs` maps a task to its newest run. `unknown` are tasks whose run could not be read:
     they keep their column and their lines until it can. `doubled` are tasks whose id another
     task carries too, with the notes it stands in: nobody can tell which one a run or a move
@@ -259,18 +272,41 @@ def settle(
     changes: list[Change] = []
     for task_id in list(todo.cards):
         todo.tag(task_id, tag)
+        if task_id.startswith(DECISION) or task_id in unknown or task_id in (doubled or {}):
+            continue
+        entry = memory.setdefault(task_id, entry_of(None))
+        changes += _moves(todo, todo.cards[task_id], entry, runs.get(task_id), today=today)
+    tell(todo, memory, runs, unknown=unknown, doubled=doubled)
+    return changes
+
+
+def tell(
+    todo: Todo,
+    memory: dict[str, dict[str, Any]],
+    runs: Mapping[str, Run],
+    *,
+    unknown: Collection[str] = (),
+    doubled: Mapping[str, Sequence[str]] | None = None,
+) -> None:
+    """Bring what lean-herdr says on and below every card up to date. Moves nothing.
+
+    The arguments are those of `settle`, which ends with this. A command that moves a card
+    afterwards calls it again.
+    """
+    for task_id in list(todo.cards):
         decision = task_id.startswith(DECISION)
         others = (doubled or {}).get(task_id, ())
         if task_id in unknown and not decision:
             _retell(todo, memory, task_id, others)
-            continue
-        run = None if decision else runs.get(task_id)
-        entry = memory.setdefault(task_id, entry_of(None))
-        if not decision and not others:
-            changes += _moves(todo, todo.cards[task_id], entry, run, today=today)
-        lines = _lines(todo, todo.cards[task_id], entry, run, others)
-        todo.put_lines(task_id, entry["lines"], lines)
-        entry["lines"] = lines
-        if decision and not lines:
-            del memory[task_id]
-    return changes
+        else:
+            run = None if decision else runs.get(task_id)
+            entry = memory.setdefault(task_id, entry_of(None))
+            lines = _lines(todo, todo.cards[task_id], entry, run, others)
+            todo.put_lines(task_id, entry["lines"], lines)
+            entry["lines"] = lines
+            if decision and not lines:
+                del memory[task_id]
+        if not others:
+            card = todo.cards[task_id]
+            blockers = [] if card.mark in (DONE, DROPPED) else _blockers(card, todo.cards)
+            todo.set_note(task_id, note(blockers, len(set(card.depends))))

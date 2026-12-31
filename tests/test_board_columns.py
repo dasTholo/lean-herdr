@@ -164,7 +164,7 @@ def test_ready_asks_for_done_when_and_every_dependency():
     board.drag(READY)
     board.settle()
     asked = WORDS["missing"]
-    lack = f"{asked['done_when']}, {asked['depends'].format(ids='a-2')}"
+    lack = f"{asked['done_when']}, {asked['depends'].format(ids=f'a-2 ({title(OPEN)})')}"
     assert board.mark() == OPEN and back(OPEN, lack) in board.text
     board.drag(DONE, "a-2")
     board.settle()
@@ -184,7 +184,7 @@ def test_a_dependency_on_an_open_subtask_still_waits():
     board.settle()
     board.drag(READY)
     board.settle()
-    lack = WORDS["missing"]["depends"].format(ids="a-2")
+    lack = WORDS["missing"]["depends"].format(ids=f"a-2 ({title(OPEN)})")
     assert board.mark() == OPEN and back(OPEN, lack) in board.text
     board.text = board.text.replace("[ ] part", "[x] part")
     board.settle()

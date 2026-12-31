@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
 
+from lean_herdr.board.blockers import without_note
 from lean_herdr.board.texts import texts
 
 #: The tag a board filters on, unless its project has one of its own below it: `#lh/<name>`.
@@ -76,10 +77,15 @@ class Card:
 class Cards(dict[str, Card]):
     """The cards by id, and what a dependency asks of the whole note."""
 
-    def __init__(self, cards: Mapping[str, Card], unsettled: Iterable[str]) -> None:
+    def __init__(
+        self, cards: Mapping[str, Card], open_marks: Mapping[str, str], lost: Iterable[str]
+    ) -> None:
         super().__init__(cards)
-        #: The id of every task that is not done, subtasks included, though they are no cards.
-        self.unsettled = frozenset(unsettled)
+        #: The mark of every task that is not done, by its id. Subtasks count, though no cards.
+        self.open_marks = dict(open_marks)
+        self.unsettled = frozenset(open_marks)
+        #: The dependencies whose id no note of the vault has.
+        self.lost = frozenset(lost)
 
 
 @dataclass(frozen=True)
@@ -92,11 +98,19 @@ class _Section:
 class Todo:
     """The lines of one note. `cards` is current after every change.
 
-    `read_tags`: a title leaves out the tags below these, `<tag>/<name>`.
+    `read_tags`: a title leaves out the tags below these, `<tag>/<name>`. `elsewhere`: every id
+    in the other notes of the vault; None while one of them cannot be read, and then no
+    dependency counts as lost.
     """
 
-    def __init__(self, text: str, read_tags: Sequence[str] = ()) -> None:
+    def __init__(
+        self,
+        text: str,
+        read_tags: Sequence[str] = (),
+        elsewhere: Collection[str] | None = None,
+    ) -> None:
         self._read_tags = tuple(read_tags)
+        self._elsewhere = elsewhere
         # Each line keeps its own end: a note may mix them.
         parts = _LINE_END.split(text)
         self._lines = parts[::2]
@@ -130,13 +144,21 @@ class Todo:
             elif ids:
                 self.ambiguous.append(tuple(ids))
             self.misplaced += [(i, number + 1) for i in _misplaced_ids(task[4])]
-        self.cards = Cards(
-            {i: twins[0] for i, twins in self._twins.items()},
-            (task_id for mark, task_id in _marked_ids(self.text) if mark != _SETTLED),
-        )
+        open_marks: dict[str, str] = {}
+        for mark, task_id in _marked_ids(self.text):
+            if mark != _SETTLED:
+                open_marks.setdefault(task_id, mark)
+        cards = {i: twins[0] for i, twins in self._twins.items()}
+        self.cards = Cards(cards, open_marks, self._lost(cards.values()))
         used = Counter(task_ids(self.text))
         #: Cards whose id another task of this note carries too: nobody can tell which is meant.
         self.duplicates: set[str] = {task_id for task_id in self.cards if used[task_id] > 1}
+
+    def _lost(self, cards: Iterable[Card]) -> set[str]:
+        if self._elsewhere is None:
+            return set()
+        wanted = {task_id for card in cards for task_id in card.depends}
+        return wanted.difference(self._elsewhere, ids_in(self.text))
 
     def _card(self, task_id: str, mark: str, body: str, start: int) -> Card:
         end = start + 1
@@ -168,6 +190,7 @@ class Todo:
         )
 
     def _title(self, text: str) -> str:
+        text = without_note(text)
         if self._read_tags:
             text = _below(*self._read_tags).sub(lambda tag: tag[0] if tag[1] else "", text)
         return " ".join(untagged(text).split())
@@ -214,6 +237,19 @@ class Todo:
             tagged = f"{line[:at].rstrip()} {tag}  {line[at:].lstrip()}".rstrip()
             self._lines[card.start] = tagged
         self._parse()
+
+    def set_note(self, task_id: str, note: str) -> None:
+        """Make `note` the one note behind the task's text, before its tags and fields.
+
+        One that stands there already is found wherever the human's typing has left it."""
+        line = self._line(task_id)
+        at = _fields_at(line)
+        plain = without_note(line[:at]) + line[at:]
+        at = _fields_at(plain)
+        noted = f"{plain[:at].rstrip()} {note}{plain[at:]}" if note else plain
+        if noted != line:
+            self._lines[self.cards[task_id].start] = noted
+            self._parse()
 
     def set_field(self, task_id: str, name: str, value: str) -> None:
         """Write `[name:: value]` at the end of the line, unless the field is there."""

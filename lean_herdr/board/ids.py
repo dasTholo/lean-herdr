@@ -26,6 +26,11 @@ class VaultIds:
     #: What could not be read. While there is one, no id is sure to be free.
     problems: list[str] = field(default_factory=list)
 
+    @property
+    def elsewhere(self) -> set[str] | None:
+        """Every id outside the todo at hand. None: a note went unread, so one may be missing."""
+        return None if self.problems else self.taken
+
     def doubled(self, todo: Todo) -> dict[str, list[str]]:
         """The todo's tasks whose id is not theirs alone, and the notes of the other ones."""
         found = {}
