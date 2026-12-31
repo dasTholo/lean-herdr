@@ -520,7 +520,7 @@ repository, by the name of its directory:
     # <vault>/.lean-ctx/lean-herdr/config.toml
     [board.<repo>]
     todo = "Project/Todo.md"            # the board
-    archive = "Project/Archive.md"      # read for its ids alone
+    archive = "Project/Archive.md"      # where `board archive` puts what is done
     solo = "Project/Single orders.md"   # written whole by lean-herdr
     tag = "#lh/<name>"                  # optional; without it `#lh`
     branch_tag = "#branch"              # optional; see The work branch
@@ -593,8 +593,8 @@ here with this project's next pass. Archives are not asked whether a task is don
 at most four lines of its own: the run, a question, a trouble and that reason. Every other line is
 yours, and so are tasks without an id, subtasks and `ent-` tasks. It also sets the board's
 `tag`, on `ent-` tasks too. A tag `#lh` or one below `#lh/` that stands there already is replaced in its
-place, and several of them become one; every other tag is yours, and so is what a code span quotes. The
-archive note is never rewritten.
+place, and several of them become one; every other tag is yours, and so is what a code span quotes. A
+pass never writes the archive note, `board archive` alone does.
 
     lean-herdr board sync                               # one pass by hand
     lean-herdr board list [--column <column>] [--section "<heading>"] [--type <type>]
@@ -604,6 +604,20 @@ archive note is never rewritten.
     lean-herdr board move <id> <column> --reason "…"    # refused when something is missing
     lean-herdr board add --section "<heading>" --title "…" --done-when "…" [--prefix <letters>]
                          [--type <type>] [--priority <priority>]
+    lean-herdr board archive [--dry-run]                # what is done goes into the archive note
+
+`board archive` moves every task on `done`, with everything indented below it, out of the todo into the
+archive note: under the heading of the same name, which it adds at the end if there is none, and
+character for character. No other line of the two notes changes, in either of them. Dropped tasks, tasks without an id
+and `ent-` tasks stay. `archived` names the tasks that went and their headings, `kept` those on `done` that
+stay, each with its `reason`: `decision` (an `ent-` task), `duplicate_id`, `open_subtask` (a task below it
+is not done), `other_text` (the archive has this id with another text: compare the two, and delete
+one). It writes the archive first and the todo second. Killed in between, the next call takes out of the
+todo what the archive already has; until then a pass leaves these tasks as they are and warns of
+`duplicate_id`. While a note of the vault cannot be read (`ids_unreadable`), nothing moves. No answer
+holds a text of a note. `--dry-run` answers the same and writes nothing. A dependency on an archived task
+stays settled. The orchestrator calls it once before the first order of a new run, and goes on whatever it
+answers.
 
 `board list` changes nothing. `counts` has the number of tasks per column, `tasks` one entry per task in
 the order of the todo: its heading (`section`), its run, the dependencies that are not done (`waits_for`),
@@ -888,7 +902,7 @@ its `ctx_execute`, which runs arbitrary code, and denies `herdr agent`,
 pane, and it pushes through `lean-herdr plan land` alone. It grants the commands of its job:
 `lean-herdr dispatch`, `lean-herdr plan next`, `show`, `check` and `land`, `lean-herdr release` (the
 look alone: `--approve` is yours), `lean-herdr overview`,
-`lean-herdr board list`, `show`, `move` and `add`,
+`lean-herdr board list`, `show`, `move`, `add` and `archive`,
 `herdr worktree list`, `herdr workspace report-metadata`, `wt`, `git status`,
 `git log` and lean-ctx's other tools.
 

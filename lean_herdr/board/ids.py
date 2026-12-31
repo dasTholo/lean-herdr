@@ -1,14 +1,17 @@
 """Which ids the vault has given away, over every board in it (spec 5.5).
 
 The Tasks plugin knows no projects: an id on two tasks anywhere in the vault is one too many.
-Ids, the marks of open tasks and names of notes are all that leaves here, never a text.
+Ids, the marks of open tasks, names of notes and digests of archived cards are all that leaves
+here, never a text.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from hashlib import sha256
 from pathlib import Path
 
+from lean_herdr.board.columns import DECISION, DONE
 from lean_herdr.board.config import BoardPaths, other_boards
 from lean_herdr.board.todo import Todo, ids_in, open_marks, task_ids
 
@@ -19,6 +22,8 @@ class VaultIds:
 
     #: The todo at hand, as a note is named to the human.
     own: str
+    #: The archive note of the same board.
+    archive: str = ""
     #: An id, and the notes with a task that carries it.
     notes: dict[str, list[str]] = field(default_factory=dict)
     #: Every id that stands anywhere in them: a new one must not repeat any.
@@ -28,11 +33,35 @@ class VaultIds:
     open_marks: dict[str, str] = field(default_factory=dict)
     #: What could not be read. While there is one, no id is sure to be free.
     problems: list[str] = field(default_factory=list)
+    #: The digest of every card in the board's own archive.
+    archived: dict[str, str] = field(default_factory=dict)
 
     @property
     def elsewhere(self) -> set[str] | None:
         """Every id outside the todo at hand. None: a note went unread, so one may be missing."""
         return None if self.problems else self.taken
+
+    def in_archive(self, task_id: str) -> bool:
+        """Whether the board's own archive has a task with this id."""
+        return self.archive in self.notes.get(task_id, ())
+
+    def strangers(self, task_id: str) -> list[str]:
+        """The notes with a task of this id, the board's own two left out."""
+        return [note for note in self.notes.get(task_id, ()) if note != self.archive]
+
+    def half_moved(self, todo: Todo) -> set[str]:
+        """The cards `board archive` has put into the archive and not yet taken out of the todo.
+
+        It finds them again by their text, so a pass must not touch them."""
+        return {
+            card.id
+            for card in todo.cards.values()
+            if card.mark == DONE
+            and not card.id.startswith(DECISION)
+            and card.id not in todo.duplicates
+            and not self.strangers(card.id)
+            and self.archived.get(card.id) == _digest(todo, card.id)
+        }
 
     def doubled(self, todo: Todo) -> dict[str, list[str]]:
         """The todo's tasks whose id is not theirs alone, and the notes of the other ones."""
@@ -44,6 +73,10 @@ class VaultIds:
         return found
 
 
+def _digest(todo: Todo, task_id: str) -> str:
+    return sha256("\n".join(todo.block(task_id)).encode("utf-8")).hexdigest()
+
+
 def _name(path: Path, vault: Path) -> str:
     return path.relative_to(vault).with_suffix("").as_posix()
 
@@ -51,7 +84,7 @@ def _name(path: Path, vault: Path) -> str:
 def vault_ids(repo: str, paths: BoardPaths) -> VaultIds:
     """Every todo and archive of the vault but the todo of `repo` itself."""
     vault, others, broken = other_boards(repo)
-    found = VaultIds(own=_name(paths.todo, vault))
+    found = VaultIds(own=_name(paths.todo, vault), archive=_name(paths.archive, vault))
     found.problems += [f"ids_unreadable: {text}" for text in broken]
     notes = [paths.archive, *(note for other in others for note in (other.todo, other.archive))]
     todos = {other.todo for other in others}
@@ -61,13 +94,17 @@ def vault_ids(repo: str, paths: BoardPaths) -> VaultIds:
             continue
         name = _name(note, vault)
         try:
-            text = note.read_text(encoding="utf-8")
+            text = note.read_bytes().decode("utf-8")
         except (OSError, UnicodeError) as exc:
             found.problems.append(f"ids_unreadable: {name}: {type(exc).__name__}")
             continue
         found.taken.update(ids_in(text))
         if note in todos:
             found.open_marks = open_marks(text) | found.open_marks
+        if note == paths.archive:
+            kept = Todo(text)
+            clean = kept.cards.keys() - kept.duplicates
+            found.archived = {task_id: _digest(kept, task_id) for task_id in clean}
         for task_id in dict.fromkeys(task_ids(text)):
             found.notes.setdefault(task_id, []).append(name)
     return found

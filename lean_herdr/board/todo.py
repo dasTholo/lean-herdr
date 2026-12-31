@@ -20,10 +20,13 @@ from lean_herdr.board.texts import texts
 TAG = "#lh"
 #: The mark of a task that is done: what a dependency on it asks for.
 _SETTLED = "x"
+#: The marks of a subtask nobody has to do any more: done, as people type it, or dropped.
+_CLOSED = "xX-"
 
 _TASK = re.compile(r"([-*+] \[)(.)(\] )(.*)")
 #: A task wherever the Tasks plugin sees one: below another one and in a quote as well.
 _ANY_TASK = re.compile(r"[\s>]*(?:[-*+]|\d+[.)]) \[(.)\] (.*)")
+_LIST_ITEM = re.compile(r"(?:[-*+]|\d+[.)]) ")
 _LINE_END = re.compile(r"(\r?\n)")
 _ID = re.compile(r"\[id:: *([A-Za-z0-9-]+) *\]")
 _DEPENDS = re.compile(r"\[dependsOn:: *([^\]]*)\]")
@@ -294,6 +297,64 @@ class Todo:
         """One more line at the end of the task's block. It is not ours afterwards."""
         self._insert(self.cards[task_id].end, [f"\t- {text}"])
 
+    # -- a card that goes to another note ---------------------------------------------
+
+    def block(self, task_id: str) -> tuple[str, ...]:
+        """The card as it stands: its line and everything indented below, without the line ends."""
+        card = self.cards[task_id]
+        return tuple(self._lines[card.start : card.end])
+
+    def has_open_subtask(self, task_id: str) -> bool:
+        """Whether a task below the card is neither done nor dropped."""
+        found = map(_ANY_TASK.fullmatch, self.block(task_id)[1:])
+        return any(task[1] not in _CLOSED for task in found if task)
+
+    def cut(self, task_id: str) -> None:
+        """Take the card out. Every other line keeps its end, the one before the card as well."""
+        card = self.cards[task_id]
+        del self._lines[card.start : card.end], self._ends[card.start : card.end]
+        if not self._ends or self._ends[-1]:
+            self._lines.append("")
+            self._ends.append("")
+        self._parse()
+
+    def take_over(self, other: Todo, card: Card) -> None:
+        """Put a card of another note, char for char, at the end of the section with its heading's
+        name. Without one that heading comes last, on the same level. A card below no heading
+        goes above the first one."""
+        tail, above = self._settings(), other._above(card)
+        found = [s for s in self._sections if s[2] < tail]
+        start, new = -1, []
+        if above is not None:
+            level, name, _ = above
+            # Of two with this name the one on the same level.
+            named = [s for s in found if s[1].casefold() == name.casefold()]
+            named.sort(key=lambda s: s[0] != level)
+            start = named[0][2] if named else tail
+            new = [] if named else [f"{'#' * level} {name}"]
+        # Up to the next heading of any level: what stands deeper is another section.
+        stop = tail if new else next((at for _, _, at in found if at > start), tail)
+        at = next((n + 1 for n in range(stop - 1, -1, -1) if self._full(n)), 0)
+        before = self._lines[at - 1] if at else ""
+        gap = not new and (_LIST_ITEM.match(before) or before[:1].isspace())
+        lines = [*([""] if at and not gap else []), *(line for name in new for line in (name, ""))]
+        end = self._end(max(at - 1, 0))
+        rows = [(line, end) for line in lines]
+        rows += [(other._lines[n], other._ends[n] or end) for n in range(card.start, card.end)]
+        rows += [("", end)] if at < len(self._lines) and self._full(at) else []
+        self._splice(at, at, rows)
+
+    def _settings(self) -> int:
+        """Where the comment `%% … %%` begins that ends the note: a plugin keeps its settings there,
+        and they stay last. Without one, behind the last line."""
+        lines = [line.strip() for line in self._lines]
+        last = next((n for n in range(len(lines) - 1, -1, -1) if lines[n]), None)
+        if last is None or not lines[last].endswith("%%"):
+            return len(lines)
+        # A line that is `%%` alone closes; the comment opens further up.
+        opens = (n for n in range(last, -1, -1) if lines[n].startswith("%%"))
+        return next((n for n in opens if n < last or lines[n] != "%%"), len(lines))
+
     # -- the lines and their ends ----------------------------------------------------
 
     def _end(self, number: int) -> str:
@@ -331,8 +392,11 @@ class Todo:
 
     def heading(self, card: Card) -> str | None:
         """The nearest heading above a card."""
-        above = (name for _, name, start in reversed(self._sections) if start < card.start)
-        return next(above, None)
+        above = self._above(card)
+        return None if above is None else above[1]
+
+    def _above(self, card: Card) -> tuple[int, str, int] | None:
+        return next((s for s in reversed(self._sections) if s[2] < card.start), None)
 
     def next_id(self, section: str, taken: Iterable[str], prefix: str | None = None) -> str:
         """The next free id of a section. `taken`: every id in use outside this note.

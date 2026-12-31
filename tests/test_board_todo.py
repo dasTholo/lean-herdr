@@ -313,3 +313,11 @@ def test_an_agents_text_is_one_plain_line():
     assert clean(text) == ("a ((Note)) !((x)) '= 1' '''js (id: a-1) (k: v) ‹b› %c% https: //x.y")
     assert len(clean("x" * 500)) == TEXT_MAX and clean("x" * 500).endswith("…")
     assert clean("x" * TEXT_MAX) == "x" * TEXT_MAX
+
+
+def test_a_note_that_lost_its_last_card_keeps_the_end_of_the_line_before():
+    todo = Todo("- [ ] stays  [id:: a-1]\n- [x] goes  [id:: a-2]")
+    todo.cut("a-2")
+    assert todo.text == "- [ ] stays  [id:: a-1]\n"
+    todo.add_line("a-1", "more")
+    assert todo.text == "- [ ] stays  [id:: a-1]\n\t- more\n"

@@ -247,7 +247,8 @@ def test_no_worker_may_touch_the_board(gate_root):
     """lean-herdr moves a run's cards itself; everything else about the todo goes through the
     orchestrator."""
     for role in WORKERS:
-        for command in ("sync", "show b-1", "move b-1 done --reason x", "add --title x"):
+        commands = ("sync", "show b-1", "move b-1 done --reason x", "add --title x", "archive")
+        for command in commands:
             assert not may(role, f"lean-herdr board {command}", gate_root), f"{role}: {command}"
         named = [rule for rule in claude_rules(role, "allow", gate_root) if "board" in rule]
         assert not named, f"claude/{role}.json: {named}"
@@ -630,6 +631,7 @@ def test_the_orchestrator_steers_a_plan_and_fetches_no_brief(gate_root):
         "lean-herdr board show *",
         "lean-herdr board move *",
         "lean-herdr board add *",
+        "lean-herdr board archive *",
     ):
         for command in samples(pattern):
             assert may("orchestrator", command, gate_root), (
@@ -723,6 +725,7 @@ CLAUDE_ORCHESTRATOR_ALLOW = [
     "Bash(lean-herdr board show:*)",
     "Bash(lean-herdr board move:*)",
     "Bash(lean-herdr board add:*)",
+    "Bash(lean-herdr board archive:*)",
     "Bash(herdr worktree list:*)",
     "Bash(herdr workspace report-metadata:*)",
     "Bash(wt:*)",

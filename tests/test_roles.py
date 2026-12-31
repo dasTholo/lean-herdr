@@ -262,6 +262,14 @@ def test_orchestrator_answers_about_tasks_from_board_list():
         assert part in text, part
 
 
+def test_orchestrator_archives_what_is_done_once_before_a_run_and_never_waits_for_it():
+    text = _text("orchestrator")
+    assert text.count("board archive") == 1, "named at one place"
+    before = "Once per run, before the first order of a new one, clear the board of what is done: "
+    assert f"{before}lean-herdr board archive" in text
+    assert "Whatever it answers, an error too, the run goes on" in text
+
+
 def test_orchestrator_knows_a_plan_the_human_approved():
     text = _text("orchestrator")
     for part in (

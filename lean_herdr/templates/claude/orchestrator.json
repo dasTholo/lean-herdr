@@ -27,6 +27,7 @@
       "Bash(lean-herdr board show:*)",
       "Bash(lean-herdr board move:*)",
       "Bash(lean-herdr board add:*)",
+      "Bash(lean-herdr board archive:*)",
       "Bash(herdr worktree list:*)",
       "Bash(herdr workspace report-metadata:*)",
       "Bash(wt:*)",

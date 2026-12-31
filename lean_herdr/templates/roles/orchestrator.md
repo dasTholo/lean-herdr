@@ -316,6 +316,13 @@ order and without a plan review. `reason: plan_changed` means the plan on the br
 the approved one: escalate, and order no new plan. You never run `lean-herdr plan adopt`: only the
 human or their planning session approves a plan.
 
+Once per run, before the first order of a new one, clear the board of what is done:
+
+    lean-herdr board archive
+
+It moves every task on `done` into the archive note. Whatever it answers, an error too, the run goes on:
+tell the human the `error`, or the ids in `kept` with their `reason`, and start.
+
 You count nothing yourself: the order log is the state, and one call names the next step.
 The loop is not polling — every turn of it waits inside `dispatch --await`.
 

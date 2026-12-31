@@ -1,7 +1,7 @@
-"""`lean-herdr board sync | list | show | move | add`: the vault's todo as a kanban board.
+"""`lean-herdr board sync | list | show | move | add | archive`: the vault's todo as a kanban board.
 
-One JSON line with `ok`, exit ALWAYS 0. Every command but `list` and `show` is one pass over the whole
-todo, with the command's own change on top: read and written under one lock.
+One JSON line with `ok`, exit ALWAYS 0. `sync`, `move` and `add` are one pass over the whole todo, with
+the command's own change on top: read and written under one lock. `archive` is a module of its own.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from typing import Any
 from lean_herdr.adapters.bus import BusError, canonical_root
 from lean_herdr.adapters.herdr import Herdr
 from lean_herdr.board import memory
+from lean_herdr.board.archive import archive_done
 from lean_herdr.board.columns import (
     COLUMNS,
     DECISION,
@@ -93,15 +94,22 @@ def all_warnings(state: Pass, only: str | None) -> list[str]:
 
     That a spec names no task, or one that is not there, is told in an answer about that very
     run and nowhere else (spec 4). A run that cannot be read is told by a pass over all, too.
+    A card in the board's archive is no concern of either.
     """
     runs = state.runs
-    found = [text for slug, text in runs.unread.items() if only in (None, slug)]
+    found = [
+        text
+        for slug, text in runs.unread.items()
+        if only in (None, slug) and not _put_away(state, slug)
+    ]
     if only is not None:
         found += [runs.no_tasks[only]] if only in runs.no_tasks else []
         found += [
             f"unknown_task: {only}: {t}"
             for t in runs.tasks.get(only, ())
-            if t not in state.todo.cards and _refusal(state.todo, t) is None
+            if t not in state.todo.cards
+            and not state.ids.in_archive(t)
+            and _refusal(state.todo, t) is None
         ]
     found += _redirected(state, only)
     # First of all what no run is to blame for: nothing else tells the human.
@@ -109,6 +117,13 @@ def all_warnings(state: Pass, only: str | None) -> list[str]:
     lines = [text for _, text in _refused_lines(state.todo)]
     damaged = [f"order_damaged: {task_id}" for task_id in state.damaged]
     return [*twice, *lines, *state.ids.problems, *damaged, *found]
+
+
+def _put_away(state: Pass, slug: str) -> bool:
+    """Whether every task of a run has left the todo for the board's archive."""
+    tasks = state.runs.tasks.get(slug, ())
+    gone = (t not in state.todo.cards and state.ids.in_archive(t) for t in tasks)
+    return bool(tasks) and all(gone)
 
 
 def _redirected(state: Pass, only: str | None) -> list[str]:
@@ -200,6 +215,7 @@ def update_todo(
             state.todo = _read(old, state.ids)
         state.memory = memory.load(home)
         state.doubled = state.ids.doubled(state.todo)
+        half_moved = state.ids.half_moved(state.todo)
         unread = set(filter(state.runs.is_unknown, state.todo.cards))
         state.changes = settle(
             state.todo,
@@ -207,6 +223,7 @@ def update_todo(
             state.runs.by_task,
             unknown=unread,
             doubled=state.doubled,
+            half_moved=half_moved,
             tag=state.paths.tag,
             today=state.today,
         )
@@ -221,6 +238,7 @@ def update_todo(
                 state.changes,
                 unknown=unread,
                 doubled=state.doubled,
+                half_moved=half_moved,
             )
         return state.todo.text
 
@@ -424,6 +442,8 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--prefix", help="the letters of the id, if the section's tasks do not tell")
     add.add_argument("--type", help="one of the types in the board's table")
     add.add_argument("--priority", help=", ".join(PRIORITIES))
+    away = commands.add_parser("archive", help="move every done task into the archive note")
+    away.add_argument("--dry-run", action="store_true", help="name them and write nothing")
     return p
 
 
@@ -456,6 +476,8 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             priority=args.priority,
             ranked=args.ranked,
         )
+    if args.command == "archive":
+        return archive_done(root=root, dry_run=args.dry_run)
     act: Act | None = None
     if args.command == "move":
         if not args.reason.strip():

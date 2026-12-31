@@ -275,6 +275,7 @@ def settle(
     *,
     unknown: Collection[str] = (),
     doubled: Mapping[str, Sequence[str]] | None = None,
+    half_moved: Collection[str] = (),
     tag: str = TAG,
     today: str,
 ) -> list[Change]:
@@ -286,16 +287,19 @@ def settle(
     they keep their column and their lines until it can. `doubled` are tasks whose id another
     task carries too, with the notes it stands in: nobody can tell which one a run or a move
     means, so they stay where they are, and what happened meanwhile is judged afterwards.
+    `half_moved` are tasks on their way into the archive: not a character of theirs changes.
     `tag` is the board's own: every card carries it.
     """
     changes: list[Change] = []
     for task_id in list(todo.cards):
+        if task_id in half_moved:
+            continue
         todo.tag(task_id, tag)
         if task_id.startswith(DECISION) or task_id in unknown or task_id in (doubled or {}):
             continue
         entry = memory.setdefault(task_id, entry_of(None))
         changes += _moves(todo, todo.cards[task_id], entry, runs.get(task_id), today=today)
-    tell(todo, memory, runs, changes, unknown=unknown, doubled=doubled)
+    tell(todo, memory, runs, changes, unknown=unknown, doubled=doubled, half_moved=half_moved)
     return changes
 
 
@@ -307,6 +311,7 @@ def tell(
     *,
     unknown: Collection[str] = (),
     doubled: Mapping[str, Sequence[str]] | None = None,
+    half_moved: Collection[str] = (),
 ) -> None:
     """Bring what lean-herdr says on and below every card up to date. Moves nothing.
 
@@ -316,6 +321,8 @@ def tell(
     # Of a card still marked as sent back, the last change is the one that sent it.
     sent = {change.task: change.reason for change in changes}
     for task_id in list(todo.cards):
+        if task_id in half_moved:
+            continue
         decision = task_id.startswith(DECISION)
         others = (doubled or {}).get(task_id, ())
         if task_id in unknown and not decision:
