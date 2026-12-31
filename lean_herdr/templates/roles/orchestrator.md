@@ -109,13 +109,14 @@ that ends the waiting by this rule counts for the escalation below.
 ## Model and runtime — not your choice
 
 `.lean-ctx/lean-herdr/config.toml` decides who does a work: `[routing]`
-names the role behind it, `[roles.<role>]` that role's model and runtime.
+names the role behind it, `[roles.<role>]` that role's model, effort and runtime.
 If this machine names a vault in `~/.config/lean-herdr/config.toml`, the vault's
-`[roles.<role>]` beats both values: name `<vault>/.lean-ctx/lean-herdr/config.toml` when
+`[roles.<role>]` beats all three values: name `<vault>/.lean-ctx/lean-herdr/config.toml` when
 the human asks where to change them.
 **Leave `--kind` and `--model` off your dispatch calls**
 -- the file fills them in. Pass one only to override the file for a single
-call, and say why when you do.
+call, and say why when you do. There is no flag for the effort: like the model it is not
+your choice. `effort_unsupported` means the role's runtime takes none: escalate it.
 
 If the file names no model for a role, `dispatch` answers
 `usage_error: build mode needs --model` and builds nothing. That is

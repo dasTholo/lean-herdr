@@ -101,6 +101,8 @@ class RoleSettings:
     #: spelling for one state and a second check at every level.
     model: str = ""
     kind: str = ""
+    #: How hard the runtime thinks. Which values it takes is `dispatch.effort_problem`'s to say.
+    effort: str = ""
     #: Only the role behind `review` has a reader for this one, and that is the
     #: same price `direction` already pays under [roles.orchestrator]: ALLOWED is
     #: built from these fields, so every key is legal under every role. Setting it
@@ -119,6 +121,7 @@ _TYPES: dict[str, Any] = {
     "ready_timeout_s": (float, int),
     "model": str,
     "kind": str,
+    "effort": str,
     "shares_reviewed_model": bool,
 }
 
@@ -842,7 +845,7 @@ def await_settings(data: dict[str, Any] | None = None) -> AwaitSettings:
 MACHINE_SETTINGS = Path("lean-herdr") / "config.toml"
 
 #: What a role may take from the vault. Everything else stays in the repository's file.
-VAULT_KEYS = ("kind", "model", "profile", "shares_reviewed_model")
+VAULT_KEYS = ("kind", "model", "effort", "profile", "shares_reviewed_model")
 
 #: The tables of the vault's file. `board` is checked where the board is read
 #: (`board.config`): a broken one must not stop a dispatch.

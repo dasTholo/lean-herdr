@@ -13,7 +13,7 @@
     ".lean-ctx/lean-herdr/claude/reviewer.json": "738117c3eed9a331c7f0626284a8627f9d65fa907c95a8e3d81259de7fe6ff86",
     ".lean-ctx/lean-herdr/config.toml": "a00248aeb4239da213ce7a7fa78d3dc60f1119f59e690b6878d2037d49b9bbc3",
     ".lean-ctx/lean-herdr/roles/builder.md": "3f47e9a15fcf061e4d57bf28e22103c691aed9e0ab710f71bf0487d8c21c51c0",
-    ".lean-ctx/lean-herdr/roles/orchestrator.md": "258baa670f2365108e9524c81de59a3f049ca5166331bc13b9f4e5136207e4f7",
+    ".lean-ctx/lean-herdr/roles/orchestrator.md": "f082a36a71883c7b83b2bf64f1a06958c80fdb1c78a397b9230cafbd4b889449",
     ".lean-ctx/lean-herdr/roles/plan-reviewer.md": "a3899a73c8869ce1400a3bb08854795eba1839b131291eb52223bd9d23795018",
     ".lean-ctx/lean-herdr/roles/plan-writer.md": "1c44210f847759257c70f9df006e2f080ea4c9ecf68c0ec82a23673030539be3",
     ".lean-ctx/lean-herdr/roles/reviewer.md": "aa85fd2a917a36600dba6f0a5eda2f9764135b177c19b07da2606f46fe9f3dcc",

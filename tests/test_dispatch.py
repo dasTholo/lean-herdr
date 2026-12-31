@@ -353,6 +353,8 @@ def test_without_a_config_file_the_split_takes_the_middle_placeholder(world, tmp
         "LEAN_HERDR_ROLE=builder",
         "--env",
         "LEAN_HERDR_AGENT=builder",
+        "--env",
+        "LEAN_HERDR_MODEL=sonnet",
     ]
 
 

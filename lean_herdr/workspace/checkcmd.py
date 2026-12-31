@@ -55,7 +55,7 @@ from lean_herdr.settings import (
     work_roles,
     workspace_settings,
 )
-from lean_herdr.workers.dispatch import LOG_COMMANDS
+from lean_herdr.workers.dispatch import LOG_COMMANDS, effort_problem
 from lean_herdr.workspace.envcheck import sandbox_warning, vault_warnings
 from lean_herdr.workspace.templating import (
     LAYOUT,
@@ -672,8 +672,12 @@ def _config_errors(root: Path) -> tuple[list[str], dict[str, Any], bool]:
     else:
         try:
             data = project_settings(root)
-            for role in (*ROLES, *work_roles(data).values()):
-                settings_for(role, data)
+            for role in dict.fromkeys((*ROLES, *work_roles(data).values())):
+                cfg = settings_for(role, data)
+                # Without a kind nothing is known yet: `--kind` names it on the call.
+                problem = effort_problem(cfg.kind, cfg.effort, role, data) if cfg.kind else None
+                if problem:
+                    errors.append(problem)
             workspace_settings(data)
             await_settings(data)
             auto = models_settings(data).auto

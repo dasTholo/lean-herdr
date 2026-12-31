@@ -111,6 +111,9 @@ class Order:
     start_head: str | None = None
     done_head: str | None = None
     done_changes: tuple[str, ...] | None = None
+    #: What the worker's agent was started with, off the same first `working` event.
+    model: str | None = None
+    effort: str | None = None
     messages: tuple[tuple[str, str], ...] = ()
 
     @property
@@ -175,9 +178,10 @@ def _apply(order: Order, event: Event) -> Order:
             state=_STATE_OF["created"],
             messages=messages,
         )
-    start_head = order.start_head
+    start_head, model, effort = order.start_head, order.model, order.effort
     if event.kind == "working" and order.state == "created":
         start_head = _commit(event.payload.get("head"))
+        model, effort = _text(event.payload.get("model")), _text(event.payload.get("effort"))
     done_head, done_changes = order.done_head, order.done_changes
     if event.kind == "completed":
         done_head = _commit(event.payload.get("head"))
@@ -191,6 +195,8 @@ def _apply(order: Order, event: Event) -> Order:
         start_head=start_head,
         done_head=done_head,
         done_changes=done_changes,
+        model=model,
+        effort=effort,
     )
 
 

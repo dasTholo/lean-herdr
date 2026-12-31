@@ -59,6 +59,8 @@ def test_a_row_carries_the_order_and_its_newest_message(monkeypatch, root):
                 "step": "implement",
                 "plan_task": "3",
                 "to_agent": ME,
+                "model": None,
+                "effort": None,
                 "after": "o-0",
                 "created_at": "2026-12-30T10:00:00Z",
                 "updated_at": "2026-12-30T10:05:00Z",

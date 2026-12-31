@@ -135,6 +135,8 @@ def test_main_success_path_never_touches_a_real_subprocess(monkeypatch, tmp_path
         "agent_id": AGENT_ID,
         "agent": "builder",
         "role": "builder",
+        "model": "sonnet",
+        "effort": None,
     }
 
 

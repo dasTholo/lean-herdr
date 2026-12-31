@@ -108,6 +108,13 @@ AGENT_ENV = "LEAN_HERDR_AGENT"
 #: called `reviewer`. It offers 7 of 16 tools and no ctx_shell (3.12.30), so a pane that
 #: carried ours under that name could not review. The profile alone decides the tools.
 ROLE_ENV = "LEAN_HERDR_ROLE"
+#: What the pane's agent was started with. `report start` stamps both into the order: a
+#: reused worker keeps them, whatever the config says by then.
+MODEL_ENV = "LEAN_HERDR_MODEL"
+EFFORT_ENV = "LEAN_HERDR_EFFORT"
+
+#: What `claude --effort` takes.
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 #: Words the positional slot takes INSTEAD of a role: no worker, no kind, no model. The
 #: first four write into the log; `close` closes the panes of a branch (spec A 3.3).
@@ -130,6 +137,7 @@ class DispatchRequest:
     role_file: Path
     worktree: str | None = None
     profile: str | None = None
+    effort: str = ""
 
 
 def profile_for(
@@ -190,7 +198,27 @@ def columns_of_agent(
     return found
 
 
-def agent_args(kind: str, model: str, role_file: Path, role: str, *, root: Path) -> list[str]:
+def effort_problem(kind: str, effort: str, role: str, data: dict[str, Any]) -> str | None:
+    """Why this runtime cannot start with this effort. None: it can, or none is set.
+
+    The one place that knows what a runtime takes; `agent_args` hands the value over.
+    `data` are the settings it was read from: a value of [default] is changed elsewhere.
+    """
+    if not effort:
+        return None
+    if kind != "claude":
+        own = ((data.get("roles") or {}).get(role) or {}).get("effort")
+        source = f"[roles.{role}]" if own else "[default]"
+        why = f"effort={effort!r} from {source}, kind={kind!r} takes none"
+        return f"effort_unsupported: {role}: {why}"
+    if effort not in CLAUDE_EFFORTS:
+        return f"config_error: {role}: effort={effort!r}, allowed: {list(CLAUDE_EFFORTS)}"
+    return None
+
+
+def agent_args(
+    kind: str, model: str, role_file: Path, role: str, *, root: Path, effort: str = ""
+) -> list[str]:
     """Native arguments. Role prompts travel as a FILE, never as text (H2).
 
     A claude worker is told the ROLE through its native arguments, never the
@@ -204,6 +232,7 @@ def agent_args(kind: str, model: str, role_file: Path, role: str, *, root: Path)
         return [
             # Only the orchestrator may come without a model: `dispatch` refuses a worker.
             *(["--model", model] if model else []),
+            *(["--effort", effort] if effort else []),
             "--append-system-prompt-file",
             str(role_file),
             "--settings",
@@ -379,6 +408,8 @@ def dispatch(
                 # `builder-feat-x`, and an order under the wrong name
                 # reaches nobody.
                 AGENT_ENV: name,
+                **({MODEL_ENV: req.model} if req.model else {}),
+                **({EFFORT_ENV: req.effort} if req.effort else {}),
                 **launch.env,
             },
             settings=workspace_cfg or WorkspaceSettings(),
@@ -405,7 +436,9 @@ def dispatch(
             name,
             launch,
             pane=pane,
-            agent_args=agent_args(req.kind, req.model, req.role_file, req.role, root=root),
+            agent_args=agent_args(
+                req.kind, req.model, req.role_file, req.role, root=root, effort=req.effort
+            ),
             role=req.role,
             model=req.model,
             cwd=target_cwd,
@@ -866,6 +899,9 @@ def _build(
     problem = role_problem(root, args.command, args.kind, prompt)
     if problem:
         return {"ok": False, "error": f"config_error: {problem}"}
+    problem = effort_problem(args.kind, settings.effort, args.command, raw)
+    if problem:
+        return {"ok": False, "error": problem}
     name = agent_name(args.command, args.worktree, settings=settings)
     if len(name) > HERDR_NAME_MAX:
         return {
@@ -897,6 +933,7 @@ def _build(
             role_file=prompt,
             worktree=args.worktree,
             profile=args.profile,
+            effort=settings.effort,
         ),
         herdr=Herdr(),
         root=root,
@@ -907,7 +944,12 @@ def _build(
         workspace_cfg=workspace_settings(raw),
         templates=name_templates(raw),
     )
-    result = {**result, "role": args.command}
+    result = {
+        **result,
+        "role": args.command,
+        "model": args.model,
+        "effort": settings.effort or None,
+    }
     if notes:
         result = {**result, "warnings": notes}
     return result

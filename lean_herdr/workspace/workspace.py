@@ -44,7 +44,13 @@ from lean_herdr.settings import (
     settings_for,
     workspace_settings,
 )
-from lean_herdr.workers.dispatch import ROLE_ENV, UsageError, agent_args, wait_for_agent_id
+from lean_herdr.workers.dispatch import (
+    ROLE_ENV,
+    UsageError,
+    agent_args,
+    effort_problem,
+    wait_for_agent_id,
+)
 from lean_herdr.workers.layout import (
     LayoutError,
     build_skeleton,
@@ -111,6 +117,7 @@ def start_orchestrator(
     waiter: Callable[..., str | None] = wait_for_agent_id,
     providers_cfg: ProvidersSettings | None = None,
     refresh_providers: bool = True,
+    effort: str = "",
 ) -> dict[str, Any]:
     """Start the orchestrator. Never raises; the result carries `ok`.
 
@@ -155,6 +162,9 @@ def start_orchestrator(
     problem = orchestrator_problem(root, kind)
     if problem:
         return {"ok": False, "error": f"no_agent_config: {problem} -- {INIT_HINT}"}
+    problem = effort_problem(kind, effort, "orchestrator", project_settings(root) if effort else {})
+    if problem:
+        return {"ok": False, "error": problem}
     if not herdr.is_available():
         return {"ok": False, "error": "no_herdr_server"}
     # One layout lock from the listing through the skeleton (spec A 2.5, operator
@@ -237,7 +247,12 @@ def start_orchestrator(
     # The same arguments a claude worker gets: model, role prompt, settings file. For
     # opencode the list is empty: its first session carries agent and model.
     native_args = agent_args(
-        kind, model, role_prompt_path(root, "orchestrator"), "orchestrator", root=root
+        kind,
+        model,
+        role_prompt_path(root, "orchestrator"),
+        "orchestrator",
+        root=root,
+        effort=effort,
     )
     # Both budgets come out of the ONE the caller granted. `up` grants 45 s
     # and gets the full FIRST_START_TIMEOUT_MS; the keystroke grants 6
@@ -350,6 +365,7 @@ def workspace_up(*, root: Path | None = None, herdr: Herdr | None = None) -> dic
         workspace_id=None,
         ready_timeout_s=role.ready_timeout_s,
         providers_cfg=providers,
+        effort=role.effort,
     )
     if models.auto:
         # AFTER the start, never before: `up` opens the working day, and a

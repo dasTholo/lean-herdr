@@ -254,6 +254,7 @@ def handle_bootstrap(cfg: Config) -> None:
             providers_cfg=providers_settings(data),
             # The keystroke loads the target order there is and ranks nothing (spec 6.5).
             refresh_providers=False,
+            effort=role.effort,
         )
     # `canonical_root()` answers a missing, hung or undecodable git with
     # `GitUnusable`, a BusError, so the first name covers every git failure.

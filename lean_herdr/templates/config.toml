@@ -1,7 +1,8 @@
 # lean-herdr configuration. Precedence: CLI flag > vault > this file > built-in
-# default. The vault is a second config.toml, for `kind`, `model`, `profile` and
-# `shares_reviewed_model` of a role alone; ~/.config/lean-herdr/config.toml
-# names it for every project of this machine (README, Configuration).
+# default. The vault is a second config.toml, for `kind`, `model`, `effort`,
+# `profile` and `shares_reviewed_model` of a role alone;
+# ~/.config/lean-herdr/config.toml names it for every project of this machine
+# (README, Configuration).
 # Everything here is commented out, so the project behaves exactly as it does
 # without this file. Uncomment what you want to change.
 #
@@ -32,6 +33,9 @@
 # kind  = "claude"
 # model = "opus"       # a DIFFERENT model than the builder: different
 #                      # blind spots is the whole point of the second pass
+# effort = "high"      # any role, claude alone: low | medium | high | xhigh | max;
+#                      # left out: the runtime's default. Under kind = "opencode"
+#                      # a set effort is an error (effort_unsupported)
 # shares_reviewed_model = false  # true: a role it reviews shares its model, meant
 
 # [roles.plan-writer]

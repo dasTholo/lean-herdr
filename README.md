@@ -830,7 +830,7 @@ edit the project behaves exactly as it does without the file.
 Precedence is **CLI flag > vault > file > built-in default**, decided key by key;
 `[default]` applies to every role, `[roles.<role>]` beats `[default]`.
 
-The vault keeps runtime, model and tool profile of every role in one place for all projects of
+The vault keeps runtime, model, effort and tool profile of every role in one place for all projects of
 this machine. Two files:
 
     # ~/.config/lean-herdr/config.toml -- nothing but this one key
@@ -842,7 +842,7 @@ this machine. Two files:
     model = "sonnet"
 
 `[board.<repo>]` is described under [The board in the vault](#the-board-in-the-vault). A role takes
-`kind`, `model`, `profile` and `shares_reviewed_model` from there; any other key is
+`kind`, `model`, `effort`, `profile` and `shares_reviewed_model` from there; any other key is
 `config_error`. So is a vault that is named but whose file is missing or broken, and
 then nothing starts. While the vault cannot be read, `dispatch` answers `config_error`
 for every call, `answer`, `cancel` and `--await` included; a worker `dispatch` has already
@@ -850,7 +850,7 @@ started can still `report`. Without `vault` only the repository's file counts.
 `lean-herdr workspace check` names every key that stands in both files.
 
 Seven sections: `[routing]` names the role behind each kind of work, `[default]` and
-`[roles.<role>]` describe how a role's worker is built (kind, model, profile, focus;
+`[roles.<role>]` describe how a role's worker is built (kind, model, effort, profile, focus;
 `direction` and `ratio` no longer have any effect), `[llm]` the commit generator and the
 pre-review judge, and
 `[workspace]` the pane `lean-herdr workspace up` opens for the
@@ -895,6 +895,16 @@ A suggested set, as of 2026-10-24: `openrouter/xiaomi/mimo-v2.6-flash` for the o
 `opus` -- a different model than the builder on `sonnet`. `xiaomi/mimo-v2.6-flash` stays the built-in
 `[llm]` model. The template carries these lines commented out; no role has a built-in model. The one-task
 probe of plan opencode-v2 is what turns "suggested" into "tested".
+
+`effort` is how hard a role's runtime thinks: `low`, `medium`, `high`, `xhigh` or `max` under
+`kind = "claude"`, handed over as `claude --effort`. Without the key the runtime's own default holds.
+Another value is a `config_error` that names the allowed ones, and under `kind = "opencode"` any value
+is `effort_unsupported`: nothing starts, instead of a worker that quietly thinks less, and the
+error says whether the value comes from the role or from `[default]`. An `effort` in
+`[default]` reaches the orchestrator as well, whose built-in runtime is opencode. `dispatch` answers
+with the `model` and `effort` it read from the settings; `lean-herdr overview` prints the ones the
+worker's agent was started with, which `report start` records. A reused worker keeps both.
+`[llm].effort` is a different key with values of its own.
 
 `shares_reviewed_model` belongs to the role behind `review` and silences the
 warning for every role it reviews. The role behind `plan-review` is held to the role behind `plan` the same way. It used to be called

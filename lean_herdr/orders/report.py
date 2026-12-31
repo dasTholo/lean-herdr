@@ -39,7 +39,13 @@ from lean_herdr.settings import (
     project_settings,
     settings_for,
 )
-from lean_herdr.workers.dispatch import AGENT_ENV, ROLE_ENV, agent_name
+from lean_herdr.workers.dispatch import (
+    AGENT_ENV,
+    EFFORT_ENV,
+    MODEL_ENV,
+    ROLE_ENV,
+    agent_name,
+)
 
 GIT_TIMEOUT_S = 5.0
 
@@ -272,6 +278,13 @@ def worktree_stamp(
     return {"head": sha, "changes": [flag for flag in CHANGE_FLAGS if flags.get(flag) is True]}
 
 
+def start_stamp() -> dict[str, Any]:
+    """What `start` records: the worktree, and the model and effort of this pane's agent."""
+    named = (("model", MODEL_ENV), ("effort", EFFORT_ENV))
+    known = {key: os.environ.get(name, "").strip() for key, name in named}
+    return {**worktree_stamp(), **{key: value for key, value in known.items() if value}}
+
+
 def report(
     agent: str,
     command: str,
@@ -379,7 +392,7 @@ def main(argv: list[str] | None = None) -> int:
                     args.task,
                     args.message or "",
                     orders_dir=orders_dir,
-                    stamper=worktree_stamp,
+                    stamper=start_stamp if args.command == "start" else worktree_stamp,
                 )
                 result = written(result, root=root)
     except UsageError as exc:
