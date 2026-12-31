@@ -3,7 +3,8 @@
 lean-md 0.2.4 evaluates `@name` and `{{ … }}` inside a code fence too, and runs the directives it
 knows there. What it cannot evaluate it replaces by a comment, with exit 0: a builder would read
 `<!-- lmd:{{ }} eval err: … -->` where the plan says `@property`. So the lines of every code block
-are swapped for tokens before lean-md sees them, and put back afterwards. What still comes out as
+are swapped for tokens before lean-md sees them, and put back afterwards -- except in the body of
+a macro, where lean-md has parameters to fill in. What still comes out as
 an error of lean-md is one: no text leaves here with such a marker in it.
 """
 
@@ -22,6 +23,8 @@ RENDER_TIMEOUT_S = 60.0
 #: A fence opens indented by at most three spaces; deeper, lean-md leaves the lines alone.
 #: The text behind a backtick fence holds no backtick: "```x``` is" is a code span.
 _FENCE = re.compile(r" {0,3}(?P<mark>`{3,}(?!.*`)|~{3,})")
+#: How lean-md begins the body of a macro, at any indent.
+_DEFINE = re.compile(r"\s*@define\s+[^\s(]+\s*\(")
 
 #: How every comment of lean-md begins, and the line that ends an aborted phase. Text that quotes
 #: one is swapped as well, so what the answer still holds of them is lean-md's own.
@@ -71,10 +74,20 @@ class _Shield:
 
 
 def _blocks(lines: list[str]) -> list[tuple[int, int]]:
-    """The code between each pair of fences, as line ranges. A fence nobody closes is none."""
+    """The code between each pair of fences, as line ranges. A fence nobody closes is none.
+
+    Nor is one in the body of a macro. lean-md ends a body at the first `@define-end`, in a fence
+    or not. A `@define` in a fence is only quoted, and stays in its block.
+    """
     found: list[tuple[int, int]] = []
     at = 0
     while at < len(lines):
+        if _DEFINE.match(lines[at]):
+            rest = range(at + 1, len(lines))
+            last = next((n for n in rest if lines[n].strip() == "@define-end"), None)
+            if last is not None:
+                at = last + 1
+                continue
         opened = _FENCE.match(lines[at])
         at += 1
         if opened is None:

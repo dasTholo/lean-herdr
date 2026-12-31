@@ -56,6 +56,32 @@ NOTES = {
 }
 
 
+#: A macro of the plan with a fence in its body, and behind its call a macro the plan only quotes.
+QUOTED_MACRO = """\
+````md
+@define other(b)
+```py
+@property
+say("{{ b }}")
+```
+@define-end
+````
+"""
+MACRO_PLAN = f"""\
+@lean-md
+consumer: ai
+
+@define show(a)
+```sh
+run {{{{ a }}}}
+```
+@define-end
+
+@phase "task-1"
+@call show(zed)
+{QUOTED_MACRO}@phase-end
+"""
+_DEFINE = re.compile(r"^@define (\w+)\((\w+)\)\n(.*?)^@define-end\n", re.MULTILINE | re.DOTALL)
 #: The one variable the double knows.
 KNOWN = {"test_cmd": "uv run pytest"}
 
@@ -71,6 +97,14 @@ class LeanMd:
         file = Path(kwargs["cwd"]) / cmd[2]
         self.files.append(file)
         text = file.read_text(encoding="utf-8")
+        macros = {name: (param, body) for name, param, body in _DEFINE.findall(text)}
+
+        def call(hit):
+            if hit[1] not in macros:
+                return f"macro {hit[1]}"
+            param, body = macros[hit[1]]
+            return body.replace(f"{{{{ {param} }}}}", hit[2]).rstrip("\n")
+
         if "--phase" in cmd:
             wanted = re.search(
                 rf'^@phase "{cmd[4]}"\n(.*?)^@phase-end$', text, re.MULTILINE | re.DOTALL
@@ -78,7 +112,7 @@ class LeanMd:
             if wanted is None:
                 return Completed(returncode=1, stderr=f'{file}: PhaseNotFound("{cmd[4]}")\n')
             text = wanted[1]
-        text = re.sub(r"^@call (\w+)\(.*\)$", r"macro \1", text, flags=re.MULTILINE)
+        text = re.sub(r"^@call (\w+)\((.*)\)$", call, text, flags=re.MULTILINE)
         text = re.sub(
             r"^@read \S+ mode=(\w+)$", lambda hit: NOTES[hit[1]], text, flags=re.MULTILINE
         )
@@ -119,6 +153,11 @@ def test_a_text_without_code_is_rendered_where_it_stands(tmp_path):
     cwd = worktree(tmp_path, PLAN.replace(CODE, ""))
     task_1(cwd, lean_md)
     assert lean_md.files == [cwd / plan_path("shop")]
+
+
+def test_a_macro_of_the_plan_fills_its_fence_and_a_quoted_one_stays_as_it_is(tmp_path):
+    text = task_1(worktree(tmp_path, MACRO_PLAN), LeanMd())
+    assert text == f"```sh\nrun zed\n```\n{QUOTED_MACRO}".strip()
 
 
 @pytest.mark.parametrize(
@@ -252,6 +291,14 @@ def test_the_real_lean_md_keeps_the_code(tmp_path):
     head = '@lean-md\nconsumer: ai\n\n@phase "task-1"\n'
     cwd = worktree(tmp_path, f"{head}# Task 1\n\n{CODE}@phase-end\n")
     assert CODE.strip() in task_1(cwd, subprocess.run)
+
+
+@pytest.mark.integration
+def test_the_real_lean_md_fills_the_fence_of_a_macro(tmp_path):
+    if shutil.which("lean-md") is None:
+        pytest.skip("no lean-md on PATH")
+    text = task_1(worktree(tmp_path, MACRO_PLAN), subprocess.run)
+    assert "```sh\nrun zed\n```" in text and QUOTED_MACRO.strip() in text
 
 
 @pytest.mark.integration
