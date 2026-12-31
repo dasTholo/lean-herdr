@@ -32,8 +32,9 @@ the operator's own settings use.
   refuses it. After a failed commit, write the hint again before you retry. If no retry follows
   (`✗ Nothing to commit`), delete the hint file, or overwrite it empty: a stale hint would
   become the subject of a later commit or squash.
-- Before you finish: run the full test suite, then review your own change with `wt step diff`
-  — dead code, leftover TODOs, scope creep, missing error handling.
+- Before you finish: run the full test suite, then review your own change with the `wt step diff`
+  command under "Your change" at the end of this brief -- dead code, leftover TODOs, scope creep,
+  missing error handling.
 - Follow the patterns of the surrounding code; keep files focused.
 
 ## Finish

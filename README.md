@@ -173,7 +173,8 @@ Then it merges with `wt merge`, whose gates run as always, closes the panes, rem
 scans every commit origin lacks once more and pushes the target. Only what was checked lands: a branch
 that moved since the checks stops the merge (`branch_moved`). What reaches the target while a landing
 is running, one that fails included, holds every push (`unchecked_commits`), a document too, until you
-approve it or origin has it. What you commit once the landing has ended is an ordinary commit. `merged`
+approve it or origin has it. When `plan land` itself was killed before the merge, that lasts until its
+next call: nobody knows when it ended. What you commit after a landing is an ordinary commit. `merged`
 stands in every answer about a run, an error included: `true` once the target has the run, `null` when
 git cannot tell. Only a call that breaks off before it knows the run goes without it: a slug or a flag
 it does not take, no repository, an order log it cannot read. When a step fails after the merge, the
@@ -194,7 +195,7 @@ With a `work` branch of its own, `main` takes finished features and urgent fixes
 commit. `<branch>` is `work`, the branch of a feature, or `plan/<slug>` of a run whose target is `main`.
 What lies on `work` is released together, so a feature of several runs gets a branch and a tag of its own.
 
-Without `--approve` the command changes nothing. It fetches, runs the checks before a merge, and
+Without `--approve` the command changes no branch. It fetches, runs the checks before a merge, and
 answers with the commit, the `runs` and `cards` it contains, the commits `without_run` and every
 obstacle in `problems`:
 

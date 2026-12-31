@@ -1,7 +1,7 @@
 """`lean-herdr release <branch> --title "…" [--approve <commit>]`: a finished state to the main branch.
 
 It arrives there as one commit with the content of the branch and the old main branch as its only
-parent. Without `--approve` nothing changes: the answer names the commit, what it contains and
+parent. Without `--approve` no branch changes: the answer names the commit, what it contains and
 every obstacle. With it the same checks run again, and then every step is asked for its trace in
 git, so a second call goes on at the first open one. A release that was killed before the main branch
 moved is ended by the next call, with or without `--approve`: `broken_off` names its order. One JSON
