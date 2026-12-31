@@ -1,5 +1,8 @@
 """`lean-herdr workspace init` -- write the templates, report the rest.
 
+It writes into the checkout it is called in, a linked worktree included: the files belong to
+the branch that stands there.
+
 Two rules run through everything here.
 
 The first: an existing file is NEVER overwritten without --force -- or
@@ -19,7 +22,8 @@ machine-wide grant `init` makes, and only on the flag (`dialogs.trust_root`,
 one key in claude's own state file). `--update --link-plugin` is the other such
 gesture: `herdr plugin unlink`, then `link`, only on the flag (`_relink_plugin`); so is
 `--update --approve-hooks`: `wt config approvals add` after a typed "y" in a terminal
-(`_approve_hooks`). Two more exceptions, both inside the
+(`_approve_hooks`). All three are given for the main checkout, so a linked worktree refuses
+them. Two more exceptions, both inside the
 rule's intent. The warm-up
 (`_warm_opencode`) changes nothing on the machine, only opencode's own cache for
 this project, and it is aborted on purpose. `lean-md skill install`
@@ -36,7 +40,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from lean_herdr.adapters.bus import BusError, GitUnusable, canonical_root
+from lean_herdr.adapters.bus import BusError, GitUnusable, canonical_root, checkout_root
 from lean_herdr.adapters.dialogs import trust_root
 from lean_herdr.settings import (
     SettingsError,
@@ -349,7 +353,11 @@ def workspace_init(
     approve_hooks: bool = False,
     runner: Any = subprocess.run,
 ) -> dict[str, Any]:
-    """Write the templates into this project, and lock what landed. Never raises.
+    """Write the templates into this checkout, and lock what landed. Never raises.
+
+    `root` in the answer is the folder written into: the linked worktree the call came from, or the
+    main checkout. The three grants act on the machine for the whole repository, so in a linked
+    worktree they answer `linked_worktree` with the main checkout's path, and nothing is written.
 
     No git repository: a hard stop with a named next step. `init` does not
     run `git init` itself -- that is a gesture belonging to the human.
@@ -377,12 +385,6 @@ def workspace_init(
         return {"ok": False, "error": "usage_error: --link-plugin needs --update"}
     if approve_hooks and not update:
         return {"ok": False, "error": "usage_error: --approve-hooks needs --update"}
-    # Before any file is written or any command runs: no human, no grant.
-    if approve_hooks and not sys.stdin.isatty():
-        return {
-            "ok": False,
-            "error": "--approve-hooks needs a terminal (no TTY) -- nothing changed",
-        }
     if lang is not None and lang not in LANGS:
         return {
             "ok": False,
@@ -397,14 +399,38 @@ def workspace_init(
                     "._/=+,@- only, starting with a letter or digit, no trailing space"
                 ),
             }
+    asked = [
+        flag
+        for flag, given in (
+            ("--trust-claude", trust_claude),
+            ("--link-plugin", link_plugin),
+            ("--approve-hooks", approve_hooks),
+        )
+        if given
+    ]
     try:
-        base = root if root is not None else canonical_root()
+        base = root if root is not None else checkout_root()
+        if asked and checkout_root(base) != (main := canonical_root(base)):
+            return {
+                "ok": False,
+                "error": (
+                    f"linked_worktree: {' and '.join(asked)} "
+                    f"{'belongs' if len(asked) == 1 else 'belong'} in the main checkout "
+                    f"-- run it in {main}"
+                ),
+            }
     except GitUnusable as exc:
         # BEFORE BusError, whose subclass it is: a git that cannot answer read
         # as `not_a_git_repo: run git init` sends the operator to the wrong repair.
         return {"ok": False, "error": f"init_stopped: {exc}"}
     except BusError:
         return {"ok": False, "error": "not_a_git_repo: run `git init` first"}
+    # Before any file is written or any command runs: no human, no grant.
+    if approve_hooks and not sys.stdin.isatty():
+        return {
+            "ok": False,
+            "error": "--approve-hooks needs a terminal (no TTY) -- nothing changed",
+        }
 
     # A symlink on the lock's way is the escape `_place` refuses for a template:
     # the lock is then neither read nor written, the values come from the flags

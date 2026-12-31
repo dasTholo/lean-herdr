@@ -31,3 +31,12 @@ def test_lite_role_replaces_the_builder_work_line():
     text = read(ROLE)
     assert "Work: TDD, no refactoring outside the order" not in text
     assert "Work: do the exact change the order states. No test-first work." in text
+
+
+def test_lite_role_is_titled_as_itself_and_works_around_no_failed_command():
+    text = read(ROLE)
+    assert text.startswith("# Role: Lite\n")
+    assert (
+        "When a command fails, report fail with its exact error text; never work around it."
+        in " ".join(text.split())
+    )

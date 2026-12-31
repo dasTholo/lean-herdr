@@ -247,6 +247,72 @@ def test_a_git_that_cannot_answer_stops_init_without_asking_for_git_init(
     assert not (tmp_path / "opencode.jsonc").exists(), "it wrote before checking"
 
 
+# -- in a linked worktree
+
+
+@pytest.fixture
+def linked(repo, tmp_path_factory):
+    """A second worktree of `repo`; the main checkout holds one file of its own."""
+    (repo / "seed.txt").write_text("seed\n", encoding="utf-8")
+    path = tmp_path_factory.mktemp("linked") / "feat"
+    who = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+    for cmd in (
+        ["add", "seed.txt"],
+        [*who, "commit", "-q", "-m", "seed"],
+        ["worktree", "add", "-q", "-b", "feat", str(path)],
+    ):
+        subprocess.run(["git", *cmd], cwd=repo, check=True, timeout=30)
+    return path
+
+
+def files_of(root):
+    """Every file of a checkout with its content, without git's own."""
+    found = (path for path in root.rglob("*") if path.is_file() and ".git" not in path.parts)
+    return {str(path.relative_to(root)): path.read_bytes() for path in found}
+
+
+@pytest.mark.parametrize("below", ["", "docs/a"])
+def test_init_in_a_linked_worktree_writes_there_and_nowhere_else(monkeypatch, repo, linked, below):
+    """The main checkout may stand on another branch, with work of its own in it."""
+    monkeypatch.setattr("shutil.which", which_stub(True))
+    before = files_of(repo)
+    start = linked / below
+    start.mkdir(parents=True, exist_ok=True)
+    monkeypatch.chdir(start)
+    modes: tuple[dict[str, Any], ...] = ({}, {"update": True}, {"force": True})
+    for flags in modes:
+        ran_in = []
+
+        def runner(cmd, seen=ran_in, **kwargs):
+            if cmd[:3] == ["lean-md", "skill", "install"]:
+                seen.append(kwargs["cwd"])
+            return Completed(stdout="")
+
+        answer = workspace_init(runner=runner, **flags)
+        assert answer["ok"] is True and answer["root"] == str(linked), answer
+        assert ran_in == [str(linked)] * 2, "`lean-md skill install --local` lands there, too"
+    assert files_of(linked).keys() == {"seed.txt", str(LOCK_PATH), *LAYOUT.values()}
+    assert files_of(repo) == before
+
+
+@pytest.mark.parametrize("flag", ["trust_claude", "link_plugin", "approve_hooks"])
+def test_a_grant_for_the_machine_is_refused_in_a_linked_worktree(monkeypatch, repo, linked, flag):
+    """Each of the three is given for the main checkout, and every worktree inherits it."""
+    monkeypatch.setattr("shutil.which", which_stub(True))
+    monkeypatch.setattr("lean_herdr.workspace.initcmd.trust_root", lambda _root: pytest.fail("ran"))
+    monkeypatch.chdir(linked)
+    before = files_of(repo), files_of(linked)
+    proc = FakeProc(default="")
+    grant: dict[str, Any] = {flag: True}
+    answer = workspace_init(update=True, runner=proc, **grant)
+    name = f"--{flag.replace('_', '-')}"
+    assert answer == {
+        "ok": False,
+        "error": f"linked_worktree: {name} belongs in the main checkout -- run it in {repo}",
+    }
+    assert proc.calls == [] and (files_of(repo), files_of(linked)) == before
+
+
 def test_every_missing_precondition_becomes_one_line(monkeypatch, repo, tmp_path_factory):
     monkeypatch.setattr("shutil.which", which_stub(True))
     config = tmp_path_factory.mktemp("lean-ctx-no-key")

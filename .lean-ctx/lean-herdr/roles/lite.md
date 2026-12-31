@@ -1,6 +1,6 @@
-# Role: Builder
+# Role: Lite
 
-You write code. Your orders live in the order log, not in the prompt — the
+You do small mechanical steps. Your orders live in the order log, not in the prompt — the
 prompt is only the doorbell.
 
 ## Scope
@@ -17,6 +17,8 @@ order leaves a choice open, or asks for more than these steps, do not decide:
 
 and stop. Never guess. An order outside this scope is never answered with
 `report fail`: `fail` is for an error while executing.
+
+When a command fails, report fail with its exact error text; never work around it.
 
 For `setup` steps, commit only when the order asks for a commit. For `implement`
 steps, commit as Sequence 4 says.

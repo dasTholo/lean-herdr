@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from lean_herdr.adapters.bus import canonical_root
+from lean_herdr.adapters.bus import canonical_root, checkout_root
 
 
 def _git(*args: str, cwd: Path) -> None:
@@ -80,3 +80,17 @@ def test_no_repository_stays_a_plain_bus_error(tmp_path: Path):
     with pytest.raises(BusError) as caught:
         canonical_root(tmp_path)
     assert not isinstance(caught.value, GitUnusable)
+
+
+def test_checkout_root_is_the_checkout_somebody_stands_in(repo_with_worktree):
+    for root in repo_with_worktree:
+        below = root / "a" / "b"
+        below.mkdir(parents=True)
+        assert checkout_root(root) == checkout_root(below) == root
+
+
+def test_checkout_root_without_a_repo_raises(tmp_path: Path):
+    from lean_herdr.adapters.bus import BusError
+
+    with pytest.raises(BusError):
+        checkout_root(tmp_path)

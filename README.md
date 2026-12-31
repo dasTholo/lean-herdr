@@ -789,6 +789,11 @@ and the Python pack under `.lean-ctx/lean-md/`, and `opencode.jsonc`, `.claude/s
 owners look for them. An existing file is skipped and named in the result;
 `--force` overwrites. It needs a git repository and does not create one.
 
+Called inside a linked worktree, it writes into that worktree and leaves the main checkout alone;
+`root` in the answer names the folder. `--trust-claude`, `--link-plugin` and `--approve-hooks` act on
+the machine for the whole repository: in a worktree they answer `linked_worktree` with the path of the
+main checkout, and change nothing.
+
 Several of them carry this project's own commands: `.config/wt.toml` runs them as the pre-merge
 gate, `opencode.jsonc`, `.claude/settings.json` and `.lean-ctx/lean-herdr/claude/builder.json`
 let the builder run the same two first and the task reviewer run them without writing, and the

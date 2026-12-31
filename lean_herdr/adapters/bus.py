@@ -33,6 +33,35 @@ class GitUnusable(BusError):
     """
 
 
+def _rev_parse(option: str, cwd: str | Path | None) -> str:
+    """The one line `git rev-parse <option>` prints; the errors of canonical_root()."""
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", option],
+            cwd=str(cwd) if cwd is not None else None,
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
+        # OSError: no git on the PATH. SubprocessError: TimeoutExpired, a git
+        # that hung. UnicodeDecodeError: `text=True` decodes strictly, and a
+        # non-UTF-8 byte in the path is a ValueError nobody else names.
+        raise GitUnusable(f"git_unusable: {exc}") from exc
+    if proc.returncode != 0:
+        raise BusError(f"git rev-parse {option} failed: {proc.stderr.strip()}")
+    return proc.stdout.strip()
+
+
+def _common_dir(cwd: str | Path | None) -> Path:
+    """The `.git` every worktree of the repository shares."""
+    common = Path(_rev_parse("--git-common-dir", cwd))
+    if not common.is_absolute():
+        common = (Path(cwd) if cwd is not None else Path.cwd()) / common
+    return common.resolve()
+
+
 def canonical_root(cwd: str | Path | None = None) -> Path:
     """Repo root of a checkout, even from inside a linked worktree.
 
@@ -46,27 +75,19 @@ def canonical_root(cwd: str | Path | None = None) -> Path:
     GitUnusable when git could not be asked at all. Every `main()` with a
     BusError rung reports both by name.
     """
-    try:
-        proc = subprocess.run(
-            ["git", "rev-parse", "--git-common-dir"],
-            cwd=str(cwd) if cwd is not None else None,
-            capture_output=True,
-            text=True,
-            timeout=GIT_TIMEOUT_S,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
-        # OSError: no git on the PATH. SubprocessError: TimeoutExpired, a git
-        # that hung. UnicodeDecodeError: `text=True` decodes strictly, and a
-        # non-UTF-8 byte in the path is a ValueError nobody else names.
-        raise GitUnusable(f"git_unusable: {exc}") from exc
-    if proc.returncode != 0:
-        raise BusError(f"git rev-parse --git-common-dir failed: {proc.stderr.strip()}")
-    common = Path(proc.stdout.strip())
-    if not common.is_absolute():
-        base = Path(cwd) if cwd is not None else Path.cwd()
-        common = base / common
-    return common.resolve().parent
+    return _common_dir(cwd).parent
+
+
+def checkout_root(cwd: str | Path | None = None) -> Path:
+    """Root of the checkout `cwd` lies in: a linked worktree's own, else canonical_root().
+
+    For a command that writes files of the branch it is called on. The errors are those of
+    canonical_root().
+    """
+    common = _common_dir(cwd)
+    if Path(_rev_parse("--absolute-git-dir", cwd)).resolve() == common:
+        return common.parent
+    return Path(_rev_parse("--show-toplevel", cwd)).resolve()
 
 
 REGISTRY_PATH = Path.home() / ".local" / "share" / "lean-ctx" / "agents" / "registry.json"
