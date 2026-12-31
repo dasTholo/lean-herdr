@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from lean_herdr.orders.orders import LAND, PLAN_TASK_RE, Order, message_from
+from lean_herdr.orders.orders import LAND, PLAN_TASK_RE, Order, counted, message_from
 from lean_herdr.plan.plan import Plan
 from lean_herdr.workers.awaiting import verdict
 
@@ -180,6 +180,7 @@ def next_step(
     `orders` are this plan's orders, oldest first. `checks` maps a completed plan order's
     id to the `plan check` errors at its `report done` head; an empty list is a clean plan.
     `changed`: the plan on the branch is not the one the human approved (`adopt.plan_changed`).
+    The caller leaves out what `orders.counted` leaves out.
     """
     if merged:
         return {"done": True}
@@ -212,17 +213,21 @@ def next_step(
 
 
 def task_summary(plan: Plan, orders: Sequence[Order]) -> list[dict[str, Any]]:
-    """One row per task for `plan show`: its route, rounds, orders and state."""
+    """One row per task for `plan show`: its route, rounds, orders and state.
+
+    `orders` names every order, the state and the rounds those `plan next` counts.
+    """
     rows: list[dict[str, Any]] = []
     for task in plan.tasks:
         key = str(task.number)
-        group = [o for o in orders if o.plan_task == key and o.step in ("implement", "review")]
+        every = [o for o in orders if o.plan_task == key and o.step in ("implement", "review")]
+        group = counted(every)
         if not group:
             state = "pending"
         elif any(o.is_open for o in group):
             state = "working"
         else:
-            answer = _cycle(orders, key, task.work)
+            answer = _cycle(group, key, task.work)
             state = (
                 "done"
                 if answer is None
@@ -238,7 +243,7 @@ def task_summary(plan: Plan, orders: Sequence[Order]) -> list[dict[str, Any]]:
                 "lane": task.lane,
                 "files": list(task.files),
                 "rounds": sum(1 for o in group if o.step == "implement"),
-                "orders": [o.id for o in group],
+                "orders": [o.id for o in every],
                 "state": state,
             }
         )

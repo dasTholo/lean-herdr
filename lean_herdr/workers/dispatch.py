@@ -117,9 +117,9 @@ EFFORT_ENV = "LEAN_HERDR_EFFORT"
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 #: Words the positional slot takes INSTEAD of a role: no worker, no kind, no model. The
-#: first four write into the log; `close` closes the panes of a branch (spec A 3.3).
+#: first five write into the log; `close` closes the panes of a branch (spec A 3.3).
 #: Every other value is a role and builds one or waits for one.
-LOG_COMMANDS = ("order", "answer", "cancel", "remember", "close")
+LOG_COMMANDS = ("order", "add", "answer", "cancel", "remember", "close")
 
 #: What a teardown blocked by an open order runs first (spec A 3.3).
 CANCEL_HINT = "close each with: lean-herdr dispatch cancel --task-id <id> --message <why>"
@@ -606,7 +606,7 @@ def build_parser() -> argparse.ArgumentParser:
         "command",
         nargs="?",
         default=None,
-        help="a role -- builder | reviewer | orchestrator | … -- or order | answer | cancel | remember | close",
+        help="a role -- builder | reviewer | orchestrator | … -- or order | add | answer | cancel | remember | close",
     )
     # A role or --work, exactly one; role_or_work() says which is wrong. Not
     # argparse: a JSON line, not exit 2.
@@ -661,7 +661,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--to", default=None, help="required with `order`: the worker's agent name")
     p.add_argument("--after", default=None, help="only with `order`: the predecessor's task id")
-    p.add_argument("--message", default=None, help="required with `order` and `cancel`")
+    p.add_argument(
+        "--message", default=None, help="required with every command that writes into the log"
+    )
     # `--from` needs `dest=` for the same reason as `--await`: `from` is a
     # keyword and would be unreachable as args.from.
     p.add_argument(
@@ -829,7 +831,7 @@ def missing_flags(args: argparse.Namespace) -> str | None:
                 if not value
             ]
             return f"remember needs {' and '.join(missing)}" if missing else None
-        # answer and cancel: same two flags, and neither takes --to/--after.
+        # add, answer and cancel: same two flags, and none takes --to/--after.
         stray = _given(("--to", args.to), ("--after", args.after))
         if stray:
             return f"`{args.command}` does not take {stray}"
@@ -1001,8 +1003,8 @@ def main(argv: list[str] | None = None) -> int:
             # From here on the resolved role IS the command: settings_for,
             # missing_flags(), both modes and the warning read one name.
             args.command = role_for_work(args.work, raw)
-            # `order`, `answer`, `cancel`, `remember` and `close` take the positional slot
-            # INSTEAD of a role -- a routed one would turn --work into a log write.
+            # The log commands take the positional slot INSTEAD of a role -- a routed one
+            # would turn --work into a log write.
             if args.command in LOG_COMMANDS:
                 raise SettingsError(
                     f"routing.{args.work}: {args.command!r} is a log command, not a role"
@@ -1038,8 +1040,7 @@ def main(argv: list[str] | None = None) -> int:
             # and not a leak: workers have no built-in kind, so they still
             # say it or `dispatch` refuses. --model has no such table, and it
             # is --model that costs money when nobody names it.
-            # `order`/`answer`/`cancel`/`remember`/`close` are left out on purpose:
-            # they REFUSE --kind and --model as stray flags, and a
+            # The log commands are left out on purpose: they REFUSE --kind and --model as stray flags, and a
             # `[default].kind` would otherwise turn every one of them into a
             # usage error nobody typed.
             args.kind = args.kind or settings.kind
@@ -1066,6 +1067,14 @@ def main(argv: list[str] | None = None) -> int:
                         spec=args.spec,
                     ),
                     root=root,
+                )
+                result = written(result, root=root)
+            elif args.command == "add":
+                # On the call: it imports this module.
+                from lean_herdr.workers.addendum import add_addendum
+
+                result = add_addendum(
+                    args.task_id, args.message, root=root, herdr=Herdr(), actor=sender
                 )
                 result = written(result, root=root)
             elif args.command == "answer":

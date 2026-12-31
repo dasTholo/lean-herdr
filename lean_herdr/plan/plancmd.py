@@ -23,7 +23,7 @@ from lean_herdr.adapters.bus import BusError, canonical_root
 from lean_herdr.adapters.worktree import find_worktree
 from lean_herdr.orders.ordercmd import refreshed, written
 from lean_herdr.orders.orderlog import OrderLogError, read_events, state_dir
-from lean_herdr.orders.orders import LAND, PLAN_SLUG_RE, Order, fold
+from lean_herdr.orders.orders import LAND, PLAN_SLUG_RE, Order, addenda_lines, counted, fold
 from lean_herdr.orders.report import order_text
 from lean_herdr.plan import landcopy
 from lean_herdr.plan.adopt import adopt, for_an_agent, plan_changed
@@ -105,6 +105,23 @@ def _diff_section(sha: str, note: str, *, cwd: Path, runner: Any) -> str:
     return "\n".join(lines)
 
 
+def _addenda(orders: list[Order], order: Order) -> list[str]:
+    """What came in later for the other orders of the same work, oldest first; none: no section.
+
+    The review of the work needs them, and so does its next round. An order's own stand with it.
+    """
+    step = "plan" if order.step in ("plan", "plan-review") else "implement"
+    task = None if order.plan_task == "branch" else order.plan_task
+    lines = [
+        f"- {line}"
+        for one in orders
+        if one.id != order.id and one.step == step and task in (None, one.plan_task)
+        for line in addenda_lines(one)
+    ]
+    said = "The orchestrator added this to the work later. It counts like the order itself:"
+    return ["\n".join(["## Addenda", "", said, "", *lines])] if lines else []
+
+
 def _own_change(order: Order, target: Target) -> str:
     """The diff an implement order is measured by: from the head `report start` stamped on it."""
     since = f"`wt step diff {order.start_head or target.branch}`"
@@ -175,6 +192,7 @@ def compose_brief(
     path = plan_path(slug)
     orders = plan_orders(slug, orders_dir=orders_dir)
     target = of_run(orders, land_settings(root.name))
+    orders = counted(orders)
     parts = [render(cwd, BRIEFS_DIR / f"{step}.lmd.md", runner=runner)]
     if step == "implement" and task != "branch":
         parts.append(render(cwd, path, phase="constraints", runner=runner))
@@ -210,6 +228,7 @@ def compose_brief(
     if step in ("plan", "implement"):
         spec = _take_over(orders, target, root=root, cwd=cwd, runner=runner)
         parts += [spec] if spec else []
+    parts += _addenda(orders, order)
     parts.append("## Order\n\n" + order_text(order, orders_dir=orders_dir, cwd=cwd))
     return "\n\n".join(parts)
 
@@ -342,6 +361,8 @@ def next_answer(
     long plan. Until the next order, a card may then say plan review where the plan goes back.
     """
     target = of_run(orders, land_settings(root.name))
+    # The target stays the one the run's first order recorded, begun or not.
+    orders = counted(orders)
     head, merged = {"ok": True, "target": target.branch}, target.merged_in
     # Origin counts as well: a human may have merged there, or pushed from another checkout.
     carriers = (*merged, f"refs/remotes/origin/{target.branch}")

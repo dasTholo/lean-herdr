@@ -23,7 +23,14 @@ from lean_herdr.adapters.worktree import find_worktree
 from lean_herdr.llm import llm
 from lean_herdr.orders.ordercmd import order_result
 from lean_herdr.orders.orderlog import Event, OrderLogError, read_events, state_dir
-from lean_herdr.orders.orders import NOTE_KIND, Order, fold, last_note_at, message_from
+from lean_herdr.orders.orders import (
+    QUIET_KINDS,
+    Order,
+    addenda_lines,
+    fold,
+    last_note_at,
+    message_from,
+)
 from lean_herdr.settings import AwaitSettings, LlmSettings, RoleSettings
 from lean_herdr.workers.dispatch import agent_name, raw_agent_list
 
@@ -291,7 +298,8 @@ def await_task(
                         judged = {"base": order.target}
                     outcome.update(
                         llm.prereview_result(
-                            description,
+                            # Work that follows an addendum is not to be rejected for it.
+                            "\n".join([description, *addenda_lines(order)]),
                             branch=req.worktree,
                             worktree_list=worktrees,
                             settings=llm_cfg,
@@ -344,8 +352,9 @@ def await_task(
                 # it is the order's `created` event: the first wait's bell made its session later.
                 stamp = parse_time(events[0].at) if events[0].kind == "created" else None
                 rang_at = stamp.timestamp() if stamp else 0.0
-                # A note is the worker's own word that it runs: it is not the newest event here.
-                newest = next((e.kind for e in reversed(events) if e.kind != NOTE_KIND), "")
+                # A note is the worker's own word that it runs, and an addendum rang on its own:
+                # neither is the newest event here.
+                newest = next((e.kind for e in reversed(events) if e.kind not in QUIET_KINDS), "")
                 if newest != "working":
                     # Wall-clock seconds, taken BEFORE the bell: the session the typed
                     # prompt creates must not predate them (`last_error` compares).

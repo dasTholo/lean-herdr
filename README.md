@@ -361,12 +361,22 @@ registration, no MCP identity, no cleanup. The orchestrator drives it with
     lean-herdr dispatch order    --to <agent> --plan <slug> --step plan|plan-review|implement|review \
                                      [--plan-task N|branch] [--spec <path>] [--after o-…] --message "…"
     lean-herdr dispatch answer   --task-id o-… --message "…"
+    lean-herdr dispatch add      --task-id o-… --message "…"
     lean-herdr dispatch cancel   --task-id o-… --message "…"
     lean-herdr dispatch remember --key lean-herdr/<branch> --message "…"
 
 and the worker answers with
 
     lean-herdr report next | show | start | done | fail | ask
+
+`dispatch add` hands something in for an order that is created, at work or waiting for an answer.
+The addendum clarifies or supplements the order; it changes no state and answers no question. Before
+the start the worker finds it with the order, in `report next` and in the brief. Afterwards every
+answer of `report` carries the `addenda` the worker has not got yet, and `report done` ends nothing
+while there is one: it answers `addenda_open` with the text, and the next `report done` goes through.
+`dispatch add` also rings the worker of a begun order; `woken: false` with a `wake_note` means
+nobody was rung, and the addendum counts all the same. The next round and the review of the same
+work get all addenda in their brief. Only the orchestrator and you add to an order.
 
 `report start` and `report done` stamp the worktree's `head` and `changes` (read from
 `wt list --format=json`) into the event; a failing `wt` leaves `wt_error` instead, and the
@@ -386,7 +396,8 @@ nothing:
     lean-herdr overview
 
 Nothing removes an order. A non-terminal one left lying is the evidence
-that a run broke off; `cancel` closes it.
+that a run broke off; `cancel` closes it. In a plan an order canceled before its worker started it
+counts neither as a round nor as a reason to stop; one canceled later ends in an escalation.
 
 An order outside a plan may carry `--step implement` or `--step review`: the log then names what
 the worker does, and no plan counts it. `--plan-task` and `--spec` need `--plan`.

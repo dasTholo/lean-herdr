@@ -19,13 +19,15 @@ data-directory precedence from the tasks.py this module replaces.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
 import re
 import secrets
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -40,6 +42,10 @@ class OrderLogError(RuntimeError):
     The same rule read_tasks() held for the task store: a destroyed log
     must not look like an empty one.
     """
+
+
+class LogMoved(OrderLogError):
+    """Somebody else wrote into the order since the caller read it. Read again and decide anew."""
 
 
 #: Written into every event and checked on every read. A different value is
@@ -355,6 +361,14 @@ def read_events(task_id: str, *, orders: str | Path | None = None) -> list[Event
     return events
 
 
+@contextmanager
+def _alone(order: Path) -> Generator[None]:
+    """One writer at a time per order. The kernel frees the lock of a process that died."""
+    with (order / "lock").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 def append(
     task_id: str,
     kind: str,
@@ -363,6 +377,7 @@ def append(
     *,
     orders: str | Path | None = None,
     at: str | None = None,
+    behind: int | None = None,
 ) -> Event:
     """Append one event. Atomic: write a temp file, then `Path.replace()`.
 
@@ -370,14 +385,32 @@ def append(
     events already there. A broken chain therefore refuses the append
     instead of compounding the damage.
 
-    Two writers racing for the same sequence do NOT overwrite each other --
-    their file names differ in the digest -- and read_events() then reports
-    the duplicate as `chain_broken`. That is the honest outcome: the
-    protocol serialises the two sides (one always waits for the other), so
-    a collision means something else already went wrong.
+    Two writers of one order wait for each other: `dispatch add` writes while the worker
+    does. Whoever decided something on the events it read passes their number as `behind`,
+    and gets LogMoved instead of an event when there are more by now.
     """
     directory = _events_dir(task_id, orders)
-    previous = read_events(task_id, orders=orders)
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        with _alone(directory.parent):
+            previous = read_events(task_id, orders=orders)
+            if behind is not None and len(previous) != behind:
+                raise LogMoved(f"log_moved: {task_id} has {len(previous)} events, not {behind}")
+            return _write(directory, previous, task_id, kind, actor, payload, at)
+    except OSError as exc:
+        raise OrderLogError(f"log_unreadable: {directory}: {exc}") from exc
+
+
+def _write(
+    directory: Path,
+    previous: list[Event],
+    task_id: str,
+    kind: str,
+    actor: str,
+    payload: dict[str, Any] | None,
+    at: str | None,
+) -> Event:
+    """The event behind `previous`, as a file. `append` holds the lock."""
     body = _body(
         sequence=len(previous) + 1,
         kind=kind,
@@ -392,12 +425,8 @@ def append(
     short = digest[:DIGEST_PREFIX_LEN]
     target = directory / f"{body['sequence']:0{SEQUENCE_DIGITS}d}-{short}.json"
     tmp = directory / f".tmp-{short}"
-    try:
-        directory.mkdir(parents=True, exist_ok=True)
-        tmp.write_bytes(blob)
-        tmp.replace(target)
-    except OSError as exc:
-        raise OrderLogError(f"log_unreadable: {directory}: {exc}") from exc
+    tmp.write_bytes(blob)
+    tmp.replace(target)
     return _event_from(body, digest)
 
 

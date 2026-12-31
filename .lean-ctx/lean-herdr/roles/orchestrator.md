@@ -189,6 +189,19 @@ Then step 3 again, as your runtime's section says; under opencode its 7 wait
 calls count anew. That is the only place where the loop comes back to you —
 with a concrete cause, so it is not polling.
 
+### When an order needs more
+
+Something has to be added to an order that is created, at work or waiting for your answer? One call:
+
+    lean-herdr dispatch add --task-id o-… --message "<what is added>"
+
+The worker gets it at the latest when it reports done, and whoever reviews the order reads it in
+the brief. `woken: false` is no failure: the addendum counts all the same. Do not repeat the call.
+
+An addendum clarifies or supplements the order. It does not make it another order: for that, cancel
+the order and create a new one. It does not answer a question either: that stays `dispatch answer`.
+Never hand something in by any other way, such as a second order or a message into the pane.
+
 ### Orders left hanging
 
 Nobody cleans up here, and that is intended: an order left sitting on
@@ -200,6 +213,9 @@ order either — the log stays until a human deletes it.
 `ctx_task` allowed only the creator to cancel. The log enforces nothing of the
 kind, so it is a rule instead of a guarantee: **nobody but you closes an
 order.**
+
+In a plan, an order you cancel before its worker started it does not count: `plan next` names the
+step again as if the order had never been. One you cancel after its start ends in an escalation.
 
 ## Teardown and merge — this order, not another
 

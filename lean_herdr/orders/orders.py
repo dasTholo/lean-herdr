@@ -42,6 +42,14 @@ _STATE_OF: dict[str, str] = {kind: kind for kind in EVENT_KINDS} | {"answered": 
 #: state nor the messages of its order: `fold` passes over it, `last_note_at` reads it,
 #: and the wait mode ages it to decide whether to wait on.
 NOTE_KIND = "note"
+#: What the orchestrator hands in later (`dispatch add`). It leaves the state alone and
+#: answers no question.
+ADDENDUM_KIND = "addendum"
+#: `report` handed the worker every addendum in front of this event. A report the worker
+#: writes says the same with `DELIVERED: true` in its payload.
+DELIVERED_KIND = DELIVERED = "delivered"
+#: The kinds that leave an order where it stands.
+QUIET_KINDS = frozenset({NOTE_KIND, ADDENDUM_KIND, DELIVERED_KIND})
 
 
 #: The four steps of a plan run an order can belong to (`dispatch order --step`).
@@ -121,6 +129,10 @@ class Order:
     model: str | None = None
     effort: str | None = None
     messages: tuple[tuple[str, str], ...] = ()
+    #: What came in later, as (time, sender, text), oldest first.
+    addenda: tuple[tuple[str, str, str], ...] = ()
+    #: A worker took it up, whatever became of it afterwards.
+    begun: bool = False
 
     @property
     def is_open(self) -> bool:
@@ -161,7 +173,10 @@ def _commit(value: Any) -> str | None:
 
 
 def _apply(order: Order, event: Event) -> Order:
-    if event.kind == NOTE_KIND:
+    if event.kind == ADDENDUM_KIND:
+        added = (event.at, event.actor, event.message.strip())
+        return replace(order, addenda=(*order.addenda, added))
+    if event.kind in QUIET_KINDS:
         return order
     messages = order.messages
     text = event.message.strip()
@@ -204,6 +219,7 @@ def _apply(order: Order, event: Event) -> Order:
         done_changes=done_changes,
         model=model,
         effort=effort,
+        begun=order.begun or event.kind != "canceled",
     )
 
 
@@ -219,6 +235,27 @@ def last_note_at(events: Iterable[Event]) -> str | None:
     """`at` of the newest note among the events -- None when there is none."""
     notes = [event.at for event in events if event.kind == NOTE_KIND]
     return notes[-1] if notes else None
+
+
+def undelivered(events: Iterable[Event]) -> list[Event]:
+    """The addenda `report` has not handed the worker yet, oldest first."""
+    waiting: list[Event] = []
+    for event in events:
+        if event.kind == ADDENDUM_KIND:
+            waiting.append(event)
+        elif event.kind == DELIVERED_KIND or event.payload.get(DELIVERED) is True:
+            waiting.clear()
+    return waiting
+
+
+def addenda_lines(order: Order) -> list[str]:
+    """What came in later for this order, one entry each, oldest first."""
+    return [f"addendum to {order.id}, {at} <- {actor}: {text}" for at, actor, text in order.addenda]
+
+
+def counted(orders: Iterable[Order]) -> list[Order]:
+    """The orders a run counts: not one that was canceled before a worker began it."""
+    return [order for order in orders if order.begun or order.state != "canceled"]
 
 
 def newest_open(orders: Iterable[Order], agent: str) -> Order | None:

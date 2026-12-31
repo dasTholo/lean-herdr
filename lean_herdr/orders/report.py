@@ -2,7 +2,9 @@
 
 Seven subcommands: next, show, start, done, fail, ask, note. `note` is a
 progress note: an event that changes nothing about the order and tells the
-orchestrator's wait that the worker is still at it (spec A). Deliberately no
+orchestrator's wait that the worker is still at it (spec A). Every answer hands the
+worker the addenda (`dispatch add`) it has not got yet, and `done` ends no order
+before that. Deliberately no
 `recall`: knowledge is INJECTED, not fetched. A `ctx_read` brings the
 relevant entries along unasked, capped by `recall_facts_limit` and filtered
 by a relevance threshold, so a read step would cost a tool call for
@@ -27,13 +29,26 @@ from typing import Any, NoReturn
 from lean_herdr.adapters.bus import BusError, canonical_root
 from lean_herdr.orders.ordercmd import written
 from lean_herdr.orders.orderlog import (
+    Event,
+    LogMoved,
     OrderLogError,
     append,
     read_events,
     state_dir,
     task_ids,
 )
-from lean_herdr.orders.orders import NOTE_KIND, Order, fold, is_terminal, message_from, newest_open
+from lean_herdr.orders.orders import (
+    DELIVERED,
+    DELIVERED_KIND,
+    NOTE_KIND,
+    Order,
+    addenda_lines,
+    fold,
+    is_terminal,
+    message_from,
+    newest_open,
+    undelivered,
+)
 from lean_herdr.settings import (
     SettingsError,
     project_settings,
@@ -86,6 +101,10 @@ READING = ("next", "show")
 #: shipped green with no permission anywhere and failed at the worker in a
 #: way that looks exactly like a crash.
 SUBCOMMANDS = (*READING, *KIND_OF)
+
+
+#: What stands beside the addenda in an answer.
+ADDENDA_HINT = "New for this order from the orchestrator: take it into account before you finish."
 
 
 class ReportError(RuntimeError):
@@ -155,7 +174,8 @@ def order_text(order: Order, *, orders_dir: str | Path, cwd: Path | None = None)
     The run-up is a REFERENCE, not a retelling: `--after o-2` puts the
     predecessor's own closing words here, verbatim, and it costs no second
     tool call. Written into the description by hand they would arrive as
-    the orchestrator's paraphrase.
+    the orchestrator's paraphrase. Outside a plan the addenda of the predecessor stand
+    here, too: whoever reviews it has no other brief.
     """
     # On the call: the target reads the board, and the board's modules reach this one.
     from lean_herdr.plan.target import place
@@ -163,6 +183,7 @@ def order_text(order: Order, *, orders_dir: str | Path, cwd: Path | None = None)
     lines = [
         f"{order.id}  [{order.state}]  <- {order.from_agent}",
         order.description,
+        *addenda_lines(order),
     ]
     where = place(order, cwd or Path.cwd())
     lines += [where] if where else []
@@ -172,6 +193,7 @@ def order_text(order: Order, *, orders_dir: str | Path, cwd: Path | None = None)
         lines.append(f"after: {order.after} ({previous.to_agent}, {previous.state})")
         if closing:
             lines.append(f'  "{closing}"')
+        lines += [] if order.plan else addenda_lines(previous)
     return "\n".join(lines)
 
 
@@ -179,19 +201,38 @@ def _folded(orders_dir: str | Path) -> list[Order]:
     return [fold(read_events(t, orders=orders_dir)) for t in task_ids(orders=orders_dir)]
 
 
-def next_order(agent: str, *, orders_dir: str | Path) -> dict[str, Any]:
-    """The open order for this agent, with its run-up -- or nothing to do."""
-    order = newest_open(_folded(orders_dir), agent)
-    if order is None:
-        return {"ok": True, "agent": agent, "task_id": None, "text": "no open order"}
-    return {
-        "ok": True,
-        "agent": agent,
-        "task_id": order.id,
-        "state": order.state,
-        "from": order.from_agent,
-        "text": order_text(order, orders_dir=orders_dir),
-    }
+def _handed_over(agent: str, events: list[Event], *, orders_dir: str | Path) -> bool:
+    """Note in the log that this agent gets the addenda among `events`. False: one more came in."""
+    if is_terminal(fold(events).state) or not undelivered(events):
+        return True
+    try:
+        append(events[0].task_id, DELIVERED_KIND, agent, orders=orders_dir, behind=len(events))
+    except LogMoved:
+        return False
+    return True
+
+
+def next_order(agent: str, *, orders_dir: str | Path, deliver: bool = True) -> dict[str, Any]:
+    """The open order for this agent, with its run-up -- or nothing to do.
+
+    `deliver` False: somebody else looks, and the worker has still to get its addenda.
+    """
+    while True:
+        order = newest_open(_folded(orders_dir), agent)
+        if order is None:
+            return {"ok": True, "agent": agent, "task_id": None, "text": "no open order"}
+        events = read_events(order.id, orders=orders_dir)
+        order = fold(events)
+        text = order_text(order, orders_dir=orders_dir)
+        if not deliver or _handed_over(agent, events, orders_dir=orders_dir):
+            return {
+                "ok": True,
+                "agent": agent,
+                "task_id": order.id,
+                "state": order.state,
+                "from": order.from_agent,
+                "text": text,
+            }
 
 
 def _mine(order: Order, agent: str, task_id: str) -> dict[str, Any] | None:
@@ -210,18 +251,24 @@ def _mine(order: Order, agent: str, task_id: str) -> dict[str, Any] | None:
     return None
 
 
-def show_order(agent: str, task_id: str, *, orders_dir: str | Path) -> dict[str, Any]:
+def show_order(
+    agent: str, task_id: str, *, orders_dir: str | Path, deliver: bool = True
+) -> dict[str, Any]:
     """One order with its full event list.
 
     The only reason a worker reads this: after a question. The
     orchestrator's answer is the `answered` event, and it stands in this
     list under its own kind -- no history to hunt through, no message store
-    that never gets printed.
+    that never gets printed. `deliver` as in `next_order`.
     """
-    order = fold(read_events(task_id, orders=orders_dir))
-    refusal = _mine(order, agent, task_id)
-    if refusal is not None:
-        return refusal
+    while True:
+        events = read_events(task_id, orders=orders_dir)
+        order = fold(events)
+        refusal = _mine(order, agent, task_id)
+        if refusal is not None:
+            return refusal
+        if not deliver or _handed_over(agent, events, orders_dir=orders_dir):
+            break
     return {
         "ok": True,
         "agent": agent,
@@ -231,7 +278,7 @@ def show_order(agent: str, task_id: str, *, orders_dir: str | Path) -> dict[str,
         "text": order_text(order, orders_dir=orders_dir),
         "events": [
             {"seq": e.sequence, "kind": e.kind, "actor": e.actor, "at": e.at, "message": e.message}
-            for e in read_events(task_id, orders=orders_dir)
+            for e in events
         ],
     }
 
@@ -304,24 +351,54 @@ def report(
     Refuses an order addressed to somebody else and one that is already
     terminal. Neither gets a code of its own: they are operator errors, and
     `usage_error:` already carries those.
+
+    Addenda the worker has not got yet stand in the answer. `done` then ends nothing and
+    answers `addenda_open`; the next one goes through, because the worker has them.
     """
-    order = fold(read_events(task_id, orders=orders_dir))
-    refusal = _mine(order, agent, task_id)
-    if refusal is not None:
-        return refusal
-    if is_terminal(order.state):
-        return {
-            "ok": False,
-            "task_id": task_id,
-            "error": f"usage_error: {task_id} is already {order.state}",
-        }
-    payload: dict[str, Any] = {"message": message} if message else {}
-    if stamper is not None and command in STAMPED:
-        payload.update(stamper())
-    event = append(task_id, KIND_OF[command], agent, payload, orders=orders_dir)
-    # A note leaves the order where it stands; the answer says where that is.
-    state = order.state if command == "note" else event.kind
-    return {"ok": True, "agent": agent, "task_id": task_id, "state": state}
+    stamp: Mapping[str, Any] | None = None
+    while True:
+        events = read_events(task_id, orders=orders_dir)
+        order = fold(events)
+        refusal = _mine(order, agent, task_id)
+        if refusal is not None:
+            return refusal
+        if is_terminal(order.state):
+            return {
+                "ok": False,
+                "task_id": task_id,
+                "error": f"usage_error: {task_id} is already {order.state}",
+            }
+        new = undelivered(events)
+        told: dict[str, Any] = {}
+        if new:
+            added = [{"at": e.at, "from": e.actor, "message": e.message} for e in new]
+            told = {"addenda": added, "addenda_hint": ADDENDA_HINT}
+        if new and command == "done":
+            if not _handed_over(agent, events, orders_dir=orders_dir):
+                continue
+            why = f"{task_id} is not done: take the addenda into account, then report done again"
+            return {
+                "ok": False,
+                "agent": agent,
+                "task_id": task_id,
+                "state": order.state,
+                "error": f"addenda_open: {why}",
+                **told,
+            }
+        payload: dict[str, Any] = {"message": message} if message else {}
+        if stamper is not None and command in STAMPED:
+            stamp = stamper() if stamp is None else stamp
+            payload.update(stamp)
+        if new:
+            payload[DELIVERED] = True
+        kind = KIND_OF[command]
+        try:
+            append(task_id, kind, agent, payload, orders=orders_dir, behind=len(events))
+        except LogMoved:
+            continue
+        # A note leaves the order where it stands; the answer says where that is.
+        state = order.state if command == "note" else kind
+        return {"ok": True, "agent": agent, "task_id": task_id, "state": state, **told}
 
 
 class UsageError(Exception):
@@ -386,10 +463,12 @@ def main(argv: list[str] | None = None) -> int:
             root = canonical_root()
             agent = resolve_agent(args.agent, root=root)
             orders_dir = state_dir(root)
+            # `--agent` is somebody's diagnosis by hand: the worker itself has seen nothing.
+            deliver = args.agent is None
             if args.command == "next":
-                result = next_order(agent, orders_dir=orders_dir)
+                result = next_order(agent, orders_dir=orders_dir, deliver=deliver)
             elif args.command == "show":
-                result = show_order(agent, args.task, orders_dir=orders_dir)
+                result = show_order(agent, args.task, orders_dir=orders_dir, deliver=deliver)
             else:
                 result = report(
                     agent,

@@ -344,6 +344,10 @@ class Herdr:
         budget = None if timeout_ms is None else timeout_ms / 1000.0 + self.timeout
         return self.run(*args, timeout=budget)
 
+    def agent_ring(self, name: str, text: str) -> bool:
+        """`agent_prompt` without waiting: True when herdr took it -- the exit code, as `pane_run`."""
+        return self._run("agent", "prompt", name, text)[1] == 0
+
     def agent_list(self) -> list[dict[str, Any]]:
         agents = self._result(self.run("agent", "list"), "agents")
         return [a for a in (agents or ()) if isinstance(a, dict)]

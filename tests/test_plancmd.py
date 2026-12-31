@@ -379,6 +379,61 @@ def test_next_without_lean_md_outline_is_a_config_error(tmp_path):
     }
 
 
+def cancel(orders, task_id):
+    append(task_id, "canceled", "orch", {"message": "wrong task"}, orders=orders)
+
+
+def test_an_order_canceled_before_its_start_changes_no_step(tmp_path):
+    """Neither a round nor a halt; its target still is the one of the run."""
+    order(tmp_path, "o-0", "plan", spec="docs/specs/shop-design.md", target="dev")
+    cancel(tmp_path, "o-0")
+    repo = Repo(
+        {f"plan/shop:{PLAN_FILE}": "clean", f"eee1111:{PLAN_FILE}": "clean"}, {"clean": CLEAN}
+    )
+    first = next_result(ROOT, SLUG, {}, orders_dir=tmp_path, runner=repo)
+    assert (first["step"], first["round"], first["target"]) == ("plan", 1, "dev")
+    order(tmp_path, "o-1", "plan", spec="docs/specs/shop-design.md", done="eee1111")
+    order(tmp_path, "o-2", "plan-review", done="eee1111", message="VERDIKT: result\nfine")
+    order(tmp_path, "o-3", "implement", task="1", start="eee1111", done="fff1111")
+    order(tmp_path, "o-4", "review", task="1", done="fff1111", message="VERDIKT: reject\nno")
+    order(tmp_path, "o-5", "implement", task="1", after="o-4")
+    due = {}
+    for state in ("open", "canceled"):
+        due[state] = next_result(ROOT, SLUG, {}, orders_dir=tmp_path, runner=repo)
+        if state == "open":
+            cancel(tmp_path, "o-5")
+    assert (due["open"]["step"], due["open"]["task_id"]) == ("await", "o-5")
+    assert due["canceled"] == {
+        "ok": True,
+        "target": "dev",
+        "step": "implement",
+        "task": 1,
+        "work": "implement",
+        "round": 2,
+        "after": "o-4",
+    }
+    shown = show_result(ROOT, SLUG, {}, orders_dir=tmp_path, runner=repo)
+    first = shown["tasks"][0]
+    assert (first["state"], first["rounds"]) == ("implement", 1)
+    assert first["orders"] == ["o-3", "o-4", "o-5"], "every order is still named"
+
+
+def test_an_order_canceled_after_its_start_still_halts_the_run(tmp_path):
+    order(tmp_path, "o-1", "plan", spec="docs/specs/shop-design.md", start="eee1111")
+    cancel(tmp_path, "o-1")
+    repo = Repo({f"plan/shop:{PLAN_FILE}": "clean"}, {"clean": CLEAN})
+    answer = next_result(ROOT, SLUG, {}, orders_dir=tmp_path, runner=repo)
+    assert (answer["escalate"], answer["reason"], answer["task_id"]) == (True, "canceled", "o-1")
+
+
+def test_a_diff_starts_at_the_first_round_that_began(tmp_path):
+    order(tmp_path, "o-1", "implement", task="2")
+    cancel(tmp_path, "o-1")
+    order(tmp_path, "o-2", "implement", task="2", start="aaa2222", done="ddd2222")
+    order(tmp_path, "o-3", "review", task="2")
+    assert "`wt step diff aaa2222`\n" in brief(tmp_path, "o-3", Repo())
+
+
 def test_show_lists_the_planning_orders_and_every_task(tmp_path):
     order(tmp_path, "o-1", "plan", spec="docs/specs/shop-design.md", done="eee1111")
     order(tmp_path, "o-2", "plan-review", done="eee1111", message="VERDIKT: result\nfine")

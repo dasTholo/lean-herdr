@@ -20,7 +20,15 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from lean_herdr.orders.orderlog import append, new_task_id, read_events, task_ids
-from lean_herdr.orders.orders import COMMIT_RE, LAND, RELEASE, Order, fold, message_from
+from lean_herdr.orders.orders import (
+    COMMIT_RE,
+    LAND,
+    RELEASE,
+    Order,
+    counted,
+    fold,
+    message_from,
+)
 from lean_herdr.plan import landcopy
 from lean_herdr.plan.adopt import HUMAN, for_an_agent
 from lean_herdr.plan.landcfg import LandSettings
@@ -411,7 +419,7 @@ class Lander:
         """The review of the branch began and ended on this tip, or on what a rebase made of it."""
         reviews = [
             order
-            for order in plan_orders(self.slug, orders_dir=self.orders_dir)
+            for order in counted(plan_orders(self.slug, orders_dir=self.orders_dir))
             if order.step == "review" and order.plan_task == "branch"
         ]
         last = reviews[-1] if reviews else None

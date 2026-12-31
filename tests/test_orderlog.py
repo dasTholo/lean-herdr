@@ -1,5 +1,6 @@
 import hashlib
 import json
+import threading
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from lean_herdr.orders.orderlog import (
     DIGEST_PREFIX_LEN,
     SCHEMA_VERSION,
     SEQUENCE_DIGITS,
+    LogMoved,
     OrderLogError,
     append,
     lean_ctx_config_dir,
@@ -116,6 +118,32 @@ def test_a_duplicate_sequence_breaks_the_chain(tmp_path):
     path.with_name(f"{'0' * 15}1-{digest[:DIGEST_PREFIX_LEN]}.json").write_bytes(blob)
     with pytest.raises(OrderLogError, match="chain_broken"):
         read_events(TASK, orders=tmp_path)
+
+
+def test_two_writers_of_one_order_wait_for_each_other(tmp_path):
+    """The worker reports while the orchestrator adds: one after the other, and no broken chain."""
+    append(TASK, "created", "orchestrator", orders=tmp_path)
+    start = threading.Barrier(8)
+
+    def write(name):
+        start.wait()
+        for _ in range(10):
+            append(TASK, "note", name, orders=tmp_path)
+
+    writers = [threading.Thread(target=write, args=(f"w{n}",)) for n in range(8)]
+    for one in writers:
+        one.start()
+    for one in writers:
+        one.join()
+    assert len(read_events(TASK, orders=tmp_path)) == 81
+
+
+def test_a_writer_that_decided_on_an_older_log_writes_nothing(tmp_path):
+    append(TASK, "created", "orchestrator", orders=tmp_path)
+    append(TASK, "working", "builder-feat-x", orders=tmp_path, behind=1)
+    with pytest.raises(LogMoved, match="^log_moved: "):
+        append(TASK, "completed", "builder-feat-x", orders=tmp_path, behind=1)
+    assert [e.kind for e in read_events(TASK, orders=tmp_path)] == ["created", "working"]
 
 
 def test_a_relinked_event_breaks_the_chain(tmp_path):
