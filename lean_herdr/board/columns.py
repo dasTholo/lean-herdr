@@ -100,28 +100,31 @@ def missing(card: Card, mark: str, cards: Cards, run: Run | None) -> str | None:
         return words["prepush"].format(run=run.slug, phase=run.phase)
     if mark in (ACCEPTANCE, DONE) and run.target not in (ACCEPTANCE, DONE):
         return words["merged"].format(run=run.slug)
-    if mark == ACCEPTANCE and run.target == DONE:
+    if mark == ACCEPTANCE and run.target == DONE and not card.by_hand:
         return words["is_pushed"].format(run=run.slug)
     if mark == DONE and run.target == ACCEPTANCE and run.remote:
         return words["pushed"].format(run=run.slug)
     return None
 
 
-def _follow(mark: str, before: list[str] | None, run: Run) -> tuple[str, ...]:
+def _follow(mark: str, before: list[str] | None, run: Run, *, by_hand: bool) -> tuple[str, ...]:
     """The columns a card goes through because its run moved on.
 
     Only a card in acceptance goes to done: whoever pulled it back keeps it open. A run merged
     and pushed between two passes takes the card along if it still stands where the run had
-    put it -- nobody pulled that one back.
+    put it -- nobody pulled that one back. `by_hand` cards end in acceptance: from there
+    the human moves them.
     """
     if mark in (DONE, DROPPED):
         return ()
     if run.target != DONE:
         return () if mark == run.target else (run.target,)
     if mark == ACCEPTANCE:
-        return (DONE,)
+        return () if by_hand else (DONE,)
     untouched = before is not None and before == [run.slug, mark] and mark in (WORKING, PREPUSH)
-    return (ACCEPTANCE, DONE) if untouched else ()
+    if not untouched:
+        return ()
+    return (ACCEPTANCE,) if by_hand else (ACCEPTANCE, DONE)
 
 
 def move(todo: Todo, task_id: str, mark: str, *, today: str) -> None:
@@ -226,7 +229,7 @@ def _moves(
         changes += _by_hand(todo, card, entry, run, today=today)
     # A run that cannot be found this time keeps its last state: found again, it is no news.
     if run is not None and state != entry["run"]:
-        for mark in _follow(entry["mark"], entry["run"], run):
+        for mark in _follow(entry["mark"], entry["run"], run, by_hand=card.by_hand):
             reason = texts()["reason"]["run"].format(run=run.slug, phase=run.phase)
             changes.append(Change(card.id, entry["mark"], mark, texts()["trigger"]["self"], reason))
             move(todo, card.id, mark, today=today)

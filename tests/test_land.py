@@ -1,0 +1,760 @@
+"""`lean-herdr plan land`: every condition alone, and an end after every step. All pushes stay
+in a temporary directory (`tests/landworld.py`)."""
+
+import fcntl
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from lean_herdr.adapters.herdr import Herdr
+from lean_herdr.board import runs
+from lean_herdr.board.overview import all_views
+from lean_herdr.orders.orderlog import append, read_events
+from lean_herdr.plan import land as module
+from lean_herdr.plan import landcopy
+from lean_herdr.plan.adopt import HUMAN
+from lean_herdr.plan.land import PROTECTED, hook_problem, landings, matches
+from lean_herdr.plan.landcfg import LandSettings, land_settings
+from lean_herdr.plan.plancmd import main, next_result
+from lean_herdr.safety.scan import MARKER
+from lean_herdr.settings import SettingsError, project_settings, settings_for
+from lean_herdr.workspace.checkcmd import workspace_check
+from tests.doubles import FakeProc, which_stub, write_vault
+from tests.landworld import BOTH, HOOK, World
+from tests.test_plancmd import order
+
+MERGE_ONLY = LandSettings(work="dev", merge=True)
+KEY = "sk-ant-" + "a1B2c3D4e5" * 4
+MERGE = "merge dev --yes --no-commit --no-remove --no-rebase"
+REMOVE = "remove plan/shop --yes --foreground"
+REBASE = "step rebase dev"
+
+
+@pytest.fixture
+def clean_git(monkeypatch):
+    for name in [name for name in os.environ if name.startswith(("GIT_", "LEAN_HERDR_"))]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
+@pytest.fixture
+def world(clean_git, tmp_path, monkeypatch):
+    return World(tmp_path, monkeypatch)
+
+
+def codes(answer):
+    assert answer["ok"] is False and answer["merged"] is False, answer
+    found = [problem["code"] for problem in answer["problems"]]
+    assert answer["error"] == f"land_refused: {', '.join(found)}"
+    return found
+
+
+def untouched(world, tip):
+    """Nothing irreversible happened."""
+    assert world.verbs() == [] and world.closed == []
+    assert world.tip() == tip and world.tip("dev") != tip and world.on_origin() != tip
+
+
+# -- the whole way
+
+
+def test_a_finished_run_goes_to_its_target_and_to_origin(world):
+    tip, main = world.tip(), world.tip("main")
+    commits = world.git("rev-list", "--reverse", f"dev..{tip}").split()
+    assert world.land() == {
+        "ok": True,
+        "slug": "shop",
+        "target": "dev",
+        "tip": tip,
+        "commits": 3,
+        "merged": True,
+        "closed": True,
+        "removed": True,
+        "pushed": True,
+        "branch": "plan/shop",
+        "branch_removed": False,
+    }
+    assert world.tip("dev") == world.on_origin() == world.tip("origin/dev") == tip
+    assert world.tip("main") == world.on_origin("main") == main, "main waits for a release"
+    assert world.verbs() == [MERGE, REMOVE] and world.closed == ["plan/shop"]
+    assert not world.worktree.exists()
+    (landing,) = landings(world.orders)
+    assert (landing.state, landing.commits) == ("completed", tuple(commits))
+    assert world.land()["pushed"] is True, "a second call finds nothing left to do"
+    assert world.verbs() == [MERGE, REMOVE] and len(landings(world.orders)) == 1
+
+
+def test_without_push_it_ends_behind_the_merge(world):
+    before = world.on_origin()
+    world.hook.unlink()
+    answer = world.land(MERGE_ONLY)
+    assert answer["ok"] is True and answer["removed"] is True and answer["pushed"] is False
+    assert world.on_origin() == before
+    world.script(world.hook, HOOK)
+    assert world.land()["pushed"] is True, "allowed later, the push alone is left"
+    assert world.on_origin() == answer["tip"] and world.verbs() == [MERGE, REMOVE]
+
+
+def test_without_the_human_s_word_nothing_happens(world):
+    tip = world.tip()
+    assert world.land(LandSettings())["error"].startswith("land_off: ")
+    untouched(world, tip)
+
+
+# -- the conditions, each alone
+
+
+def not_ready(world):
+    order(world.orders, "o-4", "implement", task="branch")
+
+
+def unreviewed(world):
+    world.work("app/1.py", "task = 'changed behind the review'\n")
+
+
+def review_began_earlier(world):
+    start = world.tip()
+    world.work("app/1.py", "task = 'changed under the review'\n")
+    world.review("o-4", start=start)
+
+
+def untracked(world):
+    (world.worktree / "left.txt").write_text("x")
+
+
+def modified(world):
+    (world.worktree / "app/1.py").write_text("x")
+
+
+def key_removed_again(world):
+    world.work("app/key.py", f"{KEY}\n")
+    world.work("app/key.py", "\n")
+    world.review("o-4")
+
+
+def protected_and_put_back(world):
+    world.work(".config/wt.toml", "x\n")
+    (world.worktree / ".config/wt.toml").unlink()
+    world.work("app/3.py", "x\n")
+    world.review("o-4")
+
+
+def exemption(world):
+    world.work("app/key.py", f"'{KEY}'  # {MARKER}\n")
+    world.review("o-4")
+
+
+def no_hook(world):
+    world.hook.chmod(0o644)
+
+
+def origin_ahead(world):
+    world.git("switch", "-q", "-c", "other")
+    world.on_target("docs/x.md", "x\n")
+    world.to_origin("other")
+    world.git("switch", "-q", "dev")
+
+
+def unchecked(world):
+    world.on_target("app/by_hand.py", "x\n")
+
+
+@pytest.mark.parametrize(
+    ("spoil", "code"),
+    [
+        (not_ready, "not_ready"),
+        (unreviewed, "unreviewed_commits"),
+        (review_began_earlier, "unreviewed_commits"),
+        (untracked, "dirty_worktree"),
+        (modified, "dirty_worktree"),
+        (key_removed_again, "scan_findings"),
+        (protected_and_put_back, "protected_paths"),
+        (exemption, "protected_paths"),
+        (no_hook, "hook_missing"),
+        (origin_ahead, "remote_ahead"),
+        (unchecked, "unchecked_commits"),
+    ],
+)
+def test_one_condition_alone_holds_the_merge(world, spoil, code):
+    spoil(world)
+    tip = world.tip()
+    assert codes(world.land()) == [code]
+    untouched(world, tip)
+
+
+def test_every_reason_stands_in_one_answer(world):
+    for spoil in (not_ready, unreviewed, untracked, no_hook, unchecked):
+        spoil(world)
+    assert codes(world.land()) == [
+        "not_ready",
+        "unreviewed_commits",
+        "dirty_worktree",
+        "hook_missing",
+        "unchecked_commits",
+    ]
+
+
+def test_without_push_origin_and_the_hook_do_not_count(world):
+    no_hook(world)
+    unchecked(world)
+    assert world.land(MERGE_ONLY)["ok"] is True
+
+
+def test_the_answer_names_files_findings_and_commits(world):
+    protected_and_put_back(world)
+    loose = world.on_target("app/by_hand.py", "x\n")
+    protected, commits = world.land()["problems"]
+    assert protected["files"] == [".config/wt.toml"] and protected["approve"] == world.tip()
+    assert commits["commits"] == [loose]
+
+
+def test_a_check_that_breaks_is_a_reason_too(world):
+    world.git("remote", "set-url", "origin", str(world.origin) + ".gone")
+    assert codes(world.land()) == ["check_broken"]
+
+
+def test_documents_on_the_target_need_no_run_unless_they_are_protected(world):
+    world.on_target("docs/a/b.txt", "x\n")
+    world.on_target("NOTES.md", "x\n")
+    cfg = LandSettings(work="dev", merge=True, push=True, protect=("docs/a/**",))
+    assert codes(world.land(cfg)) == ["unchecked_commits"]
+    assert world.land()["ok"] is True
+
+
+def test_the_vault_s_patterns_protect_as_well(world):
+    cfg = LandSettings(work="dev", merge=True, protect=("app/2*",))
+    assert codes(world.land(cfg)) == ["protected_paths"]
+
+
+def test_the_code_that_checks_is_protected_itself():
+    package = landcopy.PACKAGE
+    checks = [*package.glob("plan/land*.py"), *package.glob("safety/*.py")]
+    checks.append(package / "plan/target.py")
+    assert {path.stem for path in checks} >= {"land", "landcfg", "landcopy", "scan", "guard"}
+    for path in checks:
+        assert matches(f"lean_herdr/{path.relative_to(package)}", PROTECTED)
+    assert matches(".lean-ctx/lean-herdr/roles/x.md", PROTECTED)
+    assert not matches("lean_herdr/plan/plan.py", PROTECTED)
+
+
+@pytest.mark.parametrize(
+    ("own", "legacy", "fine"),
+    [
+        (HOOK, None, True),
+        ("#!/bin/sh\nexec pre-commit\n", HOOK, True),
+        ("#!/bin/sh\nexec pre-commit\n", None, False),
+        ("#!/bin/sh\ntrue\n", HOOK, False),
+        ("#!/bin/sh\n# lean-herdr scan --push\n", None, False),
+        (None, HOOK, False),
+    ],
+)
+def test_the_hook_is_found_where_git_or_pre_commit_runs_it(world, own, legacy, fine):
+    world.hook.unlink()
+    for path, text in ((world.hook, own), (world.hook.with_name("pre-push.legacy"), legacy)):
+        if text is not None:
+            world.script(path, text)
+    assert (hook_problem(world.root) is None) is fine
+
+
+# -- the target
+
+
+def test_a_run_for_main_waits_for_a_release(clean_git, tmp_path, monkeypatch):
+    world = World(tmp_path, monkeypatch, target="main")
+    tip = world.tip()
+    assert codes(world.land()) == ["needs_release"]
+    assert world.verbs() == [] and world.tip() == tip != world.tip("main")
+    assert next_result(world.root, "shop", {}, orders_dir=world.orders, runner=world, cfg=BOTH) == {
+        "ok": True,
+        "target": "main",
+        "step": "merge",
+    }
+    alone = LandSettings(merge=True, push=True)
+    with monkeypatch.context() as patch:
+        patch.setenv("LEAN_HERDR_ROLE", "orchestrator")
+        assert codes(world.land(alone)) == ["needs_release"], "no agent pushes main"
+    answer = world.land(alone)
+    assert answer["ok"] is True, answer
+    assert world.on_origin("main") == tip
+    assert answer["branch_removed"] is True, "main has it, so `wt remove` took it along"
+    assert world.git("branch", "--list", "plan/shop") == ""
+
+
+def test_an_agent_merges_into_main_without_a_push(clean_git, tmp_path, monkeypatch):
+    world = World(tmp_path, monkeypatch, target="main")
+    monkeypatch.setenv("LEAN_HERDR_ROLE", "orchestrator")
+    answer = world.land(LandSettings(merge=True))
+    assert answer["ok"] is True and answer["pushed"] is False
+    assert world.tip("main") == answer["tip"] != world.on_origin("main")
+
+
+def test_no_agent_pushes_the_main_branch_after_the_merge_either(world, monkeypatch):
+    """Whatever its name: here `dev` is the main branch, and `push` comes on behind the merge."""
+    before = world.on_origin()
+    off = LandSettings(work="dev", main="dev", merge=True)
+    on = LandSettings(work="dev", main="dev", merge=True, push=True)
+    with monkeypatch.context() as patch:
+        patch.setenv("LEAN_HERDR_ROLE", "orchestrator")
+        assert world.land(off)["ok"] is True
+        answer = world.land(on)
+    assert answer["error"].startswith("needs_release: ") and world.on_origin() == before
+    assert steps(answer) == ["merged", "closed", "removed"]
+    assert [one["code"] for one in answer["problems"]] == ["needs_release"]
+    assert world.land(on)["ok"] is True, "the human may"
+    assert world.on_origin() == world.tip("dev")
+
+
+def test_a_target_origin_lacks_is_measured_against_main(world):
+    world.git("-C", str(world.origin), "branch", "-q", "-D", "dev")
+    unchecked(world)
+    assert codes(world.land()) == ["unchecked_commits"]
+    world.to_origin("dev", "main")
+    answer = world.land()
+    assert answer["ok"] is True, answer
+    assert world.on_origin() == world.tip("dev")
+
+
+def test_an_origin_without_either_branch_breaks_the_check(world):
+    for name in ("dev", "main"):
+        world.git("-C", str(world.origin), "update-ref", "-d", f"refs/heads/{name}")
+    assert codes(world.land()) == ["check_broken"]
+
+
+# -- the human's word
+
+
+def test_an_approval_lifts_its_two_conditions_for_this_commit(world):
+    protected_and_put_back(world)
+    unchecked(world)
+    tip = world.tip()
+    answer = world.land(approve=tip[:12])
+    assert answer["ok"] is True, answer
+    assert world.verbs() == [REBASE, MERGE, REMOVE]
+    assert answer["tip"] != tip and world.on_origin() == answer["tip"]
+    approval = landings(world.orders)[-1]
+    assert (approval.approved, approval.tip, approval.state) == (True, tip, "completed")
+    assert read_events(approval.id, orders=world.orders)[0].actor == HUMAN
+
+
+def test_an_approval_lifts_nothing_else(world):
+    exemption(world)
+    unreviewed(world)
+    untracked(world)
+    assert codes(world.land(approve=world.tip())) == ["unreviewed_commits", "dirty_worktree"]
+
+
+def test_an_approval_ends_with_the_next_commit(world):
+    exemption(world)
+    untracked(world)
+    old = world.tip()
+    assert codes(world.land(approve=old)) == ["dirty_worktree"]
+    world.work("app/4.py", "x\n")
+    world.review("o-5")
+    assert codes(world.land()) == ["protected_paths"]
+    answer = world.land(approve=old)
+    assert answer["error"].startswith("approve_mismatch: ") and world.tip() in answer["error"]
+
+
+def test_an_approval_does_not_reach_commits_that_come_later(world):
+    unchecked(world)
+    untracked(world)
+    world.land(approve=world.tip())
+    (world.worktree / "left.txt").unlink()
+    later = world.on_target("app/later.py", "x\n")
+    (problem,) = world.land()["problems"]
+    assert problem["commits"] == [later]
+
+
+@pytest.mark.parametrize("name", ["HEAD", "plan/shop", "--all", ""])
+def test_an_approval_takes_a_commit_id_alone(world, name):
+    assert world.land(approve=name)["error"].startswith("usage_error: ")
+
+
+@pytest.mark.parametrize("name", ["LEAN_HERDR_AGENT", "LEAN_HERDR_ROLE"])
+def test_an_approval_comes_from_no_agent(world, monkeypatch, name):
+    exemption(world)
+    tip = world.tip()
+    with monkeypatch.context() as patch:
+        patch.setenv(name, "orch")
+        assert world.land(approve=tip)["error"].startswith("human_only: ")
+    assert landings(world.orders) == []
+    untouched(world, tip)
+    assert codes(world.land()) == ["protected_paths"], "nothing was approved"
+
+
+# -- the target moved
+
+
+def test_a_rebase_that_changes_nothing_keeps_the_review(world):
+    world.on_target("docs/x.md", "x\n")
+    old = world.tip()
+    answer = world.land()
+    assert answer["ok"] is True, answer
+    assert world.verbs() == [REBASE, MERGE, REMOVE]
+    assert answer["tip"] != old and world.on_origin() == answer["tip"]
+
+
+def test_a_rebase_that_changes_a_change_needs_a_new_review(world):
+    base = [f"line {n}\n" for n in range(12)]
+    world.on_target("docs/list.md", "".join(base))
+    world.git("-C", str(world.worktree), "rebase", "-q", "dev")
+    world.work("docs/list.md", "".join([*base[:6], "new\n", *base[6:]]))
+    world.review("o-4")
+    reviewed = world.tip()
+    world.on_target("docs/list.md", "".join([*base[:4], "other\n", *base[4:]]))
+    answer = world.land()
+    assert answer["error"].startswith("unreviewed_commits: ") and reviewed in answer["error"]
+    assert world.verbs() == [REBASE] and world.tip("dev") != world.tip()
+    assert codes(world.land()) == ["unreviewed_commits"], "and it stays that way"
+
+
+def test_a_rebase_with_a_conflict_leaves_the_branch_as_it_was(world):
+    world.on_target("app/1.py", "other\n")
+    tip = world.tip()
+    answer = world.land(MERGE_ONLY)
+    assert answer["ok"] is False and answer["error"].startswith("rebase_failed: ")
+    assert world.tip() == tip and world.closed == []
+    assert world.git("-C", str(world.worktree), "status", "--porcelain") == ""
+    assert world.git("-C", str(world.worktree), "branch", "--show-current") == "plan/shop"
+
+
+# -- an end after every step, then the same call again
+
+
+def steps(answer):
+    return [name for name in ("merged", "closed", "removed", "pushed") if answer[name]]
+
+
+def test_a_failed_merge_leaves_everything_and_can_be_repeated(world):
+    tip = world.tip()
+    (world.bin / "break-merge").touch()
+    answer = world.land()
+    assert answer["error"] == "merge_failed: merge is broken" and answer["merged"] is False
+    assert world.closed == [] and world.tip() == tip and world.worktree.exists()
+    assert landings(world.orders)[0].state == "failed"
+    (world.bin / "break-merge").unlink()
+    assert world.land()["ok"] is True
+
+
+def test_panes_that_do_not_close_keep_the_worktree(world):
+    world.close_answer = {"ok": False, "error": "open_orders", "task_ids": ["o-9"]}
+    answer = world.land()
+    assert answer["error"] == "close_failed: open_orders" and steps(answer) == ["merged"]
+    assert answer["close"]["task_ids"] == ["o-9"] and world.verbs() == [MERGE]
+    world.close_answer = {"ok": True, "closed": []}
+    assert world.land()["ok"] is True and world.verbs() == [MERGE, REMOVE]
+
+
+def test_a_failed_removal_stops_before_the_push(world):
+    before = world.on_origin()
+    (world.bin / "break-remove").touch()
+    answer = world.land()
+    assert answer["error"] == "remove_failed: remove is broken"
+    assert steps(answer) == ["merged", "closed"] and world.on_origin() == before
+    assert answer["branch_removed"] is False
+    (world.bin / "break-remove").unlink()
+    assert world.land()["ok"] is True and world.verbs() == [MERGE, REMOVE, REMOVE]
+
+
+def test_a_failed_push_is_repeated_alone(world):
+    before = world.on_origin()
+    world.script(world.hook, HOOK.replace("exec", "echo the tests fail; exit 1; exec"))
+    answer = world.land()
+    assert answer["error"].startswith("push_failed: ") and "the tests fail" in answer["error"]
+    assert steps(answer) == ["merged", "closed", "removed"] and world.on_origin() == before
+    world.script(world.hook, HOOK)
+    assert world.land()["ok"] is True and world.verbs() == [MERGE, REMOVE]
+
+
+def test_a_push_origin_does_not_show_is_no_success(world, monkeypatch):
+    real = module.git
+    monkeypatch.setattr(
+        module, "git", lambda root, *cmd, **kw: b"" if cmd[0] == "push" else real(root, *cmd, **kw)
+    )
+    answer = world.land()
+    assert answer["error"].startswith("push_unconfirmed: ") and answer["pushed"] is False
+
+
+class Killed(BaseException):
+    pass
+
+
+def test_killed_before_the_merge_it_starts_over(world, monkeypatch):
+    def killed(*_args):
+        raise Killed
+
+    monkeypatch.setattr(module, "failure", killed)
+    with pytest.raises(Killed):
+        world.land()
+    monkeypatch.undo()
+    assert landings(world.orders)[0].state == "created"
+    assert next_result(world.root, "shop", {}, orders_dir=world.orders, runner=world) == {
+        "ok": True,
+        "target": "dev",
+        "step": "merge",
+    }, "nobody is waited for"
+
+
+def test_a_landing_left_open_before_its_merge_is_closed_by_the_next_one(world):
+    given = {"to_agent": "plan-land", "plan": "shop", "step": "land", "target": "dev"}
+    append("o-5", "created", "plan-land", {**given, "tip": world.tip()}, orders=world.orders)
+    assert world.land()["ok"] is True
+    assert [one.state for one in landings(world.orders)] == ["completed", "failed"]
+
+
+@pytest.mark.parametrize("step", ["close", "_remove", "_push"])
+def test_killed_behind_the_merge_it_goes_on_there(world, monkeypatch, step):
+    def killed(*_args):
+        raise Killed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(world if step == "close" else module.Lander, step, killed)
+        with pytest.raises(Killed):
+            world.land()
+    assert world.land()["ok"] is True
+    assert world.verbs() == [MERGE, REMOVE], "one merge, one removal"
+    assert [one.state for one in landings(world.orders)] == ["completed"]
+
+
+def test_what_came_to_the_target_after_the_merge_is_checked_before_the_push(world):
+    before = world.on_origin()
+    (world.bin / "break-remove").touch()
+    world.land()
+    (world.bin / "break-remove").unlink()
+    loose = world.on_target("app/by_hand.py", "x\n")
+    answer = world.land()
+    assert answer["error"].startswith("unchecked_commits: ") and world.on_origin() == before
+    assert steps(answer) == ["merged", "closed", "removed"]
+    assert answer["problems"][0]["commits"] == [loose]
+    assert world.land(approve=answer["tip"])["ok"] is True
+    assert world.on_origin() == world.tip("dev")
+
+
+def test_the_push_scans_the_target_once_more(world):
+    (world.bin / "break-remove").touch()
+    world.land()
+    (world.bin / "break-remove").unlink()
+    world.on_target("docs/x.md", f"{KEY}\n")
+    answer = world.land()
+    assert answer["error"].startswith("scan_findings: ") and answer["findings"]
+
+
+def test_two_landings_at_once_exclude_each_other(world):
+    with (world.orders.parent / "land.lock").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        assert world.land()["error"].startswith("land_running: ")
+    assert world.land()["ok"] is True
+
+
+# -- `plan next` and the board
+
+
+def test_next_says_land_until_origin_has_the_run(world):
+    def step(cfg):
+        answer = next_result(world.root, "shop", {}, orders_dir=world.orders, runner=world, cfg=cfg)
+        assert answer.pop("target") == "dev"
+        return answer
+
+    assert step(BOTH) == {"ok": True, "step": "merge"}
+    (world.bin / "break-remove").touch()
+    world.land()
+    assert step(BOTH) == step(MERGE_ONLY) == {"ok": True, "step": "land"}
+    assert step(LandSettings()) == step(None) == {"ok": True, "done": True}
+    (world.bin / "break-remove").unlink()
+    world.land(MERGE_ONLY)
+    assert step(MERGE_ONLY) == {"ok": True, "done": True}
+    assert step(BOTH) == {"ok": True, "step": "land"}
+    world.land()
+    assert step(BOTH) == {"ok": True, "done": True}
+
+
+def test_next_is_done_for_a_run_the_human_merged(world):
+    world.git("merge", "-q", "--ff-only", "plan/shop")
+    answer = next_result(world.root, "shop", {}, orders_dir=world.orders, runner=world, cfg=BOTH)
+    assert answer == {"ok": True, "target": "dev", "done": True}
+
+
+def test_next_is_done_once_a_human_pushed_a_landing_that_broke_off(world):
+    (world.bin / "break-remove").touch()
+    world.land()
+    world.to_origin("dev")
+    world.git("fetch", "-q", "origin")
+    answer = next_result(world.root, "shop", {}, orders_dir=world.orders, runner=world, cfg=BOTH)
+    assert answer == {"ok": True, "target": "dev", "done": True}
+
+
+def test_a_landing_that_broke_off_is_no_trouble_of_a_worker(world, monkeypatch):
+    given = {"to_agent": "plan-land", "plan": "shop", "step": "land", "tip": world.tip()}
+    append("o-5", "created", "plan-land", given, orders=world.orders)
+    monkeypatch.setattr("shutil.which", which_stub(True))
+    herdr = Herdr(runner=FakeProc(replies={("agent", "list"): {"result": {"agents": []}}}))
+    views = all_views(orders_dir=world.orders, herdr=herdr)
+    run = runs.read_runs(views, {}, root=world.root, runner=world).by_task["b-1"]
+    assert (run.target, run.trouble) == ("p", None)
+
+
+# -- the settings
+
+
+def test_the_vault_says_what_is_allowed(monkeypatch, tmp_path):
+    assert land_settings("shop") == LandSettings()
+    text = '[land.shop]\nmerge = true\npush = true\nprotect = ["a/**"]\n'
+    write_vault(monkeypatch, tmp_path, text)
+    assert land_settings("shop") == LandSettings(merge=True, push=True, protect=("a/**",))
+    assert land_settings("other") == LandSettings()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "land = 1",
+        "[land]\nshop = 1",
+        "[land.shop]\npush = true",
+        "[land.shop]\nmerge = 1",
+        "[land.shop]\nmerge = true\npush = 'yes'",
+        "[land.shop]\nprotect = 'x'",
+        "[land.shop]\nprotect = ['']",
+        "[land.shop]\nmerg = true",
+    ],
+)
+def test_a_wrong_table_is_an_error(monkeypatch, tmp_path, text):
+    write_vault(monkeypatch, tmp_path, text + "\n")
+    with pytest.raises(SettingsError, match="land"):
+        land_settings("shop")
+
+
+def test_the_repository_cannot_allow_itself_anything(tmp_path):
+    path = tmp_path / ".lean-ctx/lean-herdr/config.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text("[land.shop]\nmerge = true\n")
+    with pytest.raises(SettingsError, match="vault"):
+        settings_for("builder", project_settings(tmp_path))
+
+
+def test_workspace_check_names_a_wrong_table(world, monkeypatch, tmp_path):
+    write_vault(monkeypatch, tmp_path, "[land.repo]\npush = true\n")
+    path = world.root / ".lean-ctx/lean-herdr/config.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("")
+    errors = workspace_check(root=world.root, runner=FakeProc(default=""))["errors"]
+    assert any("push = true needs merge = true" in error for error in errors), errors
+
+
+# -- the command itself, from an installation that its own merge takes away
+
+
+@pytest.fixture
+def installed(world, tmp_path):
+    """`lean-herdr` as `uv tool install` leaves it: a package and a command of its own."""
+    tool = tmp_path / "tool"
+    shutil.copytree(landcopy.PACKAGE, tool / "lean_herdr")
+    (tool / "run.py").write_text(
+        f"import sys\nsys.path.insert(0, {str(tool)!r})\n"
+        "from lean_herdr.cli import main\nraise SystemExit(main())\n"
+    )
+    world.script(
+        tool / "bin/lean-herdr", f'#!/bin/sh\nexec "{sys.executable}" -I "{tool}/run.py" "$@"\n'
+    )
+    (world.bin / "lean-herdr").unlink()
+    outline = json.dumps(world(["lean-md", "outline"], input="clean").stdout)
+    world.script(world.bin / "lean-md", f"#!{sys.executable}\nprint({outline})\n")
+    herdr = json.dumps({"result": {"agents": []}})
+    world.script(world.bin / "herdr", f"#!/bin/sh\necho '{herdr}'\n")
+    vault = tmp_path / "vault/.lean-ctx/lean-herdr/config.toml"
+    vault.parent.mkdir(parents=True)
+    vault.write_text("[land.repo]\nwork = 'dev'\nmerge = true\npush = true\n")
+    machine = tmp_path / "xdg/lean-herdr/config.toml"
+    machine.parent.mkdir(parents=True)
+    machine.write_text(f'vault = "{tmp_path / "vault"}"\n')
+    return tool
+
+
+def call(world, tool, *argv):
+    env = {**os.environ, "PATH": f"{tool}/bin:{os.environ['PATH']}"}
+    cmd = [str(tool / "bin/lean-herdr"), "plan", *argv]
+    done = subprocess.run(cmd, cwd=world.root, env=env, capture_output=True, text=True, check=False)
+    assert done.returncode == 0 and done.stdout.count("\n") == 1, done
+    return json.loads(done.stdout)
+
+
+def lands_without_its_installation(world, tool):
+    answer = call(world, tool, "land", "shop")
+    assert answer["ok"] is True and answer["pushed"] is True, answer
+    assert not tool.exists(), "the merge took it away"
+    assert world.on_origin() == answer["tip"]
+    assert "plan/shop" in world.git("branch", "--list"), "main lacks it, so `wt remove` keeps it"
+    assert (answer["branch"], answer["branch_removed"]) == ("plan/shop", False)
+
+
+def snapshot(directory):
+    """Every file below a directory, with its time of change and its content."""
+    files = (path for path in directory.rglob("*") if path.is_file())
+    return {str(path): (path.stat().st_mtime_ns, path.read_bytes()) for path in files}
+
+
+def test_it_outlives_the_installation_it_was_started_from(world, installed):
+    (world.bin / "after-merge").write_text(f"rm -r '{installed}'\n")
+    lands_without_its_installation(world, installed)
+
+
+@pytest.mark.integration
+def test_it_outlives_the_installation_under_the_real_wt(world, installed, tmp_path, monkeypatch):
+    """The same with worktrunk itself, whose hook runs in the background."""
+    real = Path.home() / ".config/worktrunk"
+    before = snapshot(real)
+    (world.bin / "wt").unlink()
+    (tmp_path / "home").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("NO_COLOR", "1")
+    hook = world.root / ".git/info/exclude"
+    hook.write_text(".config/\n")
+    gone = tmp_path / "gone"
+    command = f"rm -r '{installed}' && touch '{gone}'"
+    for root in (world.root, world.worktree):
+        world.script(root / ".config/wt.toml", f'[post-merge]\ngone = "{command}"\n')
+    # With a command awaiting approval, wt names the approvals file, too.
+    cmd = ["wt", "config", "show"]
+    shown = subprocess.run(cmd, cwd=world.root, capture_output=True, text=True, check=True).stdout
+    for name in ("config.toml", "approvals.toml"):
+        assert f"@ {tmp_path}/xdg/worktrunk/{name}" in shown, "never the real ~/.config"
+    pushes_to = Path(world.git("remote", "get-url", "--push", "origin"))
+    assert pushes_to.resolve().is_relative_to(tmp_path.resolve()), "never to a real remote"
+    lands_without_its_installation(world, installed)
+    pushed = world.origin / "refs/heads/dev"
+    assert gone.stat().st_mtime_ns < pushed.stat().st_mtime_ns, "gone before the push"
+    assert snapshot(real) == before, "nothing was written to the real config of wt"
+
+
+def test_nothing_of_the_copy_reaches_the_tests_the_merge_starts(world, installed):
+    """A PYTHONPATH in there would make them test the copy and not the branch."""
+    seen = world.bin / "seen"
+    (world.bin / "after-merge").write_text(f"env > '{seen}'\n")
+    call(world, installed, "land", "shop")
+    assert "PYTHONPATH" not in seen.read_text() and "lean-herdr-land-" not in seen.read_text()
+
+
+def test_a_copy_that_dies_is_still_one_json_line(monkeypatch, capsys):
+    monkeypatch.setattr(landcopy, "_LAUNCHER", "raise SystemExit('no {copy!r}')")
+    assert main(["land", "shop"]) == 0
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["ok"] is False and answer["error"].startswith("plan_crashed: ")
+
+
+@pytest.mark.parametrize(
+    ("argv", "says"),
+    [
+        (["land"], "needs a slug"),
+        (["land", "shop", "--spec", "x"], "--spec"),
+        (["next", "shop", "--approve", "abc1234"], "--approve"),
+    ],
+)
+def test_wrong_arguments_are_answered_without_a_copy(monkeypatch, capsys, argv, says):
+    monkeypatch.setattr(landcopy, "rerun", lambda _argv: pytest.fail("copied"))
+    main(argv)
+    assert says in json.loads(capsys.readouterr().out)["error"]

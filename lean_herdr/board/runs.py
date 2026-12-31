@@ -16,7 +16,7 @@ from typing import Any
 from lean_herdr.board.columns import ACCEPTANCE, DONE, PREPUSH, WORKING, Run
 from lean_herdr.board.overview import OrderView
 from lean_herdr.board.texts import clean, texts
-from lean_herdr.orders.orders import PLAN_SLUG_RE
+from lean_herdr.orders.orders import LAND, PLAN_SLUG_RE
 from lean_herdr.plan.landcfg import land_settings
 from lean_herdr.plan.plan import plan_path, run_git, show, spec_tasks
 from lean_herdr.plan.plancmd import next_answer
@@ -125,6 +125,8 @@ def read_run(
         pushed = remote and show(root, remote, plan_path(slug), runner=runner) is not None
         target, phase = (DONE, words["pushed"]) if pushed else (ACCEPTANCE, words["merged"])
         return Run(slug, target, phase, remote=remote is not None, into=answer["target"])
+    # A landing has no agent that could be gone; `plan land` says itself what went wrong.
+    views = [view for view in views if view.order.step != LAND]
     question = next((q for q in map(question_of, reversed(views)) if q is not None), None)
     trouble = next((t for v in reversed(views) if v.order.is_open and (t := trouble_of(v))), None)
     if trouble is None and answer.get("escalate"):

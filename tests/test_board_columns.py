@@ -329,3 +329,19 @@ def test_a_run_that_gives_no_answer_leaves_its_cards_alone():
     before = board.text
     assert board.settle(unknown={"b-1"}) == [] and board.text == before
     assert board.settle({"b-1": run(PREPUSH)}) == [] and board.text == before
+
+
+def test_a_task_the_human_accepts_stays_in_acceptance_after_the_push():
+    by_hand = WORDS["todo"]["by_hand"]
+    board = Board(card(PREPUSH, "b-1", by_hand))
+    board.settle({"b-1": run(PREPUSH)})
+    assert board.settle({"b-1": run(DONE)}) == [("b-1", PREPUSH, ACCEPTANCE, SELF)]
+    assert board.settle({"b-1": run(DONE)}) == [], "and it is not sent back either"
+    board.drag(DONE)
+    assert board.settle({"b-1": run(DONE)}) == [("b-1", ACCEPTANCE, DONE, HAND)]
+
+
+def test_the_line_counts_for_its_own_task_alone():
+    by_hand = WORDS["todo"]["by_hand"]
+    cards = Todo(card(OPEN, "b-1", by_hand) + card(OPEN, "b-2", "x")).cards
+    assert (cards["b-1"].by_hand, cards["b-2"].by_hand) == (True, False)

@@ -60,6 +60,8 @@ class Card:
     #: What stands behind the prefix of "done when", and behind that of a dropped task.
     done_when: str
     dropped: str
+    #: The human accepts this one: the push alone does not make it done.
+    by_hand: bool
     #: The day it was done, if the line says so.
     completion: str | None
     #: The task's own line, and the first line behind everything indented below it.
@@ -147,6 +149,10 @@ class Todo:
             depends=tuple(filter(None, re.split(r"[,\s]+", depends[1]))) if depends else (),
             done_when=self._behind(words["done_when"], start + 1, end),
             dropped=self._behind(words["dropped"], start + 1, end),
+            by_hand=any(
+                line.strip().startswith(f"- {words['by_hand']}")
+                for line in self._lines[start + 1 : end]
+            ),
             completion=completion[1] if completion else None,
             start=start,
             end=end,

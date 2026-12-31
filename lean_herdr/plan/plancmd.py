@@ -1,4 +1,4 @@
-"""`lean-herdr plan check | next | show | adopt | brief` -- a plan run as the orchestrator and its workers see it.
+"""`lean-herdr plan check | next | show | adopt | land | brief` -- a plan run as the orchestrator and its workers see it.
 
 One JSON line with `ok`, exit ALWAYS 0, like `dispatch` and `report`: the orchestrator reads
 `ok`, not the exit code. What comes next is `planrun`'s decision; this module reads the log,
@@ -23,10 +23,11 @@ from lean_herdr.adapters.bus import BusError, canonical_root
 from lean_herdr.adapters.worktree import find_worktree
 from lean_herdr.orders.ordercmd import refreshed, written
 from lean_herdr.orders.orderlog import OrderLogError, read_events, state_dir
-from lean_herdr.orders.orders import PLAN_SLUG_RE, Order, fold
+from lean_herdr.orders.orders import LAND, PLAN_SLUG_RE, Order, fold
 from lean_herdr.orders.report import order_text
+from lean_herdr.plan import landcopy
 from lean_herdr.plan.adopt import adopt, plan_changed
-from lean_herdr.plan.landcfg import land_settings
+from lean_herdr.plan.landcfg import LandSettings, land_settings
 from lean_herdr.plan.plan import (
     MAIN,
     Plan,
@@ -51,7 +52,7 @@ from lean_herdr.settings import (
 )
 from lean_herdr.workers.dispatch import UsageError, _Parser
 
-SUBCOMMANDS = ("check", "next", "show", "adopt", "brief")
+SUBCOMMANDS = ("check", "next", "show", "adopt", "land", "brief")
 
 #: One brief per step, rendered whole in the worker's worktree (spec section 4).
 BRIEFS_DIR = Path(".lean-ctx") / "lean-herdr" / "briefs"
@@ -386,10 +387,21 @@ def next_result(
     *,
     orders_dir: str | Path,
     runner: Any = subprocess.run,
+    cfg: LandSettings | None = None,
 ) -> dict[str, Any]:
-    """`plan next`: one step for the orchestrator (spec section 6.4)."""
+    """`plan next`: one step for the orchestrator (spec section 6.4).
+
+    A merged run is done for the board. Here it is not while `plan land` has a step left.
+    """
     orders = plan_orders(slug, orders_dir=orders_dir)
-    return next_answer(root, slug, data, orders, runner=runner)[0]
+    answer = next_answer(root, slug, data, orders, runner=runner)[0]
+    if answer.get("done") and cfg is not None:
+        # On the call: land imports this module.
+        from lean_herdr.plan.land import pending
+
+        if pending(root, slug, cfg, orders_dir):
+            return {"ok": True, "target": answer["target"], "step": LAND}
+    return answer
 
 
 def show_result(
@@ -432,6 +444,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="the plan: docs/lean-md/plans/<slug>.lmd.md on plan/<slug>",
     )
     p.add_argument("--task", default=None, help="brief: the order id")
+    p.add_argument("--approve", default=None, help="land, the human alone: the approved commit")
     p.add_argument("--spec", default=None, help="adopt: the spec of the plan")
     return p
 
@@ -439,6 +452,8 @@ def build_parser() -> argparse.ArgumentParser:
 def missing_flags(args: argparse.Namespace) -> str | None:
     if args.spec is not None and args.command != "adopt":
         return f"{args.command} does not take --spec"
+    if args.approve is not None and args.command != "land":
+        return f"{args.command} does not take --approve"
     if args.command == "brief":
         if args.slug is not None:
             return "brief takes --task, not a slug"
@@ -469,7 +484,14 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
         merged = of_run(orders, land_settings(root.name)).merged_in
         return check_result(root, args.slug, data, merged=merged)
     if args.command == "next":
-        result = next_result(root, args.slug, data, orders_dir=state_dir(root))
+        cfg = land_settings(root.name)
+        result = next_result(root, args.slug, data, orders_dir=state_dir(root), cfg=cfg)
+        return refreshed(result, root=root, only=args.slug)
+    if args.command == "land":
+        from lean_herdr.plan.land import land
+
+        cfg, orders_dir = land_settings(root.name), state_dir(root)
+        result = land(root, args.slug, cfg, data, approve=args.approve, orders_dir=orders_dir)
         return refreshed(result, root=root, only=args.slug)
     if args.command == "adopt":
         orders_dir = state_dir(root)
@@ -480,7 +502,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """`check`, `next`, `show`, `adopt`: one JSON line on stdout, exit ALWAYS 0. `brief`: see brief_main."""
+    """`check`, `next`, `show`, `adopt`, `land`: one JSON line on stdout, exit ALWAYS 0. `brief`: see brief_main."""
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments[:1] == ["brief"]:
         return brief_main(arguments)
@@ -490,6 +512,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "brief":
             raise UsageError("brief comes first: lean-herdr plan brief --task o-…")
         complaint = missing_flags(args)
+        if args.command == "land" and not complaint and landcopy.BIN is None:
+            return landcopy.rerun(arguments)
         result = {"ok": False, "error": f"usage_error: {complaint}"} if complaint else _run(args)
     except UsageError as exc:
         result = {"ok": False, "error": f"usage_error: {exc}"}

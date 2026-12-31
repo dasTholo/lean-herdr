@@ -62,8 +62,18 @@ PROHIBITIONS = [
     ),
     (
         "orchestrator.md",
-        "You do not push.",
-        "non-goal: no push by the orchestrator",
+        "You push only through `lean-herdr plan land`",
+        "e-7: the checked landing is the orchestrator's one way to push",
+    ),
+    (
+        "orchestrator.md",
+        "They give it themselves with `--approve`; you never pass that option.",
+        "e-7: what checks a run changes on the human's word alone",
+    ),
+    (
+        "orchestrator.md",
+        "Repair nothing: you commit nothing, close nothing, remove nothing",
+        "e-7: a landing that stops is the human's to look at",
     ),
     (
         "orchestrator.md",
@@ -92,7 +102,7 @@ PROHIBITIONS = [
     ),
     (
         "orchestrator.md",
-        "Teardown for a plan -- no squash.",
+        "No squash: every task commit passed its own review and stays.",
         "D11: the task commits stay; each one passed its own review",
     ),
     (
@@ -439,19 +449,12 @@ def test_the_orchestrator_dispatches_by_work_and_names_no_role():
             "wt -C <repo_root> remove <branch> --yes",
             id="single task",
         ),
-        pytest.param(
-            "**Teardown for a plan -- no squash.**",
-            "## Termination",
-            "lean-herdr dispatch close --worktree plan/<slug>",
-            "wt -C <repo_root> remove plan/<slug> --yes",
-            id="plan",
-        ),
     ],
 )
 def test_the_teardown_merges_with_the_panes_standing_and_removes_after_closing_them(
     start, end, close, remove
 ):
-    """A 3.4: merge with `--no-remove`, `dispatch close`, only then `wt remove` -- in both."""
+    """A 3.4: merge with `--no-remove`, `dispatch close`, only then `wt remove` -- `plan land` does the same."""
     section = _normalized("orchestrator.md").split(start, 1)[1].split(end, 1)[0]
     merge = section.index("wt -C <path> merge <target> --yes --no-commit --no-remove")
     assert merge < section.index(close) < section.index(remove), section

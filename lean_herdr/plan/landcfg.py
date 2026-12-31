@@ -1,4 +1,4 @@
-"""`[land.<repo>]` in the vault's config.toml: the branches of a repository.
+"""`[land.<repo>]` in the vault's config.toml: the branches of a repository, and what `plan land` may do.
 
 In the vault and nowhere else: a run could write the repository's own file.
 """
@@ -10,7 +10,7 @@ from typing import Any
 
 from lean_herdr.settings import SettingsError, vault_tables
 
-KEYS = ("main", "work")
+KEYS = ("main", "merge", "protect", "push", "work")
 
 
 @dataclass(frozen=True)
@@ -18,6 +18,10 @@ class LandSettings:
     #: Where finished runs are merged to, and the branch a release goes to.
     work: str = "main"
     main: str = "main"
+    merge: bool = False
+    push: bool = False
+    #: Path patterns on top of `land.PROTECTED`.
+    protect: tuple[str, ...] = ()
 
 
 def _table(repo: str) -> tuple[str, dict[str, Any]]:
@@ -45,4 +49,12 @@ def land_settings(repo: str) -> LandSettings:
     for key, name in names.items():
         if not isinstance(name, str) or not name or name.startswith("-") or name.split() != [name]:
             raise SettingsError(f"{where}: {key} = {name!r} is no branch")
-    return LandSettings(**names)
+    merge, push = table.get("merge", False), table.get("push", False)
+    protect = table.get("protect", [])
+    if not isinstance(merge, bool) or not isinstance(push, bool):
+        raise SettingsError(f"{where}: merge and push are true or false")
+    if not isinstance(protect, list) or not all(isinstance(p, str) and p for p in protect):
+        raise SettingsError(f"{where}: protect is not a list of path patterns")
+    if push and not merge:
+        raise SettingsError(f"{where}: push = true needs merge = true")
+    return LandSettings(**names, merge=merge, push=push, protect=tuple(protect))

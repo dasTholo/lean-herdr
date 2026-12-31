@@ -46,6 +46,8 @@ NOTE_KIND = "note"
 
 #: The four steps of a plan run an order can belong to (`dispatch order --step`).
 PLAN_STEPS = ("plan", "plan-review", "implement", "review")
+#: The step of the order `plan land` writes. No worker gets one, so `dispatch` takes none.
+LAND = "land"
 
 #: A plan slug. `plan/<slug>` is the branch, and the longest agent name built on it,
 #: `plan-reviewer-plan-<slug>`, has to stay within herdr's 32 characters -- hence the

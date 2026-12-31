@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from lean_herdr.orders.orders import PLAN_TASK_RE, Order, message_from
+from lean_herdr.orders.orders import LAND, PLAN_TASK_RE, Order, message_from
 from lean_herdr.plan.plan import Plan
 from lean_herdr.workers.awaiting import verdict
 
@@ -183,7 +183,8 @@ def next_step(
     """
     if merged:
         return {"done": True}
-    waiting = [o for o in orders if o.is_open]
+    # A landing that broke off waits for no worker: `plan land` itself goes on with it.
+    waiting = [o for o in orders if o.is_open and o.step != LAND]
     if waiting:
         order = waiting[-1]
         answer = {

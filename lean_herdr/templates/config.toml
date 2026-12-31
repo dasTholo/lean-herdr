@@ -106,6 +106,11 @@
 # [workspace]
 # label = "{repo}"     # herdr workspace label; {repo} = directory name, optional
 
+# What `lean-herdr plan land` may do stands in the vault's config.toml alone, under
+# [land.<repo>] (README, Landing a plan). No agent pushes `main`, even where it is
+# the work branch: with push = true its landing then stops before the merge with
+# needs_release, with push = false it merges as usual.
+
 # [await] decides when `lean-herdr dispatch --await` without `--timeout-ms`
 # stops waiting; the limit reached first ends it. The answer is then `no_reply`
 # with `reason`: `silent` or `max_wait`. Every new event in the order starts the

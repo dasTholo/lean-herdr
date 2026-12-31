@@ -65,6 +65,7 @@
         {"action": "shell", "resource": "lean-herdr plan next *", "effect": "allow"},
         {"action": "shell", "resource": "lean-herdr plan show *", "effect": "allow"},
         {"action": "shell", "resource": "lean-herdr plan check *", "effect": "allow"},
+        {"action": "shell", "resource": "lean-herdr plan land *", "effect": "allow"},
         {"action": "shell", "resource": "lean-herdr overview *", "effect": "allow"},
         {"action": "shell", "resource": "lean-herdr board list *", "effect": "allow"},
         {"action": "shell", "resource": "lean-herdr board show *", "effect": "allow"},
@@ -78,6 +79,7 @@
         {"action": "shell", "resource": "git status*", "effect": "allow"},
         {"action": "shell", "resource": "git log*", "effect": "allow"},
         {"action": "shell", "resource": "lean-herdr plan adopt *", "effect": "deny"},
+        {"action": "shell", "resource": "lean-herdr plan land *--a*", "effect": "deny"},
         {"action": "external_directory", "resource": "*", "effect": "deny"}
       ]
     },

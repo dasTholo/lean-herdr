@@ -7,13 +7,13 @@
     ".lean-ctx/lean-herdr/briefs/plan.lmd.md": "7b54e3b07a67cd35750b19ec49b2a80e10c3deb7da66cacee617819749c541aa",
     ".lean-ctx/lean-herdr/briefs/review.lmd.md": "7258375e7ad9e5c2ef7cd7953d2b74425a7a0f958c72c0ff4725658f5fc1ca8b",
     ".lean-ctx/lean-herdr/claude/builder.json": "515723c49b5f3f450b016fdf70f5ed41b3a3d9ca7849ffec82269834c1ffe946",
-    ".lean-ctx/lean-herdr/claude/orchestrator.json": "44a72a5bb56ceb343bdaa56f35b2c6acd0ae666024c07e83dc20d3855319f2b3",
+    ".lean-ctx/lean-herdr/claude/orchestrator.json": "dda8aef6402b2eb18b5b78c2a500dcf8a524a862994a30e5e6fba42db572e257",
     ".lean-ctx/lean-herdr/claude/plan-reviewer.json": "f89cc770c1b1fd11601992766240fd3d74ba82e9008534a20fe86fec4246fa42",
     ".lean-ctx/lean-herdr/claude/plan-writer.json": "dcabb6a18083f38b826ae639bed80cd43be2b77a1989fa76a5e143fd171acf31",
     ".lean-ctx/lean-herdr/claude/reviewer.json": "da7e28479cda44c227d8b32da81713f6d052b5b3c4ea91fb61cfdfb4ef4f6494",
     ".lean-ctx/lean-herdr/config.toml": "a00248aeb4239da213ce7a7fa78d3dc60f1119f59e690b6878d2037d49b9bbc3",
     ".lean-ctx/lean-herdr/roles/builder.md": "3f47e9a15fcf061e4d57bf28e22103c691aed9e0ab710f71bf0487d8c21c51c0",
-    ".lean-ctx/lean-herdr/roles/orchestrator.md": "8ca71551734b2fcb3d27972b4c1b19ebd92394a7d73324da90757c959c958d80",
+    ".lean-ctx/lean-herdr/roles/orchestrator.md": "3b900ffce09e8ee5b2a5ff96feba27b6b6b10c0242904c05a0d1cf7917b55bdd",
     ".lean-ctx/lean-herdr/roles/plan-reviewer.md": "a3899a73c8869ce1400a3bb08854795eba1839b131291eb52223bd9d23795018",
     ".lean-ctx/lean-herdr/roles/plan-writer.md": "1c44210f847759257c70f9df006e2f080ea4c9ecf68c0ec82a23673030539be3",
     ".lean-ctx/lean-herdr/roles/reviewer.md": "aa85fd2a917a36600dba6f0a5eda2f9764135b177c19b07da2606f46fe9f3dcc",
@@ -22,7 +22,7 @@
     ".lean-ctx/lean-md/herdr-recipes.lmd.md": "275a17c6012462b2046a6baff7d4276515971f550c90f3d9067ec37ad4ed6013",
     ".lean-ctx/lean-md/lang/python.lmd.md": "f5e1a2ca72e61abfa4a62d7915ddc5e7b92bf72c90007d9ae18603e1ac57ca88",
     ".opencode/plugins/lean-ctx-policy/index.js": "0cf7f68a31acc2012b7d6b5f23cf510f6d130a65031a6773c5e5b3c8b65606e9",
-    "opencode.jsonc": "2385aef96a640a1d0a2fee7e79c2e9c224309eff04ddff58aba8e82fc5cf3a24"
+    "opencode.jsonc": "b30b0b5fb99f03a6b3ad3f7ee9c2537e2c75365cf971979d260b4370670ebde8"
   },
   "values": {
     "lint": "uv run ruff check",

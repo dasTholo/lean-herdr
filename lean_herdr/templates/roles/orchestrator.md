@@ -217,7 +217,7 @@ you only notice in operation.
        the answer through another program.
        Of `herdr` you run `worktree list` and `workspace report-metadata`,
        nothing else; beyond that only `wt`, `git`, `lean-herdr dispatch` and
-       `lean-herdr plan next | show`.
+       `lean-herdr plan next | show | land`.
     3. wt -C <path> step squash --stage none --yes
     4. wt -C <path> merge <target> --yes --no-commit --no-remove
     5. lean-herdr dispatch close --worktree <branch>
@@ -253,7 +253,9 @@ the CURRENT worktree INTO X. You stand in the main checkout: without `-C` you
 drive the checked-out branch onto the feature branch — with exit 0 and without a warning.
 Never call `wt merge` with the source branch as its argument.
 
-You do not push. That stays a human gesture.
+You push only through `lean-herdr plan land`, which brings a finished plan to its target and to
+GitHub (below), and never to `main`. The merge of a single task stays here: its push is a human
+gesture.
 
 ## Plan mode
 
@@ -279,7 +281,8 @@ The loop is not polling — every turn of it waits inside `dispatch --await`.
     1  lean-herdr plan next <slug>
     2  done      -> lean-herdr dispatch remember --key lean-herdr/plan/<slug> --message "…"; stop and report
        escalate  -> escalation (below), with the `reason` from the answer
-       merge     -> teardown for a plan (below)
+       merge     -> landing (below)
+       land      -> landing (below): it merged, and a later step is still open
        await     -> only step c, with the `task_id` from the answer
        otherwise:
        a  lean-herdr dispatch --work <work> --worktree plan/<slug> [--spec <path>]
@@ -313,17 +316,30 @@ The loop is not polling — every turn of it waits inside `dispatch --await`.
   worst one review round too many, never an error.
 - `lean-herdr plan show <slug>` lists every task with its state, for your report.
 
-**Teardown for a plan -- no squash.** Every task commit passed its own review and stays:
+**Landing a plan -- one command.** No squash: every task commit passed its own review and stays.
 
-    1. herdr worktree list --cwd <repo_root> -> `path` of plan/<slug>
-    2. wt -C <path> merge <target> --yes --no-commit --no-remove
-    3. lean-herdr dispatch close --worktree plan/<slug>
-    4. wt -C <repo_root> remove plan/<slug> --yes
+    lean-herdr plan land <slug>
 
-Escalate as for a single task — with the `reason` from `plan next`, on a failed gate, and on
-`Cannot merge with --no-commit`. A failed step 2, 3 or 4 is handled like a failed step 4, 5 or
-6 of a single task: nothing closed and nothing removed after a failed merge, no `wt remove`
-after a failed close, never `--force`.
+It checks every condition, merges, closes the panes, removes the worktree and pushes, as far as the
+human allowed it in the vault. You do none of these steps yourself for a plan, before or after it.
+The merge and the push run the project's tests, so it takes minutes. Under Claude Code start it with
+`run_in_background=true`, like a wait. Under opencode the tool may hand back a job instead of the
+answer: ask for that job with `background_action=status` and its `job_id` until it has ended.
+
+- `ok: true`: back to step 1.
+- `ok: false`: escalate with `error`, the codes in `problems`, and which of `merged`, `closed`,
+  `removed` and `pushed` are true. Repair nothing: you commit nothing, close nothing, remove nothing,
+  and you do not merge by hand. Once the human has settled it, the same command goes on at the first
+  open step.
+- `land_off`: the human has not allowed it for this repository. Report that the plan is ready to
+  merge, and stop.
+- `needs_release`: the run is finished and its target is the main branch, which only the human's
+  release reaches. Report that, and stop. When the answer says `merged` -- it merged while
+  `push = false` -- only the push is left: report that the human runs `lean-herdr plan land <slug>`.
+- `protected_paths` and `unchecked_commits` need the human's word on the commit in `approve`. They
+  give it themselves with `--approve`; you never pass that option.
+
+Escalate as for a single task otherwise, with the `reason` from `plan next`.
 
 ## Termination — no polling
 
@@ -349,7 +365,8 @@ useful ones. The history is in the order log; it does not belong here.
 Escalate on: twice `reject`, `agent_error` (no retry — a 401 is a 401 the
 second time too), `agent_blocked`, `agent_gone`, a `no_reply` that ends the
 waiting, a failed `pre-merge` hook, a failed `wt step squash`,
-`✗ Cannot merge with --no-commit`, and a failed `lean-herdr dispatch close`.
+`✗ Cannot merge with --no-commit`, a failed `lean-herdr dispatch close`, and a `lean-herdr plan land`
+that answers `ok: false`.
 
 `agent_blocked` means a dialog waits in a worker's pane -- a permission, a
 trust question, a login. `dialog` carries its screen text: put it into the
@@ -427,7 +444,8 @@ task to `done` only when the human says so in as many words. `ent-` tasks are th
 decisions.
 
 A moved card approves nothing: the human approves a merge, a push and every `ent-` decision in the
-chat or in your terminal.
+chat or in your terminal. For finished plans `[land.<repo>]` in the vault's config is their word, and
+`plan land` reads it.
 
 ## Language
 

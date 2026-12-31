@@ -707,6 +707,7 @@ CLAUDE_ORCHESTRATOR_ALLOW = [
     "Bash(lean-herdr plan next:*)",
     "Bash(lean-herdr plan show:*)",
     "Bash(lean-herdr plan check:*)",
+    "Bash(lean-herdr plan land:*)",
     "Bash(lean-herdr overview:*)",
     "Bash(lean-herdr board list:*)",
     "Bash(lean-herdr board show:*)",

@@ -5,6 +5,8 @@
 [todo]
 done_when = "Fertig, wenn:"
 dropped = "Verworfen:"
+# A task with this line stays in acceptance after the push, until the human moves it.
+by_hand = "Abnahme: von Hand"
 
 # The board's columns. `board move` takes these names.
 [columns]

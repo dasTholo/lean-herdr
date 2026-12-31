@@ -95,6 +95,8 @@ In a clone without pre-commit the same two lines are `.git/hooks/pre-push` itsel
 scans every commit `origin` has on no branch yet. It refuses a branch `plan/*`, a tag, a deletion and
 an overwrite; started by an agent of lean-herdr it refuses `main`, too.
 
+`lean-herdr plan land` pushes only while this hook is there (`hook_missing`).
+
 Try both on a throwaway branch with an invented key, against an `origin` that is a bare repository
 in a temporary directory.
 

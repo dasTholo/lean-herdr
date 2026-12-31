@@ -20,6 +20,7 @@
       "Bash(lean-herdr plan next:*)",
       "Bash(lean-herdr plan show:*)",
       "Bash(lean-herdr plan check:*)",
+      "Bash(lean-herdr plan land:*)",
       "Bash(lean-herdr overview:*)",
       "Bash(lean-herdr board list:*)",
       "Bash(lean-herdr board show:*)",
@@ -43,6 +44,7 @@
       "Bash(herdr agent:*)",
       "Bash(herdr pane:*)",
       "Bash(git push:*)",
+      "Bash(wt step push:*)",
       "Bash(lean-herdr plan adopt:*)"
     ]
   }

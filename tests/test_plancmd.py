@@ -140,6 +140,7 @@ def order(
     done=None,
     message="",
     plan=SLUG,
+    target=None,
 ):
     """One order in the log, as `dispatch order` and `report` write it.
 
@@ -149,7 +150,12 @@ def order(
     created = {"to_agent": WORKER, "description": f"{step} of plan {plan}"}
     if plan is not None:
         created.update(plan=plan, step=step)
-    for key, value in (("plan_task", task), ("spec", spec), ("after", after)):
+    for key, value in (
+        ("plan_task", task),
+        ("spec", spec),
+        ("after", after),
+        ("target", target),
+    ):
         if value is not None:
             created[key] = value
     append(task_id, "created", "orch", created, orders=orders)

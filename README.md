@@ -63,9 +63,9 @@ A spec becomes a plan, and the plan runs task by task, serially, on one branch `
 3. `plan-review`: the plan reviewer rules on it.
 4. Per task: `implement` on the work its `route` names, then `review` of exactly that task's
    change -- `wt step diff` from the head the task started on.
-5. A review of the whole branch, then the merge into the run's target, without a squash: every task
-   commit passed its own review. The teardown keeps the same order: merge, close the
-   branch's panes, remove the worktree.
+5. A review of the whole branch, then `lean-herdr plan land <slug>`: the merge into the run's target
+   without a squash, since every task commit passed its own review, then the branch's panes, the
+   worktree and the push, as far as you allow it. See [Landing a plan](#landing-a-plan).
 
 `lean-herdr plan next <slug>` names each step from the order log, so the orchestrator counts
 nothing. Two failed checks or two rejections in a row end in an escalation. Every worker
@@ -117,6 +117,57 @@ lacks it, the first `plan brief` puts it into the worktree and the run commits i
 
 Every order names the branch, the target and the worktree to its worker. `dispatch`, `plan next`,
 `overview` and `board list` answer the target, too. An order without a plan has the target `work`.
+
+### Landing a plan
+
+    lean-herdr plan land <slug> [--approve <commit>]
+
+The orchestrator runs it once `plan next` answers `merge`. What it may do stands in the same table:
+
+    [land.<repo>]
+    merge = true
+    push = true                  # needs merge = true
+    protect = ["deploy/**"]      # beside the built-in protected paths
+
+No agent pushes `main`, even where `work` is `main`, too: with `push = true` its landing then stops before
+the merge with `needs_release`, with `push = false` it merges as usual. When you allow the push only after
+such a merge, the agent's next call stops before the push with the same code; run `plan land` yourself.
+
+Without the table, or without `merge = true`, the answer is `land_off` and the plan waits for your merge.
+
+All conditions are checked before the merge, and `problems` names every one that fails. `<target>` is
+the run's:
+
+| Code when it fails | Condition |
+|---|---|
+| `needs_release` | the target is not `main`, unless `work` is `main`, too, and no agent would push it |
+| `not_ready` | `plan next` answers `merge` |
+| `unreviewed_commits` | the review of the whole branch began and ended on exactly this commit; a rebase onto a newer target counts as the same while every commit's change, its surrounding lines included, stays the same |
+| `no_worktree`, `dirty_worktree` | the branch is checked out, without changes and without new files git does not ignore |
+| `scan_findings` | [`lean-herdr scan`](#keys-and-private-words) finds nothing in the run's commits |
+| `protected_paths` | no commit changes a check, a right or a role prompt, and none exempts a line from the scan |
+| `hook_missing` | git's `pre-push` hook runs `lean-herdr scan --push` (with `push` alone) |
+| `remote_ahead` | the target contains `origin/<target>` after a fetch (with `push` alone) |
+| `unchecked_commits` | every commit of the target that `origin/<target>` lacks came through `plan land`, or changes only `docs/**` and `*.md` outside the protected paths; without an `origin/<target>` the distance to `origin/<main>` counts (with `push` alone) |
+| `check_broken` | a check ran to its end |
+
+Protected are `.config/wt.toml`, `.pre-commit-config.yaml`, `pyproject.toml`, `.claude/**`,
+`.opencode/**`, `opencode.jsonc`, `.lean-ctx/**`, `.github/**`, `lean_herdr/templates/**`, the code of
+`plan land`, the scan and the guard, and `protect`.
+
+`--approve <commit>` is yours alone: an agent that passes it gets `human_only`, and nothing happens. It
+lifts `protected_paths` and `unchecked_commits`, for the branch standing on exactly this commit and for
+what lay on the target at that moment, and goes on with the landing. The order log keeps it.
+
+Then it merges with `wt merge`, whose gates run as always, closes the panes, removes the worktree,
+scans every commit origin lacks once more and pushes the target. When a step fails after the merge, the
+answer says which of `merged`, `closed`, `removed` and `pushed` are done. The same command goes on at
+the first open step and never merges twice; until then `plan next` answers `land`. The merge may
+reinstall lean-herdr itself, so the command works from a copy of its own package.
+
+`removed` means the worktree; the answer names the branch apart, as `branch`, with `branch_removed`.
+`plan land` deletes no branch itself. `wt remove` deletes one only once the repository's default branch
+has its changes, so after a landing on `dev` the branch `plan/<slug>` stays until you delete it.
 
 ### Dialogs in worker panes
 
@@ -269,6 +320,7 @@ report still succeeds. A plan run reads them:
     lean-herdr plan next <slug>           # the next step, one JSON line
     lean-herdr plan show <slug>           # every task with its state, rounds and orders
     lean-herdr plan adopt <slug> --spec <path>   # yours alone: approve a finished plan
+    lean-herdr plan land <slug>           # merge, close, remove, push; --approve is yours alone
     lean-herdr plan brief --task o-…      # plain text: what a worker works from
 
 The state of every order at once, a damaged one beside the others, is one JSON line. It writes
@@ -412,6 +464,9 @@ backticks or double quotes is only quoted and counts for neither; single quotes 
 `lean_herdr/templates/notes/de.toml` holds the German words of all this: the titles of the columns,
 which `board move` takes as well (`[columns]`), and how the done-when line and the line with the
 reason start (`[todo]`).
+
+A task with the line `[todo].by_hand` below it, as an item of its list, stays in `acceptance` after the
+push, until you move it to `done`.
 
 `origin/main` is read as this machine knows it, without the network. `main` is here the
 branch `[land.<repo>]` names. Your push is the acceptance: the next pass moves the card to `done` and dates it. In a repository without an `origin/main` you move it
@@ -696,9 +751,9 @@ same three -- the task reviewer keeps the reading lint and format forms and
 runs the done-bar itself, `plan-reviewer.json` takes them back too;
 `orchestrator.json` takes back the editors, lean-ctx's three write tools and
 its `ctx_execute`, which runs arbitrary code, and denies `herdr agent`,
-`herdr pane` and `git push` -- the orchestrator sends no key into a worker's
-pane, and pushing stays with you. It grants the commands of its job:
-`lean-herdr dispatch`, `lean-herdr plan next`, `show` and `check`, `lean-herdr overview`,
+`herdr pane`, `git push` and `wt step push` -- the orchestrator sends no key into a worker's
+pane, and it pushes through `lean-herdr plan land` alone. It grants the commands of its job:
+`lean-herdr dispatch`, `lean-herdr plan next`, `show`, `check` and `land`, `lean-herdr overview`,
 `lean-herdr board list`, `show`, `move` and `add`,
 `herdr worktree list`, `herdr workspace report-metadata`, `wt`, `git status`,
 `git log` and lean-ctx's other tools.
@@ -895,7 +950,8 @@ this machine. Two files:
     kind  = "claude"
     model = "sonnet"
 
-`[board.<repo>]` is described under [The board in the vault](#the-board-in-the-vault). A role takes
+`[board.<repo>]` is described under [The board in the vault](#the-board-in-the-vault), `[land.<repo>]`
+under [Landing a plan](#landing-a-plan). A role takes
 `kind`, `model`, `effort`, `profile` and `shares_reviewed_model` from there; any other key is
 `config_error`. So is a vault that is named but whose file is missing or broken, and
 then nothing starts. While the vault cannot be read, `dispatch` answers `config_error`
