@@ -49,6 +49,7 @@ Safety, for every implementer and every reviewer:
 
 - The target branch is `dev`. `main` is not touched. Nobody pushes to GitHub, nobody merges, nobody uses
   `--force`. The tests push only to a local repository in a temporary directory.
+- No builder and no script skips a git hook: no `--no-verify`, no `SKIP=`, no other `core.hooksPath`.
 - Nobody runs `lean-herdr workspace up` by hand.
 - Nobody but lean-herdr itself writes into the Obsidian vault; workers do not open it, and nobody moves a
   card by hand. The tests write to a vault in a temporary directory only. Do not run
@@ -74,7 +75,7 @@ From the spec:
   else is English. This plan changes no German text.
 - No file under `lean_herdr/` goes above 800 production lines, 600 is the target (blank, comment and
   docstring lines do not count). Measured with the code below:
-  `plan/land.py` 569, `plan/plancmd.py` 470, `plan/plan.py` 380, `board/board.py` 380, `plan/release.py` 372.
+  `plan/land.py` 574, `plan/plancmd.py` 470, `plan/plan.py` 380, `board/board.py` 380, `plan/release.py` 372.
   Nobody has to measure again unless the code differs from the one below.
 - Every point has a test that fails without the change, except pure texts and points that only add a test.
 
@@ -2238,8 +2239,12 @@ Decisions:
     with `push = false` and for a landing that failed as well. The push itself takes the commit it checked.
   - A document committed on the target behind that end is an ordinary commit and exempt, as before.
   - The log could not tell the two apart. So the event that ends a landing's order now carries `end`, the
-    commit the target stood on. An order without it (still open, or older than this change) counts as
-    running until origin has the landing.
+    commit the target stood on. An order without it (merged with steps still open, or older than this
+    change) counts as running until origin has the landing.
+  - A landing killed before its merge could not write its end. The next `plan land`, of whatever run,
+    writes it before its checks: the order ends as failed, and `end` is where that order's own target
+    stands then. So a document committed between the kill and that call waits as well; one behind the call
+    is exempt. A landing that merged stays open, its own run goes on with it.
   - `--approve` lifts it, as it lifts every other `unchecked_commits`.
   - One gap stays: a landing that stops at its rebase has no order yet, so a document of these seconds is
     an ordinary one for the next call.
@@ -2325,7 +2330,7 @@ Decisions:
 `tests/test_land.py`:
 
     diff --git a/tests/test_land.py b/tests/test_land.py
-    index af52ed7..d0786c6 100644
+    index af52ed7..38afdcb 100644
     --- a/tests/test_land.py
     +++ b/tests/test_land.py
     @@ -11,12 +11,13 @@ from pathlib import Path
@@ -2353,7 +2358,7 @@ Decisions:
          assert answer["error"].startswith("scan_findings: ") and answer["findings"]
      
      
-    @@ -552,6 +553,186 @@ def test_two_landings_at_once_exclude_each_other(world):
+    @@ -552,6 +553,204 @@ def test_two_landings_at_once_exclude_each_other(world):
          assert world.land()["ok"] is True
      
      
@@ -2401,6 +2406,24 @@ Decisions:
     +    world.to_origin("dev")
     +    world.on_target("docs/later.md", "x\n")
     +    assert world.land()["ok"] is True, "origin has that landing, so nothing waits any more"
+    +
+    +
+    +def test_what_came_during_a_landing_killed_before_its_merge_waits(world):
+    +    """The landing of another run: the next call ends it, and that is where the line is drawn."""
+    +    given = {"to_agent": "plan-land", "plan": "other", "step": "land", "tip": world.tip()}
+    +    for task_id, target in (("o-5", "dev"), ("o-6", "main")):
+    +        onto = {"target": target, "base": world.tip(target)}
+    +        append(task_id, "created", "plan-land", {**given, **onto}, orders=world.orders)
+    +    assert world.tip("dev") == world.on_origin(), "origin has the base, but not the landing"
+    +    late = world.on_target("docs/late.md", "x\n")
+    +    answer = world.land()
+    +    assert codes(answer) == ["unchecked_commits"] and answer["problems"][0]["commits"] == [late]
+    +    ended = {one.id: (one.state, one.end) for one in landings(world.orders)}
+    +    assert ended == {"o-5": ("failed", late), "o-6": ("failed", world.tip("main"))}
+    +    world.on_target("docs/later.md", "x\n")
+    +    assert waiting(world) == [late], "the landing had ended before the other one"
+    +    assert codes(world.land()) == ["unchecked_commits"]
+    +    assert world.land(approve=world.tip())["ok"] is True
     +
     +
     +def waiting(world):
@@ -2540,7 +2563,7 @@ Decisions:
      # -- `plan next` and the board
      
      
-    @@ -708,6 +889,14 @@ def test_it_outlives_the_installation_under_the_real_wt(world, installed, tmp_pa
+    @@ -708,6 +907,14 @@ def test_it_outlives_the_installation_under_the_real_wt(world, installed, tmp_pa
          """The same with worktrunk itself, whose hook runs in the background."""
          real = Path.home() / ".config/worktrunk"
          before = snapshot(real)
@@ -2555,7 +2578,7 @@ Decisions:
          (world.bin / "wt").unlink()
          (tmp_path / "home").mkdir()
          monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    @@ -728,7 +917,6 @@ def test_it_outlives_the_installation_under_the_real_wt(world, installed, tmp_pa
+    @@ -728,7 +935,6 @@ def test_it_outlives_the_installation_under_the_real_wt(world, installed, tmp_pa
          lands_without_its_installation(world, installed)
          pushed = world.origin / "refs/heads/dev"
          assert gone.stat().st_mtime_ns < pushed.stat().st_mtime_ns, "gone before the push"
@@ -2563,7 +2586,7 @@ Decisions:
      
      
      def test_nothing_of_the_copy_reaches_the_tests_the_merge_starts(world, installed):
-    @@ -739,11 +927,22 @@ def test_nothing_of_the_copy_reaches_the_tests_the_merge_starts(world, installed
+    @@ -739,11 +945,22 @@ def test_nothing_of_the_copy_reaches_the_tests_the_merge_starts(world, installed
          assert "PYTHONPATH" not in seen.read_text() and "lean-herdr-land-" not in seen.read_text()
      
      
@@ -2866,7 +2889,7 @@ Decisions:
          repo, log = GitRepo(tmp_path / "repo"), tmp_path / "orders"
 
 Run `uv run pytest tests/test_dispatch.py tests/test_dispatch_await.py tests/test_land.py tests/test_plancmd.py tests/test_release.py tests/test_role_prohibitions.py tests/test_scan.py tests/test_target.py`.
-Expected: 24 failed, 591 passed, all twenty-four tests this step adds or changes. These pass already:
+Expected: 25 failed, 591 passed, all twenty-five tests this step adds or changes. These pass already:
 `test_a_document_committed_behind_a_landing_goes_along`, `test_a_broken_table_holds_the_push_of_an_agent`,
 `test_next_answers_a_broken_land_table_with_config_error` and the sentence `only the push is left: …`.
 
@@ -2991,7 +3014,7 @@ Expected: 24 failed, 591 passed, all twenty-four tests this step adds or changes
 `lean_herdr/plan/land.py`:
 
     diff --git a/lean_herdr/plan/land.py b/lean_herdr/plan/land.py
-    index 5b06162..80b4baa 100644
+    index 5b06162..70915db 100644
     --- a/lean_herdr/plan/land.py
     +++ b/lean_herdr/plan/land.py
     @@ -24,7 +24,14 @@ from lean_herdr.orders.orders import COMMIT_RE, LAND, RELEASE, Order, fold, mess
@@ -3010,16 +3033,17 @@ Expected: 24 failed, 591 passed, all twenty-four tests this step adds or changes
      from lean_herdr.plan.plancmd import next_answer
      from lean_herdr.plan.target import of_run, plan_orders
      from lean_herdr.safety.scan import (
-    @@ -66,7 +73,7 @@ PROTECTED = (
+    @@ -66,7 +73,8 @@ PROTECTED = (
          "lean_herdr/plan/target.py",
          "lean_herdr/safety/**",
      )
     -#: What may reach origin without a run, outside the protected paths.
-    +#: What may reach origin without a run, outside the protected paths and not behind a merge.
+    +#: What may reach origin without a run, outside the protected paths and not while a landing was
+    +#: running.
      DOCS = ("docs/**", "**/*.md")
      
      _HOOK_LINE = re.compile(r"^[^#\n]*\blean-herdr scan --push\b", re.MULTILINE)
-    @@ -96,6 +103,8 @@ class Landing:
+    @@ -96,6 +104,8 @@ class Landing:
          commits: tuple[str, ...]
          #: Up to this commit of the target the human vouched for what came through no landing.
          waived: str
@@ -3028,7 +3052,7 @@ Expected: 24 failed, 591 passed, all twenty-four tests this step adds or changes
      
      
      def landings(orders_dir: str | Path) -> list[Landing]:
-    @@ -116,6 +125,7 @@ def landings(orders_dir: str | Path) -> list[Landing]:
+    @@ -116,6 +126,7 @@ def landings(orders_dir: str | Path) -> list[Landing]:
                          str(given.get("base")),
                          tuple(given.get("commits") or ()),
                          str(given.get("waived") or ""),
@@ -3036,7 +3060,7 @@ Expected: 24 failed, 591 passed, all twenty-four tests this step adds or changes
                      )
                  )
          return found
-    @@ -141,6 +151,20 @@ def _merged(root: Path, slug: str, orders_dir: str | Path) -> Landing | None:
+    @@ -141,6 +152,20 @@ def _merged(root: Path, slug: str, orders_dir: str | Path) -> Landing | None:
          return None
      
      
@@ -3057,7 +3081,7 @@ Expected: 24 failed, 591 passed, all twenty-four tests this step adds or changes
      def pending(root: Path, slug: str, cfg: LandSettings, orders_dir: str | Path) -> bool:
          """Whether a run `plan land` merged still has a step ahead of it.
      
-    @@ -417,6 +441,25 @@ class Lander:
+    @@ -417,6 +442,25 @@ class Lander:
              why = hook_problem(self.root)
              return [problem("hook_missing", why)] if why else []
      
@@ -3083,7 +3107,7 @@ Expected: 24 failed, 591 passed, all twenty-four tests this step adds or changes
          def _origin(self, landing: Landing | None = None) -> list[dict[str, Any]]:
              """What a push of the target would take along beside this run."""
              fetch(self.root)
-    @@ -444,13 +487,17 @@ class Lander:
+    @@ -444,13 +488,17 @@ class Lander:
              vouched += [main] if main else []
              for commit in vouched:
                  landed |= set(_commits(self.root, there, commit))
@@ -3104,25 +3128,37 @@ Expected: 24 failed, 591 passed, all twenty-four tests this step adds or changes
                  )
              ]
              if not loose:
-    @@ -514,11 +561,15 @@ class Lander:
+    @@ -514,11 +562,25 @@ class Lander:
              if self.scan.findings:
                  raise LandError("scan_findings", "the scan finds something in the rebased commits")
      
-    +    def _end(self, task_id: str, kind: str, message: str) -> None:
-    +        """End a landing's order, and keep where the target stood then."""
-    +        said = {"message": message, "end": commit_of(self.root, HEADS + self.target)}
+    -    def _merge(self) -> Landing:
+    +    def _end(self, task_id: str, kind: str, message: str, target: str = "") -> None:
+    +        """End a landing's order, and keep where its target stood then."""
+    +        said = {"message": message, "end": commit_of(self.root, HEADS + (target or self.target))}
     +        append(task_id, kind, LANDER, said, orders=self.orders_dir)
     +
-         def _merge(self) -> Landing:
+    +    def _end_broken_off(self) -> None:
+    +        """End every landing that was killed before its merge, whatever run it belongs to.
+    +
+    +        Under the lock of `alone`: nobody is at work on one of them. One that merged stays open: its
+    +        own run goes on with it.
+    +        """
              for one in landings(self.orders_dir):
-                 if one.slug == self.slug and one.state == "created":
+    -            if one.slug == self.slug and one.state == "created":
     -                gone = {"message": "broken off before the merge"}
     -                append(one.id, "failed", LANDER, gone, orders=self.orders_dir)
-    +                self._end(one.id, "failed", "broken off before the merge")
+    +            if one.state != "created":
+    +                continue
+    +            tip, onto = commit_of(self.root, one.tip), commit_of(self.root, HEADS + one.target)
+    +            if not (tip and onto and is_ancestor(self.root, tip, onto)):
+    +                self._end(one.id, "failed", "broken off before the merge", one.target)
+    +
+    +    def _merge(self) -> Landing:
              approval = self.approval(self.tip)
              self._rebase()
              task_id = new_task_id()
-    @@ -535,13 +586,18 @@ class Lander:
+    @@ -535,13 +597,18 @@ class Lander:
              }
              append(task_id, "created", LANDER, given, orders=self.orders_dir)
              path = worktree_of(self.root, self.branch)
@@ -3142,7 +3178,7 @@ Expected: 24 failed, 591 passed, all twenty-four tests this step adds or changes
                  raise failed
              return next(one for one in landings(self.orders_dir) if one.id == task_id)
      
-    @@ -552,6 +608,8 @@ class Lander:
+    @@ -552,6 +619,8 @@ class Lander:
      
          def _push(self, landing: Landing) -> None:
              """The target to origin, in a plain step forward and with git's own hook."""
@@ -3151,7 +3187,7 @@ Expected: 24 failed, 591 passed, all twenty-four tests this step adds or changes
              found = [*self._origin(landing), *self._hook()]
              there = commit_of(self.root, ORIGIN + self.target)
              if there and is_ancestor(self.root, landing.tip, there):
-    @@ -562,7 +620,6 @@ class Lander:
+    @@ -562,7 +631,6 @@ class Lander:
                  raise LandError("needs_release", why, problems=[problem("needs_release", why)])
              if found:
                  raise LandError(found[0]["code"], found[0]["message"], problems=found)
@@ -3159,7 +3195,7 @@ Expected: 24 failed, 591 passed, all twenty-four tests this step adds or changes
              scan = scan_range(self.root, new, *origin_tips(self.root))
              if scan.findings:
                  rest = [finding.as_dict() for finding in scan.findings]
-    @@ -607,8 +664,8 @@ class Lander:
+    @@ -607,11 +675,12 @@ class Lander:
                  failed = {"ok": False, "error": f"git_failed: {one_line(str(exc))}", **rest, **done}
                  return {**failed, **self._branch_state()}
              if landing.state != "completed":
@@ -3170,7 +3206,11 @@ Expected: 24 failed, 591 passed, all twenty-four tests this step adds or changes
              return {"ok": True, **rest, **done, **self._branch_state()}
      
          def land(self, approve: str | None = None) -> dict[str, Any]:
-    @@ -619,8 +676,7 @@ class Lander:
+    +        self._end_broken_off()
+             landing = _merged(self.root, self.slug, self.orders_dir)
+             if approve is not None:
+                 self.approve(approve, landing.tip if landing else self.tip)
+    @@ -619,8 +688,7 @@ class Lander:
                  _ = self.tip  # no branch: nothing to check
                  found = self.problems()
                  if found:
@@ -3180,7 +3220,7 @@ Expected: 24 failed, 591 passed, all twenty-four tests this step adds or changes
                  landing = self._merge()
              return self._finish(landing)
      
-    @@ -643,23 +699,28 @@ def land(
+    @@ -643,23 +711,28 @@ def land(
          close: Callable[[str], dict[str, Any]] | None = None,
          runner: Any = subprocess.run,
      ) -> dict[str, Any]:
@@ -3258,6 +3298,7 @@ Expected: 24 failed, 591 passed, all twenty-four tests this step adds or changes
     +        raise RuntimeError(why) from None
     +    sys.stdout.write(done.stdout)
          return 0
+
 `lean_herdr/plan/plancmd.py`:
 
     diff --git a/lean_herdr/plan/plancmd.py b/lean_herdr/plan/plancmd.py
