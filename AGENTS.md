@@ -13,8 +13,8 @@
   physical count is already over 800 with the rule intact. No figure is quoted here on
   purpose — one ages with the next commit, and this file has carried two stale readings
   already. Measure before you decide anything on a number.
-- **Tests**: `uv run tests/run_tests.py`. It runs karva first and repeats with pytest when karva
-  is not green. Merges and pushes are checked with `uv run pytest`.
+- **Tests**: `uv run tests/run_tests.py`. It runs karva first, and pytest repeats what karva saw
+  fail. Merges and pushes are checked with `uv run pytest`.
 
 ## Language
 

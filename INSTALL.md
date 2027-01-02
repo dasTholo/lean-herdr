@@ -300,8 +300,9 @@ ruff, ruff format and ty on every commit that touches Python or
 `pyproject.toml`, and pytest on every push.
 
 `uv run tests/run_tests.py` runs the suite with [karva](https://github.com/MatthewMckee4/karva) in half
-the time, and repeats it with pytest when karva is not green. It needs cargo, because it builds karva
-from source once; without cargo it runs pytest. Merges and pushes are checked with pytest alone.
+the time; pytest repeats what karva saw fail, and the whole suite when karva breaks off. It needs
+cargo, because it builds karva from source once; without cargo it runs pytest. Merges and pushes are
+checked with pytest alone.
 
 `uv run lean-herdr …` runs this checkout; the bare `lean-herdr` is the
 installed snapshot. `uv run lean-herdr workspace check` therefore warns that
