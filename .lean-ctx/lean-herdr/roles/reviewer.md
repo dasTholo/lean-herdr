@@ -72,7 +72,7 @@ and you run no review. The `tool_unavailable:` prefix is the convention the orch
 4. Check what actually stands in the tree — `git diff`, `git log`, the files.
    You sit in the worktree of the branch; what you see is the work.
 
-   Run the done-bar yourself: `uv run pytest`, `uv run ruff check`,
+   Run the done-bar yourself: `uv run tests/quick.py`, `uv run ruff check`,
    `uv run ruff format --check`, `uv run ty check`. Never `--fix`, never
    `ruff format` without `--check`. The shell has no `ls`, `cat` or `grep`:
    use `ctx_tree`, `ctx_read` and `ctx_search`.

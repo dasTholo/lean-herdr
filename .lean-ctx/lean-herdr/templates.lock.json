@@ -1,11 +1,11 @@
 {
   "files": {
-    ".claude/settings.json": "06ae6cbe8ac5e91067f37aca75d25ecf2753023325033fdfd57c5931f031f86f",
+    ".claude/settings.json": "2b51aa99e7494c8c376debcbb8f6e4013b856434f0b5fc04533736ba10f55d74",
     ".config/wt.toml": "106f44990549fd06a4d88e6d100f691eaa6c155ab513e458ece75a1ccf2c5e7e",
     ".lean-ctx/lean-herdr/briefs/implement.lmd.md": "1c9515609fbc956647fefdf81f731e85e5ab0778170c5961a4461f51fdd17876",
     ".lean-ctx/lean-herdr/briefs/plan-review.lmd.md": "c6200b11718f52a52cf3a0da0e66bac92ecaad0ab9c14cc5c3b12c03b7f2587c",
     ".lean-ctx/lean-herdr/briefs/plan.lmd.md": "7b54e3b07a67cd35750b19ec49b2a80e10c3deb7da66cacee617819749c541aa",
-    ".lean-ctx/lean-herdr/briefs/review.lmd.md": "7258375e7ad9e5c2ef7cd7953d2b74425a7a0f958c72c0ff4725658f5fc1ca8b",
+    ".lean-ctx/lean-herdr/briefs/review.lmd.md": "7b552298987ebcd63fc039c3357dd128524c442d713f2070bfc71e9f706f2511",
     ".lean-ctx/lean-herdr/claude/builder.json": "2d212196bb56e012ae49ccbf0d76a54e2d36f5adfe335ddb4da49ed182cb9aa7",
     ".lean-ctx/lean-herdr/claude/orchestrator.json": "1c585b1a00470939efbd474b125a36ab2eb5e733bbbf4ad912e1e1df3234da6c",
     ".lean-ctx/lean-herdr/claude/plan-reviewer.json": "61c07aaef704be0496233d75c8465ce2a7f5d557034669a484c5ed07594d1864",
@@ -16,16 +16,16 @@
     ".lean-ctx/lean-herdr/roles/orchestrator.md": "15cf47fbf7d4fda5c0f60b74e3d3f7de33d7bd4c18e8edb32cba3e293e8477bd",
     ".lean-ctx/lean-herdr/roles/plan-reviewer.md": "a3899a73c8869ce1400a3bb08854795eba1839b131291eb52223bd9d23795018",
     ".lean-ctx/lean-herdr/roles/plan-writer.md": "1c44210f847759257c70f9df006e2f080ea4c9ecf68c0ec82a23673030539be3",
-    ".lean-ctx/lean-herdr/roles/reviewer.md": "aa85fd2a917a36600dba6f0a5eda2f9764135b177c19b07da2606f46fe9f3dcc",
+    ".lean-ctx/lean-herdr/roles/reviewer.md": "07a637ac5e589f786ae49ce52eb24fe1ef2137c3aa25d2e6a016bf300cca41dd",
     ".lean-ctx/lean-herdr/worktree-files.toml": "74b6d1b3e2cb34c71ccd78f2b342d37bf21d46e09a3afbf4efcd0d64d2b5a3c4",
-    ".lean-ctx/lean-md/herdr-plan-template.lmd.md": "ffd5a4b3df8024392187b9d1f0e564c40366f0d95158821cef59a167fb41e725",
-    ".lean-ctx/lean-md/herdr-recipes.lmd.md": "275a17c6012462b2046a6baff7d4276515971f550c90f3d9067ec37ad4ed6013",
-    ".lean-ctx/lean-md/lang/python.lmd.md": "f5e1a2ca72e61abfa4a62d7915ddc5e7b92bf72c90007d9ae18603e1ac57ca88",
+    ".lean-ctx/lean-md/herdr-plan-template.lmd.md": "ed93a78dbd6e46393d0bb66421fff01f8e2204ed25d1674686fff62c99bf8fcd",
+    ".lean-ctx/lean-md/herdr-recipes.lmd.md": "eb6ca3e2e2b7f1b8bada981a8af48044e0cfcaea2f205e3c2012a3ffb6136af9",
+    ".lean-ctx/lean-md/lang/python.lmd.md": "b743546afad5596f7ac8c207c780f0bad0d54ab5f2860f079ca6b0a091d6efe4",
     ".opencode/plugins/lean-ctx-policy/index.js": "0cf7f68a31acc2012b7d6b5f23cf510f6d130a65031a6773c5e5b3c8b65606e9",
-    "opencode.jsonc": "8e799ba7db6fe2e3b861cd67eb20336010aefdb98a750b0178649195fd7c29a9"
+    "opencode.jsonc": "b434f791cfde8c82f168606e0d0befcd0b2cdd20630ade7d27d71716612f125b"
   },
   "values": {
     "lint": "uv run ruff check",
-    "test": "uv run pytest"
+    "test": "uv run tests/quick.py"
   }
 }

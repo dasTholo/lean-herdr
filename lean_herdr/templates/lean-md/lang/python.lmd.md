@@ -1,6 +1,6 @@
 # Python language pack (lean-herdr)
 
-- Tests: `uv run pytest -q <test files> -k <name>` — always name the files; a bare name is
+- Tests: `{{lean-herdr:test}} -q <test files> -k <name>` — always name the files; a bare name is
   read as a path.
 - Lint `{{lean-herdr:lint}}`, format `uv run ruff format <paths>`, types `uv run ty check`.
 

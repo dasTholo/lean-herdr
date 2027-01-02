@@ -110,10 +110,10 @@ def writing_forms(values: dict[str, str]) -> tuple[str, str]:
 #: The builder's own gate. .lean-ctx/lean-herdr/roles/builder.md prescribes TDD and commits via
 #: `wt step commit --stage none`, and `bash: {"*": "deny"}` plus the report
 #: patterns let it do neither -- an opencode builder would fail on its first
-#: `uv run pytest` and again on its first commit. Exactly this list, nothing
+#: test run and again on its first commit. Exactly this list, nothing
 #: wider: `wt step commit *`, not `wt *`, and not `wt step *`.
 BUILDER_TOOLING = (
-    "uv run pytest*",
+    "uv run tests/quick.py*",
     "uv run ruff check*",
     "git add*",
     "git commit*",
@@ -423,7 +423,7 @@ def test_the_claude_builder_may_commit_through_worktrunk():
 #: narrower gate stands.
 CLAUDE_BUILDER_TOOLING = (
     "Bash(git add:*)",
-    "Bash(uv run pytest:*)",
+    "Bash(uv run tests/quick.py:*)",
     "Bash(wt step commit:*)",
 )
 

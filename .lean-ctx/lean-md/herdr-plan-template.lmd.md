@@ -2,7 +2,7 @@
 consumer: ai
 crp: compact
 
-@var test_cmd default="uv run pytest" desc="project test runner command"
+@var test_cmd default="uv run tests/quick.py" desc="project test runner command"
 @var lint_cmd default="uv run ruff check" desc="project lint gate"
 @import .lean-ctx/lean-md/herdr-recipes /
 
@@ -54,7 +54,7 @@ route as the first line of every task.
     def test_name_adds_one():
         assert name(1) == 2
 
-Run: `uv run pytest tests/test_module.py -k name_adds_one` — Expected: FAIL (`ImportError`).
+Run: `uv run tests/quick.py tests/test_module.py -k name_adds_one` — Expected: FAIL (`ImportError`).
 
 ### Step 2 — implementation
 
@@ -63,7 +63,7 @@ Run: `uv run pytest tests/test_module.py -k name_adds_one` — Expected: FAIL (`
     def name(arg: int) -> int:
         return arg + 1
 
-Run: `uv run pytest tests/test_module.py -k name_adds_one` — Expected: PASS.
+Run: `uv run tests/quick.py tests/test_module.py -k name_adds_one` — Expected: PASS.
 
 @call verify(src/pkg/module.py tests/test_module.py)
 @call gate(src/pkg/module.py tests/test_module.py)

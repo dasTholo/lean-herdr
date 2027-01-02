@@ -9,6 +9,7 @@ uv.lock
 
 # Test / tooling
 .pytest_cache/
+.karva_cache/
 .ruff_cache/
 .coverage
 htmlcov/

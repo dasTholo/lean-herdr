@@ -9,7 +9,7 @@
       "Bash(lean-herdr report ask:*)",
       "Bash(lean-herdr report note:*)",
       "Bash(git add:*)",
-      "Bash(uv run pytest:*)",
+      "Bash(uv run tests/quick.py:*)",
       "Bash(uv run ruff check)",
       "Bash(uv run ruff format --check:*)",
       "Bash(uv run ty check:*)",

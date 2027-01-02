@@ -1,6 +1,7 @@
 """Suite-wide fixtures."""
 
 import json
+import os
 from collections.abc import Iterator
 
 import pytest
@@ -13,6 +14,14 @@ from tests.doubles import StubServer, serve
 # second `providers` package node without them ("fixture 'data_dir' not found"). Imported here
 # they hang on `tests`, which one call never splits; they stay defined in tests/providers.
 from tests.providers.conftest import data_dir, no_auth, no_opencode_db  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def no_integration_under_karva(request):
+    """karva ignores `addopts` of pyproject.toml and would run the integration tests, which change
+    the herdr of whoever runs them. It sets KARVA in its workers."""
+    if "KARVA" in os.environ and request.node.get_closest_marker("integration"):
+        pytest.skip("integration tests run with pytest -m integration alone")
 
 
 @pytest.fixture(autouse=True)

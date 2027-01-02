@@ -37,5 +37,5 @@ a later commit or squash.
 <!-- Pre-commit bar: format the paths, lint, the full test suite -->
 1. Run: `uv run ruff format {{ paths }}`
 2. Run: `uv run ruff check` — Expected: clean.
-3. Run: `uv run pytest` — Expected: PASS.
+3. Run: `uv run tests/quick.py` — Expected: PASS.
 @define-end
