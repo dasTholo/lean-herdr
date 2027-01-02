@@ -38,7 +38,7 @@ Im Terminal des Plugins „Herdr Mission Control“ (`herdr-obs`, geprüft mit 0
 3. Ein Pfad darf über Zeilen umbrechen. Herdr zeigt mehrere Panes nebeneinander in einem Terminal. Ein Umbruch wird deshalb nur innerhalb desselben Panes verfolgt, begrenzt durch die senkrechten Rahmenlinien.
 4. Eine Zeilennummer dahinter (`:120`) gehört zum Link. Bei einer Notiz springt Obsidian an diese Zeile.
 5. Notizen und andere Dateien, die Obsidian anzeigen kann, gehen in einem neuen Tab auf.
-6. Außerhalb des Vaults werden absolute Pfade und solche mit `~/` erkannt, wenn es die Datei gibt. Sie gehen in der Ansicht aus Abschnitt 5 auf. Steht der Pfad in Klammern, Anführungszeichen oder Backticks, wie in `Write(~/Scripts/…)`, gehört nur der Inhalt dazu, und er darf Leerzeichen enthalten. Keine Datei wird je ausgeführt oder an ein anderes Programm zum Öffnen gegeben.
+6. Außerhalb des Vaults wird jeder absolute Pfad und jeder mit `~/` erkannt, wenn es die Datei gibt, egal welches Programm ihn ausgibt und was davor oder dahinter steht: im Satz, in `Write(…)`, in einer Fehlermeldung oder in der Ausgabe einer Shell. Auch hier dürfen Leerzeichen und Umlaute vorkommen. Wo der Pfad endet, entscheidet, welche Datei es gibt, der längste Treffer gilt. Satzzeichen und Klammern dahinter gehören nicht dazu. Die Datei geht in der Ansicht aus Abschnitt 5 auf. Keine wird je ausgeführt oder an ein anderes Programm zum Öffnen gegeben.
 7. Wo `herdr-obs` schon einen Link setzt, entsteht kein zweiter. Auch bei tausenden Dateien im Vault bleibt das Bewegen der Maus flüssig.
 
 ## 5. Dateien außerhalb des Vaults
@@ -60,7 +60,7 @@ Im Terminal des Plugins „Herdr Mission Control“ (`herdr-obs`, geprüft mit 0
 1. Strg+Umschalt+V fügt zwei Zeilen Text in einer Shell und in Claude Code je genau einmal ein.
 2. Ein Klick auf `Lean-Herdr Todo.md` öffnet die Notiz.
 3. Ein Klick auf einen umbrochenen Pfad öffnet die richtige Datei.
-4. Ein Klick auf den Pfad in `Write(~/Scripts/lean-herdr/docs/specs/…)` zeigt die Datei in einem Tab von Obsidian.
+4. Ein Klick auf einen absoluten Pfad oder einen mit `~/` außerhalb des Vaults zeigt die Datei in einem Tab von Obsidian: einmal in `Write(~/Scripts/…)`, einmal mitten in einem Satz und einmal in der Ausgabe einer Shell.
 
 ## 7. Selbst entschieden
 
