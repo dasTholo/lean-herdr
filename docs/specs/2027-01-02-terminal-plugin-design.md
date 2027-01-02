@@ -19,7 +19,7 @@ Im Terminal des Plugins „Herdr Mission Control“ (`herdr-obs`, geprüft mit 0
 
 ## 2. Aufbau
 
-1. Das Plugin heißt `lean-herdr-terminal` und liegt im Paket unter `lean_herdr/obsidian/lean-herdr-terminal/`, mit `manifest.json` und `main.js`. Reines JavaScript ohne Build-Schritt und ohne Pakete.
+1. Das Plugin hat die Kennung und den Namen `lean-herdr` und liegt im Paket unter `lean_herdr/obsidian/`, mit `manifest.json` und `main.js`. Reines JavaScript ohne Build-Schritt und ohne Pakete. Terminal und Ansicht sind getrennte Teile, damit später weitere dazukommen können.
 2. Es ist nur für den Desktop (`isDesktopOnly`), speichert keine Einstellungen, geht nicht ins Netz und ändert keine Datei. Den Inhalt einer Datei liest es nur für die Ansicht aus Abschnitt 5.
 3. Es findet das Terminal über die Ansicht vom Typ `herdr-terminal-view`, deren Feld `terminal` und die Klasse `herdr-terminal-host`. Ansichten, die später aufgehen oder ihr Terminal neu anlegen, zählen mit.
 4. Fehlt davon etwas, zum Beispiel nach einem Update von `herdr-obs`, lässt es das Terminal in Ruhe und meldet das einmal je Start. Ist `herdr-obs` nicht installiert, meldet es nichts.
@@ -55,7 +55,7 @@ Im Terminal des Plugins „Herdr Mission Control“ (`herdr-obs`, geprüft mit 0
 ## 6. Ausliefern
 
 1. Der Mensch will das Plugin mit lean-herdr ausliefern (2027-01-02). Es ist Teil des Pakets und damit bei jeder Installation von lean-herdr dabei.
-2. `lean-herdr obsidian install` kopiert es nach `.obsidian/plugins/lean-herdr-terminal/` in den Vault, den die `config.toml` des Rechners nennt. Derselbe Befehl aktualisiert es später. Er antwortet wie die anderen Befehle mit einer JSON-Zeile: was er geschrieben hat, welche Version da ist, und wie man das Plugin in Obsidian einschaltet.
+2. `lean-herdr obsidian install` kopiert es nach `.obsidian/plugins/lean-herdr/` in den Vault, den die `config.toml` des Rechners nennt. Derselbe Befehl aktualisiert es später. Er antwortet wie die anderen Befehle mit einer JSON-Zeile: was er geschrieben hat, welche Version da ist, und wie man das Plugin in Obsidian einschaltet.
 3. Er schreibt nur die Dateien des Plugins. Einschalten muss es der Mensch in Obsidian, die Liste der aktiven Plugins fasst der Befehl nie an. Ohne eingetragenen Vault oder ohne `.obsidian/` darin schreibt er nichts und nennt den Grund.
 4. Hat jemand eine der Dateien im Vault geändert, bleibt sie stehen, und die Antwort nennt sie. `--force` überschreibt sie.
 5. `lean-herdr workspace check` warnt, wenn das Plugin im Vault älter ist als das mitgelieferte. Ist es dort nicht installiert, sagt `check` nichts.
@@ -81,3 +81,4 @@ Im Terminal des Plugins „Herdr Mission Control“ (`herdr-obs`, geprüft mit 0
 - **Dateien außerhalb des Vaults** sind in Obsidian nur zum Lesen offen. Bearbeiten bräuchte einen Schutz davor, die Änderung eines Agents zu überschreiben, der dieselbe Datei gerade schreibt.
 - **Keine Verknüpfung der Repos in den Vault:** Obsidian würde sonst jede Datei darin in Suche und Graph aufnehmen. Ob ganze Repos im Dateibaum stehen sollen, klärt `b-15`.
 - **Kein eigenes Repo:** Das Plugin bräuchte dafür eigene Releases und die Prüfung von Obsidian. Es liegt in einem Ordner für sich und hängt nicht an lean-herdr, lässt sich also später herauslösen.
+- **Der Name `lean-herdr`** statt eines Namens nur fürs Terminal ist vom Menschen bestätigt (2027-01-02), denn als Zweites kommt ein Dateibaum für Repos dazu (`b-15`). Die Kennung eines Plugins später zu ändern hieße, es überall neu zu installieren.
