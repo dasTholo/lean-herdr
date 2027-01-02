@@ -78,7 +78,8 @@ FROZEN_IDS = {
 #: read.
 #: `ctx_shell nicht ladbar` is the fixed tail of the `tool_unavailable:` failure
 #: prefix the four worker roles report and the orchestrator matches (O6).
-PROTOCOL_TOKENS = ("VERDIKT", "ctx_shell nicht ladbar")
+#: `MIT` is the name of the license, and in capitals only.
+PROTOCOL_TOKENS = ("VERDIKT", "ctx_shell nicht ladbar", "MIT")
 
 _TOKEN = re.compile(r"[A-Za-zÄÖÜäöüß]+")
 

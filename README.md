@@ -1281,3 +1281,7 @@ without the gate's writing forms.
 
 The price: every role is an agent of its own, in a pane of its own. Two roles in the same worktree
 see the same files, not the same conversation.
+
+## License
+
+[MIT](LICENSE)
