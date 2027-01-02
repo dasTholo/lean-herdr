@@ -81,7 +81,7 @@ Diese Regeln stehen in der Planvorlage `herdr-plan-template.lmd.md` und gelten v
 2. Ein Lauf, dessen alter Plan voller Diffs schon geprüft ist, läuft ohne neuen Fehler weiter.
 3. Nach einer Ablehnung nennt `plan next` die höhere Stufe, und `await` nennt sie ebenso.
 4. Der Plan zu dieser Spec folgt selbst schon Abschnitt 2 und 3.
-5. **Probelauf:** `e-30` wird nach den neuen Regeln geplant und gebaut. Danach vergleicht die Planungssitzung mit den sechs alten Läufen: Zeit für Plan, Bau und Review, Zahl der Ablehnungen, Funde nach dem Merge. Erst mit diesem Ergebnis ist `e-31` fertig.
+5. **Probelauf:** `e-30` und `e-28` werden zusammen nach den neuen Regeln geplant und gebaut. Danach vergleicht die Planungssitzung mit den sechs alten Läufen: Zeit für Plan, Bau und Review, Zahl der Ablehnungen, Funde nach dem Merge. Erst mit diesem Ergebnis ist `e-31` fertig.
 
 ## 8. Eigene Entscheidungen
 
