@@ -8,6 +8,7 @@ wrong in different ways.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -25,12 +26,25 @@ class BusError(RuntimeError):
 class GitUnusable(BusError):
     """git itself could not answer -- missing, hung, or output that does not decode.
 
-    Not "this is no repository": that stays a plain BusError carrying git's own
+    Not "this is no repository": that is a NoRepository carrying git's own
     words. The two need different repairs -- `git init` there, a PATH or a disk
     here -- and a caller that cannot tell them apart sends the operator to the
     wrong one. A BusError all the same, so every caller that already names a bus
     failure names this one too instead of crashing on it.
     """
+
+
+class NoRepository(BusError):
+    """git looked and found no repository around the directory.
+
+    Every other failure of git, somebody else's checkout or a broken `.git/config` for one, says
+    nothing about whether there is one, and stays a plain BusError.
+    """
+
+
+#: How git begins that answer in English. For a GIT_DIR that leads nowhere it says
+#: `not a git repository: <path>`: there somebody has named one, and it is broken.
+_NO_REPOSITORY = "not a git repository (or any "
 
 
 def _rev_parse(option: str, cwd: str | Path | None) -> str:
@@ -39,6 +53,7 @@ def _rev_parse(option: str, cwd: str | Path | None) -> str:
         proc = subprocess.run(
             ["git", "rev-parse", option],
             cwd=str(cwd) if cwd is not None else None,
+            env={**os.environ, "LC_ALL": "C"},
             capture_output=True,
             text=True,
             timeout=GIT_TIMEOUT_S,
@@ -50,7 +65,8 @@ def _rev_parse(option: str, cwd: str | Path | None) -> str:
         # non-UTF-8 byte in the path is a ValueError nobody else names.
         raise GitUnusable(f"git_unusable: {exc}") from exc
     if proc.returncode != 0:
-        raise BusError(f"git rev-parse {option} failed: {proc.stderr.strip()}")
+        kind = NoRepository if _NO_REPOSITORY in proc.stderr else BusError
+        raise kind(f"git rev-parse {option} failed: {proc.stderr.strip()}")
     return proc.stdout.strip()
 
 
@@ -71,9 +87,9 @@ def canonical_root(cwd: str | Path | None = None) -> Path:
     `--project-root` value in the project comes from this function — never from
     $PWD, never from a worktree path (B12).
 
-    Raises BusError when git answers that this is no repository, and
-    GitUnusable when git could not be asked at all. Every `main()` with a
-    BusError rung reports both by name.
+    Raises NoRepository when git answers that this is none, GitUnusable when
+    git could not be asked at all, and a plain BusError when it failed itself.
+    Every `main()` with a BusError rung reports all three by name.
     """
     return _common_dir(cwd).parent
 

@@ -73,13 +73,40 @@ def test_a_git_that_cannot_answer_is_git_unusable(monkeypatch, tmp_path, cause):
     assert caught.value.__cause__ is cause
 
 
-def test_no_repository_stays_a_plain_bus_error(tmp_path: Path):
+def test_no_repository_is_a_bus_error_of_its_own(tmp_path: Path):
     """git answered, and its answer was "no". That is not git being unusable."""
-    from lean_herdr.adapters.bus import BusError, GitUnusable
+    from lean_herdr.adapters.bus import BusError, GitUnusable, NoRepository
 
     with pytest.raises(BusError) as caught:
         canonical_root(tmp_path)
-    assert not isinstance(caught.value, GitUnusable)
+    assert isinstance(caught.value, NoRepository) and not isinstance(caught.value, GitUnusable)
+
+
+@pytest.mark.parametrize("broken", ["config", "link", "GIT_DIR"])
+def test_a_repository_git_cannot_read_is_not_none(monkeypatch, tmp_path: Path, broken):
+    from lean_herdr.adapters.bus import BusError, GitUnusable, NoRepository
+
+    if broken == "config":
+        _git("init", cwd=tmp_path)
+        (tmp_path / ".git" / "config").write_text("[core\n")
+    elif broken == "GIT_DIR":
+        monkeypatch.setenv("GIT_DIR", str(tmp_path / "gone"))
+    else:
+        (tmp_path / ".git").write_text("gitdir: gone\n")
+    with pytest.raises(BusError) as caught:
+        canonical_root(tmp_path)
+    assert not isinstance(caught.value, (NoRepository, GitUnusable))
+
+
+def test_git_is_asked_in_the_language_its_answer_is_read_in(monkeypatch, tmp_path: Path):
+    asked = []
+    real = subprocess.run
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    monkeypatch.setattr(
+        subprocess, "run", lambda cmd, **kw: asked.append(kw["env"]["LC_ALL"]) or real(cmd, **kw)
+    )
+    real(["git", "init", "-q"], cwd=tmp_path, check=True)
+    assert canonical_root(tmp_path) == tmp_path.resolve() and asked == ["C"]
 
 
 def test_checkout_root_is_the_checkout_somebody_stands_in(repo_with_worktree):

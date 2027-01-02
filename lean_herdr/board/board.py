@@ -183,7 +183,8 @@ def look(
 
 
 def _read(text: str, ids: VaultIds) -> Todo:
-    return Todo(text, elsewhere=ids.elsewhere, open_elsewhere=ids.open_marks)
+    others = (ids.elsewhere, ids.open_marks, ids.todos_unread, ids.own_archive)
+    return Todo(text, (), *others)
 
 
 def update_todo(

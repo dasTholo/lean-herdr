@@ -81,7 +81,11 @@ class Cards(dict[str, Card]):
     """The cards by id, and what a dependency asks of the whole note."""
 
     def __init__(
-        self, cards: Mapping[str, Card], open_marks: Mapping[str, str], lost: Iterable[str]
+        self,
+        cards: Mapping[str, Card],
+        open_marks: Mapping[str, str],
+        lost: Iterable[str],
+        unclear: Iterable[str],
     ) -> None:
         super().__init__(cards)
         #: The mark of every task that is not done, by its id: those of this note, and those of the
@@ -90,6 +94,9 @@ class Cards(dict[str, Card]):
         self.unsettled = frozenset(open_marks)
         #: The dependencies whose id no note of the vault has.
         self.lost = frozenset(lost)
+        #: Those another todo may have as open: one could not be read, and neither this note nor the
+        #: board's own archive has them.
+        self.unclear = frozenset(unclear)
 
 
 @dataclass(frozen=True)
@@ -105,6 +112,8 @@ class Todo:
     `read_tags`: a title leaves out the tags below these, `<tag>/<name>`. `elsewhere`: every id
     in the other notes of the vault; None while one of them cannot be read, and then no
     dependency counts as lost. `open_elsewhere`: the `open_marks` of the other todos.
+    `todos_unread`: one of those could not be read, so these marks may lack some. `own_archive`:
+    the ids in the board's own archive, which count as done even then.
     """
 
     def __init__(
@@ -113,10 +122,14 @@ class Todo:
         read_tags: Sequence[str] = (),
         elsewhere: Collection[str] | None = None,
         open_elsewhere: Mapping[str, str] | None = None,
+        todos_unread: bool = False,
+        own_archive: Collection[str] = (),
     ) -> None:
         self._read_tags = tuple(read_tags)
         self._elsewhere = elsewhere
         self._open_elsewhere = dict(open_elsewhere or {})
+        self._todos_unread = todos_unread
+        self._own_archive = own_archive
         # Each line keeps its own end: a note may mix them.
         parts = _LINE_END.split(text)
         self._lines = parts[::2]
@@ -153,14 +166,16 @@ class Todo:
         used = Counter(task_ids(self.text))
         others = {i: mark for i, mark in self._open_elsewhere.items() if i not in used}
         cards = {i: twins[0] for i, twins in self._twins.items()}
-        self.cards = Cards(cards, others | open_marks(self.text), self._lost(cards.values()))
+        wanted = {task_id for card in cards.values() for task_id in card.depends}
+        unclear = wanted.difference(used, self._own_archive) if self._todos_unread else ()
+        marks = others | open_marks(self.text)
+        self.cards = Cards(cards, marks, self._lost(wanted), unclear)
         #: Cards whose id another task of this note carries too: nobody can tell which is meant.
         self.duplicates: set[str] = {task_id for task_id in self.cards if used[task_id] > 1}
 
-    def _lost(self, cards: Iterable[Card]) -> set[str]:
+    def _lost(self, wanted: set[str]) -> set[str]:
         if self._elsewhere is None:
             return set()
-        wanted = {task_id for card in cards for task_id in card.depends}
         return wanted.difference(self._elsewhere, ids_in(self.text))
 
     def _card(self, task_id: str, mark: str, body: str, start: int) -> Card:

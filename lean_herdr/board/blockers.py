@@ -52,7 +52,7 @@ def _shape(template: str, **parts: str) -> str:
 def _written() -> re.Pattern[str]:
     """A code span, which only quotes, or a whole note with the space before it."""
     words = texts()["waits"]
-    columns = [*texts()["columns"].values(), words["missing"]]
+    columns = [*texts()["columns"].values(), words["missing"], words["unclear"]]
     column = "|".join([*map(re.escape, columns), r"\[.\]"])
     one = _shape(words["blocker"], id=r"[\w?-]+", column=column)
     more = _shape(words["more"], count=r"\d+")

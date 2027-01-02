@@ -76,18 +76,23 @@ def waiting(card: Card, cards: Cards) -> list[str]:
     """The dependencies of this card that are not settled, each once.
 
     One is settled when it stands on done, in this todo or in another one of the vault, or when no
-    todo has it as a task but an archive has its id. An id that is in no note at all is not.
+    todo has it as a task but an archive has its id. An id that is in no note at all is not, nor
+    is one this todo lacks while another todo cannot be read, unless the board's own archive has it.
     """
-    return [d for d in dict.fromkeys(card.depends) if d in cards.unsettled or d in cards.lost]
+    open_ones = cards.unsettled | cards.lost | cards.unclear
+    return [d for d in dict.fromkeys(card.depends) if d in open_ones]
 
 
 def _blockers(card: Card, cards: Cards) -> list[tuple[str, str]]:
     """What the card waits for, each with its column."""
-    gone = texts()["waits"]["missing"]
-    return [
-        (d, title(cards.open_marks[d]) if d in cards.open_marks else gone)
-        for d in waiting(card, cards)
-    ]
+    words = texts()["waits"]
+
+    def column(task_id: str) -> str:
+        if task_id in cards.open_marks:
+            return title(cards.open_marks[task_id])
+        return words["unclear" if task_id in cards.unclear else "missing"]
+
+    return [(d, column(d)) for d in waiting(card, cards)]
 
 
 def missing(card: Card, mark: str, cards: Cards, run: Run | None) -> str | None:

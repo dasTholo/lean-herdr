@@ -27,7 +27,9 @@ Steps = Mapping[str, Sequence[str]]
 
 def _note(name: str, path: Path, paths: BoardPaths, ids: VaultIds | None = None) -> Todo:
     """A note of the board. The error names no text of it: a decoding error would quote some."""
-    others = (None, None) if ids is None else (ids.elsewhere, ids.open_marks)
+    others = ()
+    if ids is not None:
+        others = (ids.elsewhere, ids.open_marks, ids.todos_unread, ids.own_archive)
     try:
         return Todo(path.read_text(encoding="utf-8"), paths.read_tags, *others)
     except (OSError, UnicodeError) as exc:

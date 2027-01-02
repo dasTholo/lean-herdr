@@ -351,6 +351,16 @@ def test_the_pre_review_knows_the_addenda_of_every_round_of_the_same_work(tmp_pa
     assert "for the reviewer" not in text and "of other work" not in text
 
 
+def test_the_pre_review_of_a_round_knows_nothing_of_a_later_one(tmp_path, judged):
+    for task_id, text in (("o-1", "of round one"), ("o-3", "of round two"), ("o-5", "of the next")):
+        order(tmp_path, task_id, "implement", task="1", start="aaa1111")
+        add(tmp_path, text, task=task_id)
+    wait_for(tmp_path, "o-3")
+    (text,) = judged
+    assert 0 < text.index("of round one") < text.index("of round two")
+    assert "of the next" not in text
+
+
 def test_a_damaged_earlier_round_costs_the_pre_review_its_addenda_alone(tmp_path, judged):
     order(tmp_path, "o-1", "implement", plan=None, start="aaa1111")
     order(tmp_path, "o-3", "implement", plan=None, after="o-1", start="aaa1111")

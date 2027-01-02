@@ -70,6 +70,7 @@ _KEY_BLOCK = re.compile(
     KEY_RULES["private_key"].pattern + r".*?(?:-----END [A-Z0-9 ]*-----|\Z)", re.DOTALL
 )
 
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _HUNK = re.compile(rb"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 #: What git writes in quotes for a control character, a quote or a backslash in a name.
@@ -117,7 +118,10 @@ def _run(
     env: Mapping[str, str] | None = None,
     timeout: float | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
-    """One git command. Every exit code outside `codes` is a ScanError."""
+    """One git command. Every exit code outside `codes` is a ScanError.
+
+    It carries git's own words, and those of a hook, masked: every caller may answer with them.
+    """
     cmd = ["git", "--no-replace-objects", "-c", "core.quotePath=false", *args]
     try:
         proc = subprocess.run(
@@ -135,7 +139,7 @@ def _run(
         said = (proc.stdout + proc.stderr if args[0] == "push" else proc.stderr).decode(
             "utf-8", "replace"
         )
-        raise ScanError(f"git {args[0]} exited {proc.returncode}: {said.strip()}")
+        raise ScanError(f"git {args[0]} exited {proc.returncode}: {masked(said.strip())}")
     return proc
 
 
@@ -202,13 +206,14 @@ def shown(names: Iterable[str]) -> list[str]:
 def masked(text: str) -> str:
     """The output of a program for an answer: `MASK` in the place of whatever a rule finds.
 
+    Its colour codes go first. One ends in a letter, and most rules find nothing right behind one.
     Without a readable list of private words nobody can tell, so nothing of it is shown.
     """
     try:
         rules = [_KEY_BLOCK, *KEY_RULES.values(), *private_rules().values()]
     except SettingsError as exc:
         return f"{MASK}: {exc}"
-    text = unicodedata.normalize("NFC", text)
+    text = unicodedata.normalize("NFC", _ANSI.sub("", text))
     for rule in rules:
         text = rule.sub(MASK, text)
     return text

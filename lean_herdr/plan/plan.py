@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from lean_herdr.plan.rendering import Unavailable, faults
+from lean_herdr.safety.scan import masked
 from lean_herdr.settings import STAGES, SettingsError, role_for_work
 
 PLANS_DIR = "docs/lean-md/plans"
@@ -136,10 +137,10 @@ def one_line(text: str) -> str:
 
 
 def git_failed(what: str, proc: subprocess.CompletedProcess[str] | None) -> PlanError:
-    """The error for a git command that failed itself, with git's own words."""
-    if proc is None:
-        return PlanError(f"git_failed: {what}: git gave no answer")
-    return PlanError(f"git_failed: {what}: {one_line(proc.stderr or f'exit {proc.returncode}')}")
+    """The error for a git command that failed itself, with git's own words. All of it is masked:
+    `what` names a ref and a path."""
+    said = "git gave no answer" if proc is None else proc.stderr or f"exit {proc.returncode}"
+    return PlanError(f"git_failed: {masked(what)}: {one_line(masked(said))}")
 
 
 def object_at(root: Path, name: str, *, runner: Any) -> str | None:

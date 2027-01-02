@@ -174,7 +174,9 @@ def _rounds(order: Order, orders_dir: str | Path) -> list[Order]:
         from lean_herdr.plan.plancmd import same_work
         from lean_herdr.plan.target import plan_orders
 
-        return same_work(counted(plan_orders(order.plan, orders_dir=orders_dir)), order)
+        rounds = same_work(counted(plan_orders(order.plan, orders_dir=orders_dir)), order)
+        own = next((n for n, one in enumerate(rounds, 1) if one.id == order.id), None)
+        return rounds[:own]
     found, one = [order], order
     while one.after and one.after not in [seen.id for seen in found]:
         one = fold(read_events(one.after, orders=orders_dir))

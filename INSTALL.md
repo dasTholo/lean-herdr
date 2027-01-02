@@ -153,7 +153,9 @@ To ask OpenRouter instead, say so per project:
 
 Its key is read from `$OPENROUTER_API_KEY`, else from opencode's own store at
 `~/.local/share/opencode/auth.json`. With neither, commits fall back the same way. They do so too
-when `config.toml` cannot be read or holds a wrong value: then neither provider is asked.
+when `config.toml` cannot be read, when it is wrong in `[llm]`, `[routing]` or at the top level, and when
+git does not answer or fails: then neither provider is asked. The README's
+[Configuration](README.md#configuration) lists the cases.
 
     export OPENROUTER_API_KEY=<your key>
 

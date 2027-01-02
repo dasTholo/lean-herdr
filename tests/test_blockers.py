@@ -3,7 +3,7 @@
 import pytest
 
 from lean_herdr.board.blockers import NAMED_MAX, note, without_note
-from lean_herdr.board.columns import DONE, DROPPED, OPEN, READY, WORKING, title
+from lean_herdr.board.columns import DONE, DROPPED, OPEN, READY, WORKING, title, waiting
 from lean_herdr.board.texts import texts
 from lean_herdr.board.todo import Todo
 from tests.doubles import write_vault
@@ -214,12 +214,92 @@ def test_an_open_task_elsewhere_counts_beside_a_note_that_cannot_be_read(noo, to
     assert waits(1, 3, "b-1  ", "x-9 /") in todo.read_text(encoding="utf-8")
 
 
+@pytest.fixture(params=["missing", "undecodable", "broken table"])
+def unread(request, monkeypatch, tmp_path, noo):
+    """Call it, and the todo of the other project cannot be read; once more, and it can."""
+    broken = []
+
+    def switch():
+        broken.append(1)
+        gone = len(broken) % 2 == 1
+        if request.param == "broken table":
+            table = '[board.other]\ntodo = "Noo/Todo.md"\n' if gone else OTHER
+            write_vault(monkeypatch, tmp_path, TABLE + table)
+        elif gone and request.param == "missing":
+            (noo / "Todo.md").unlink()
+        else:
+            (noo / "Todo.md").write_bytes(b"\xff" if gone else b"")
+
+    return switch
+
+
+def test_an_unread_todo_leaves_open_what_the_own_archive_lacks(unread, todo, say):  # noqa: F811
+    """b-7 stands in the own archive, x-9 nowhere else, b-1 in the own todo."""
+    unread()
+    todo.write_text(WAITING, encoding="utf-8")
+    refused = say("move", "b-2", "ready", "--reason", "x")
+    unclear = WORDS["unclear"]
+    ids = f"b-1 ({title(OPEN)}), x-9 ({unclear})"
+    assert refused["error"] == f"not_yet: {texts()['missing']['depends'].format(ids=ids)}"
+    noted = waits(1, 3, "b-1  ", "x-9").replace(GONE, unclear)
+    assert f"- [ ] After it{noted} #lh  [id:: b-2]" in todo.read_text(encoding="utf-8")
+    answer = say("list")
+    assert answer["tasks"][0]["waits_for"] == ["b-1", "x-9"]
+    assert [w.partition(":")[0] for w in answer["warnings"]] == ["ids_unreadable"]
+    unread()
+    say("sync")
+    named = waits(1, 3, "b-1  ", "x-9")
+    assert f"- [ ] After it{named} #lh  [id:: b-2]" in todo.read_text(encoding="utf-8")
+    unread()
+    todo.write_text(WAITING.replace("b-1, b-7, x-9", "b-7"), encoding="utf-8")
+    assert say("move", "b-2", "ready", "--reason", "x")["ok"] is True, "what is archived is done"
+
+
+def test_beside_an_unread_own_archive_everything_missing_is_open(unread, todo, say):  # noqa: F811
+    unread()
+    todo.with_name("Archive.md").unlink()
+    todo.write_text(WAITING, encoding="utf-8")
+    refused = say("move", "b-2", "ready", "--reason", "x")
+    unclear = WORDS["unclear"]
+    ids = f"b-1 ({title(OPEN)}), b-7 ({unclear}), x-9 ({unclear})"
+    assert refused["error"] == f"not_yet: {texts()['missing']['depends'].format(ids=ids)}"
+    assert say("list")["tasks"][0]["waits_for"] == ["b-1", "b-7", "x-9"]
+
+
+def test_an_unread_todo_pushes_no_card_back(unread, noo, todo, say):  # noqa: F811
+    """x-7 stands in the archive of the other project: that settles it while all can be read."""
+    (noo / "Archive.md").write_text("- [x] theirs  [id:: x-7]\n", encoding="utf-8")
+    cards = "".join(
+        f"- [{mark}] Task  [id:: b-{n}]  [dependsOn:: x-7, b-9]\n\t- {DONE_WHEN} it runs\n"
+        for n, mark in enumerate((OPEN, READY, WORKING), 1)
+    )
+    todo.write_text(cards + "- [x] Own  [id:: b-9]\n", encoding="utf-8")
+    say("sync")
+    assert WORDS["unclear"] not in todo.read_text(encoding="utf-8")
+    unread()
+    assert say("sync")["moved"] == []
+    text = todo.read_text(encoding="utf-8")
+    assert all(f"- [{mark}] Task (" in text for mark in (OPEN, READY, WORKING))
+    assert text.count(WORDS["unclear"]) == 3, "and each says why it would not get there now"
+    todo.write_text(text.replace(f"- [{OPEN}]", f"- [{READY}]"), encoding="utf-8")
+    back = [(m["from"], m["to"]) for m in say("sync")["moved"]]
+    assert back == [(title(OPEN), title(READY)), (title(READY), title(OPEN))]
+
+
 def test_the_mark_in_the_own_todo_counts_before_one_elsewhere():
     text = card(DONE, "a-1") + card(OPEN, fields=needs("a-1", "a-2"))
     read = Todo(text, open_elsewhere={"a-1": OPEN, "a-2": WORKING})
     assert read.cards.open_marks == {"a-2": WORKING, "b-1": OPEN}
     read.set_mark("a-1", OPEN)
     assert read.cards.open_marks["a-1"] == OPEN and read.cards.open_marks["a-2"] == WORKING
+
+
+def test_an_open_mark_elsewhere_counts_before_the_own_archive():
+    text = card(OPEN, fields=needs("a-1", "a-2", "a-3"))
+    marks, archive = {"a-1": WORKING}, {"a-1", "a-2"}
+    read = Todo(text, open_elsewhere=marks, todos_unread=True, own_archive=archive)
+    assert waiting(read.cards["b-1"], read.cards) == ["a-1", "a-3"]
+    assert read.cards.unclear == {"a-3"}
 
 
 def test_a_move_by_command_reaches_the_cards_that_wait(todo, say):  # noqa: F811

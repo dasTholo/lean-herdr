@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from lean_herdr.adapters import openrouter
+from lean_herdr.adapters import bus, openrouter
 from lean_herdr.llm import llm
 from lean_herdr.settings import OVERLAY_PATH, SETTINGS_PATH, LlmSettings, SettingsError
 from tests.doubles import Completed
@@ -343,6 +343,35 @@ def test_a_provider_nobody_can_read_gets_no_request(text, monkeypatch, tmp_path,
     assert "no provider is asked" in err and str(SETTINGS_PATH) in err, err
     assert llm.prereview("the order", "+a line") == ("skipped", "settings_unreadable")
     assert asked == []
+
+
+def test_a_config_that_links_to_nothing_gets_no_request(monkeypatch, tmp_path, capsys):
+    """A missing file means claude. This one is there, and nobody can say what it held."""
+    path = _write_config(tmp_path, "")
+    path.unlink()
+    path.symlink_to(tmp_path / "gone.toml")
+    asked = _spy_both_providers(monkeypatch, tmp_path)
+    assert llm.main(["generate"]) == 0
+    out, err = capsys.readouterr()
+    assert asked == [] and out == "Changes to lean_herdr/llm.py, tests/test_llm.py\n"
+    assert "no provider is asked" in err and "a link to nothing" in err, err
+    (tmp_path / "gone.toml").write_text('[llm]\nprovider = "openrouter"\n', encoding="utf-8")
+    assert llm.file_settings(tmp_path) == NO_FILE, "a link to a file is as good as the file"
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"), [("GitUnusable", []), ("BusError", []), ("NoRepository", ["claude"])]
+)
+def test_only_a_git_that_finds_no_repository_means_claude(monkeypatch, capsys, kind, expected):
+    def boom(*_a, **_kw):
+        raise getattr(bus, kind)("fatal: what git says")
+
+    asked = _spy_both_providers(monkeypatch, Path())
+    monkeypatch.setattr(llm, "canonical_root", boom)
+    assert llm.main(["generate"]) == 0
+    out, err = capsys.readouterr()
+    assert asked == expected and out == "Changes to lean_herdr/llm.py, tests/test_llm.py\n"
+    assert "what git says" in err and ("no provider is asked" in err) is not bool(expected)
 
 
 def test_a_missing_file_asks_claude(monkeypatch, tmp_path, capsys):

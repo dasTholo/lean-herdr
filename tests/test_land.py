@@ -492,6 +492,37 @@ def test_no_error_of_wt_repeats_a_key_or_a_private_word(world, tmp_path, verb, b
     assert "zebra" not in told.lower() and KEY[-10:] not in told
 
 
+RED, PLAIN = "\x1b[1;31m", "\x1b[0m"
+MASKED = "in app/my_(withheld).py, (withheld): (withheld)"
+
+
+@pytest.mark.parametrize("red", ["", RED], ids=["plain", "coloured"])
+def test_no_refused_push_repeats_a_key_or_a_private_word(world, tmp_path, red):
+    """A colour code ends in a letter, and behind one no rule would look for a word."""
+    private_word(tmp_path, "zebra")
+    end = PLAIN if red else ""
+    said = f"in app/my_zebra.py, {red}Zebra{end}: {red}{KEY}{end} "
+    world.script(world.hook, HOOK.replace("exec", f"echo '{said}'; exit 1; exec"))
+    error = world.land()["error"]
+    assert error.startswith("push_failed: ") and MASKED in error
+    assert "zebra" not in error.lower() and KEY[-10:] not in error
+
+
+@pytest.mark.parametrize("code", ["check_broken", "git_failed"])
+def test_no_error_of_git_repeats_a_private_word(world, tmp_path, code):
+    """git names the address of an origin that is gone: before the merge, or behind it."""
+    private_word(tmp_path, "zebra")
+    gone = f"git -C '{world.root}' remote set-url origin '{tmp_path}/my_zebra.git'\n"
+    if code == "git_failed":
+        (world.bin / "after-merge").write_text(gone)
+    else:
+        subprocess.run(["sh", "-c", gone], check=True)
+    answer = world.land()
+    assert code in answer["error"] and answer["merged"] is (code == "git_failed"), answer
+    said = json.dumps(answer)
+    assert "my_(withheld).git" in said and "zebra" not in said.lower()
+
+
 def test_panes_that_do_not_close_keep_the_worktree(world):
     world.close_answer = {"ok": False, "error": "open_orders", "task_ids": ["o-9"]}
     answer = world.land()

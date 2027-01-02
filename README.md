@@ -123,9 +123,8 @@ The run's first order records the target, and it holds to the end. An order canc
 start is not that first order: its target does not count, so the next order starts the run anew and may
 name another target, while a `plan/<slug>` branch already built keeps its starting point. A tag
 you change later moves nothing: the board warns with `target_changed`. A run from before this record
-counts as merged once
-`work` or `main` carries its plan. The spec is read from the target, then from `work`; when the target
-lacks it, the first `plan brief` puts it into the worktree and the run commits it.
+counts as merged once `work` or `main` carries its plan. The spec is read from the target, then from
+`work`; when the target lacks it, the first `plan brief` puts it into the worktree and the run commits it.
 
 Every order names the branch, the target and the worktree to its worker. `dispatch`, `plan next`,
 `overview` and `board list` answer the target, too. An order without a plan has the target `work`.
@@ -634,8 +633,10 @@ of the todo. `--archive` adds `archived`, the id, title and date of the tasks in
 goes with no other option.
 Beside the warnings of a pass it tells of tasks that wait for each other (`dependency_cycle`, one shortest
 cycle per group) and of a dependency on an id no note of the vault has (`unknown_dependency`). Such a
-dependency is open: it stands in `waits_for`, and `ready` refuses the task. While a note of the vault cannot
-be read it counts as done, because it may stand there.
+dependency is open: it stands in `waits_for`, and `ready` refuses the task. While an archive cannot be
+read it counts as done, because it may stand there. While the todo of another project cannot be read,
+a dependency the own todo lacks counts as open, because it may stand open there, unless the project's own
+archive has its id: `ready` refuses the task and says so, and a task that is further along stays where it is.
 
 An id belongs to one task in the whole vault, because the Tasks plugin knows no projects: the todos and
 archives of all `[board.…]` tables count. `board add` takes the letters from the section's tasks and the
@@ -1101,7 +1102,9 @@ out again counts: it would be pushed all the same.
 A finding names `commit`, `file`, `line` and `rule`, never the text it found; a private word appears
 as `private:<its number in the list>`. A finding in a name has `(file name)` as its `file`, and a file
 with such a name is `(name withheld)` in every other finding, and in what `plan land` and `release`
-say about protected paths and an unclean checkout. An example in a test is exempt from the key rules when its own
+say about protected paths and an unclean checkout. Where they, `plan check` and `plan next` repeat the words
+of git, `wt` or a hook (`push_failed`, `merge_failed`, `git_failed`, `check_broken`), `(withheld)` stands in
+the place of a key or a private word. An example in a test is exempt from the key rules when its own
 line carries the comment `lean-herdr: scan-ok`, and `exemptions` lists it. Private words know no
 exemption. The exit code is 0 only when the search ran to its end and found nothing.
 
@@ -1159,10 +1162,16 @@ in `models.auto.toml` beside it, which beats the built-in; `--effort` beats
 `[llm].effort`, which beats the built-in `minimal`. The pre-review judge has
 keys of its own — see the work-order section. `models.auto.toml` is what
 `lean-herdr models` writes, and it loses to every line an operator wrote by
-hand. A broken `models.auto.toml` costs the overlay alone. A `config.toml` that cannot be read or holds
-a wrong value asks no provider at all, since nobody knows which one you chose: the commit message then
-comes from the builder's subject line or the file names, `llm prereview` answers `skipped`, and stderr
-says why. A missing file, or one without `[llm]` or `provider`, means `claude`. Neither costs the commit.
+hand. A broken `models.auto.toml` costs the overlay alone.
+
+No provider is asked while nobody can tell which one you chose. That is so when `config.toml` cannot be
+read (it is a link to nothing, a directory or no valid TOML), when it holds a wrong value or an unknown
+key in `[llm]`, an unknown key at the top level, a `[land]` table, a `roles` that is no table or a wrong
+`[routing]`, and when git does not answer or fails, so that nobody knows where the file is. A wrong value
+anywhere else in it, inside `[roles.<role>]` or `[models]` for one, is not looked at here: the provider it
+names is asked. The commit still happens without a provider: its message comes from the builder's subject
+line or the file names, `llm prereview` answers `skipped`, and stderr says why. A missing file, one
+without `[llm]` or `provider`, and a directory in no repository are no errors and mean `claude`.
 
 Which model and which runtime each role gets is configured per role, in
 `[roles.orchestrator]`, `[roles.builder]`, `[roles.reviewer]`, `[roles.plan-writer]` and `[roles.plan-reviewer]`:

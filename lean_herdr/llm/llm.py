@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from lean_herdr.adapters import claude, openrouter
-from lean_herdr.adapters.bus import GIT_TIMEOUT_S, BusError, GitUnusable, canonical_root
+from lean_herdr.adapters.bus import GIT_TIMEOUT_S, BusError, NoRepository, canonical_root
 from lean_herdr.adapters.openrouter import ENDPOINT, api_key
 from lean_herdr.adapters.worktree import find_worktree
 from lean_herdr.orders.orders import COMMIT_RE
@@ -550,10 +550,10 @@ def file_settings(root: Any = None, *, cwd: Any = None) -> LlmSettings:
     stderr, where an operator sees it without the commit paying for it.
 
     A missing file, no `[llm]` in it and a directory that is no repository are
-    the built-in defaults. A config.toml that cannot be read or holds a wrong
-    value is `provider = NO_PROVIDER`: nobody knows which provider the human
-    chose, so none gets a request. The same goes for a git that cannot say
-    where the file is.
+    the built-in defaults. A config.toml that cannot be read, a link to nothing
+    among them, or that `llm_settings()` refuses is `provider = NO_PROVIDER`:
+    nobody knows which provider the human chose, so none gets a request. The
+    same goes for a git that cannot say where the file is, whatever its reason.
 
     `SETTINGS_PATH` is relative and gets joined onto the repo root, not
     onto $PWD: the generator runs in the builder's worktree, and a
@@ -569,12 +569,14 @@ def file_settings(root: Any = None, *, cwd: Any = None) -> LlmSettings:
     try:
         try:
             base = Path(root) if root is not None else canonical_root(cwd)
-        except BusError as exc:
-            if isinstance(exc, GitUnusable):
-                raise
+        except NoRepository as exc:
             # No repository, no project: nobody has chosen anything there.
             print(f"lean-herdr llm: ignoring the settings file: {exc}", file=sys.stderr)
             return LlmSettings()
+        config = base / SETTINGS_PATH
+        if config.is_symlink() and not config.exists():
+            # `read_settings` takes it for a missing file. Somebody has put it there.
+            raise SettingsError(f"settings unreadable at {config}: a link to nothing")
         try:
             return llm_settings_layered(base)
         except OverlayError as exc:
@@ -584,9 +586,9 @@ def file_settings(root: Any = None, *, cwd: Any = None) -> LlmSettings:
             # config.toml.
             print(f"lean-herdr llm: ignoring the overlay: {exc}", file=sys.stderr)
             return llm_settings(read_settings(base / SETTINGS_PATH))
-    except (SettingsError, GitUnusable, OSError, subprocess.SubprocessError, ValueError) as exc:
-        # GitUnusable: a git that is missing, hung, or answers a path that does
-        # not decode. OSError, SubprocessError and ValueError stay as the belt
+    except (SettingsError, BusError, OSError, subprocess.SubprocessError, ValueError) as exc:
+        # BusError: a git that is missing, hung, answers a path that does not
+        # decode, or fails itself. OSError, SubprocessError and ValueError stay as the belt
         # on this function's own promise: it never raises, because a raise here
         # aborts the commit worktrunk is in the middle of, and in `prereview`
         # mode it would end as a traceback with exit 1 -- this CLI's word for

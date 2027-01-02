@@ -1,4 +1,5 @@
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from lean_herdr.plan.plan import (
     PlanError,
     Task,
     branch_findings,
+    git_failed,
     load_plan,
     object_at,
     outline,
@@ -21,6 +23,7 @@ from lean_herdr.plan.plan import (
     structure,
 )
 from tests.doubles import Completed, FakeProc
+from tests.landworld import private_word
 
 ROOT = Path("/repo")
 SLUG = "shop"
@@ -126,6 +129,27 @@ def test_the_text_of_git_is_one_short_line():
         object_at(ROOT, "main:x", runner=FakeProc(default=broken))
     said = str(caught.value).removeprefix("git_failed: cannot look up main:x: ")
     assert said.startswith("error: a fatal: b x") and len(said) == SAID_MAX and said[-1] == "…"
+
+
+def test_the_text_of_git_repeats_no_private_word(monkeypatch, tmp_path):
+    """The word would stand where the text is cut: masked first, it does not leave a half."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    private_word(tmp_path, "zebra")
+    said = f"fatal: my_zebra {'x' * (SAID_MAX - 21)} zebra"
+    broken = Completed(returncode=128, stderr=said)
+    with pytest.raises(PlanError, match=r"^git_failed: .*: fatal: my_\(withheld\) x") as caught:
+        object_at(ROOT, "main:x", runner=FakeProc(default=broken))
+    assert "zeb" not in str(caught.value)
+
+
+def test_neither_a_name_nor_a_colour_shows_a_private_word_in_an_error_of_git(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    private_word(tmp_path, "zebra")
+    what = "cannot read docs/my-zebra.md on plan/zebra"
+    named = "git_failed: cannot read docs/my-(withheld).md on plan/(withheld)"
+    assert str(git_failed(what, None)) == f"{named}: git gave no answer"
+    red = subprocess.CompletedProcess([], 128, "", "\x1b[31mzebra\x1b[m: \x1b[1;31mZebra")
+    assert str(git_failed(what, red)) == f"{named}: (withheld): (withheld)"
 
 
 def test_outline_hands_the_plan_on_stdin_and_runs_in_the_root():

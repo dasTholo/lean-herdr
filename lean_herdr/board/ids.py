@@ -33,6 +33,8 @@ class VaultIds:
     open_marks: dict[str, str] = field(default_factory=dict)
     #: What could not be read. While there is one, no id is sure to be free.
     problems: list[str] = field(default_factory=list)
+    #: Another todo is among it, or a table that names one: `open_marks` may lack a task.
+    todos_unread: bool = False
     #: The digest of every card in the board's own archive.
     archived: dict[str, str] = field(default_factory=dict)
 
@@ -44,6 +46,11 @@ class VaultIds:
     def in_archive(self, task_id: str) -> bool:
         """Whether the board's own archive has a task with this id."""
         return self.archive in self.notes.get(task_id, ())
+
+    @property
+    def own_archive(self) -> set[str]:
+        """The ids of every task in the board's own archive. Empty while it cannot be read."""
+        return {task_id for task_id in self.notes if self.in_archive(task_id)}
 
     def strangers(self, task_id: str) -> list[str]:
         """The notes with a task of this id, the board's own two left out."""
@@ -86,6 +93,7 @@ def vault_ids(repo: str, paths: BoardPaths) -> VaultIds:
     vault, others, broken = other_boards(repo)
     found = VaultIds(own=_name(paths.todo, vault), archive=_name(paths.archive, vault))
     found.problems += [f"ids_unreadable: {text}" for text in broken]
+    found.todos_unread = bool(broken)
     notes = [paths.archive, *(note for other in others for note in (other.todo, other.archive))]
     todos = {other.todo for other in others}
     # Two boards may share an archive: once is enough, or each id in it would be double.
@@ -97,6 +105,7 @@ def vault_ids(repo: str, paths: BoardPaths) -> VaultIds:
             text = note.read_bytes().decode("utf-8")
         except (OSError, UnicodeError) as exc:
             found.problems.append(f"ids_unreadable: {name}: {type(exc).__name__}")
+            found.todos_unread = found.todos_unread or note in todos
             continue
         found.taken.update(ids_in(text))
         if note in todos:

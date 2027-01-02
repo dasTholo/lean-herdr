@@ -87,7 +87,6 @@ PROTECTED = (
 DOCS = ("docs/**", "**/*.md")
 
 _HOOK_LINE = re.compile(r"^[^#\n]*\blean-herdr scan --push\b", re.MULTILINE)
-_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 @dataclass(frozen=True)
@@ -296,7 +295,7 @@ def failure(runner: Any, root: Path, code: str, *cmd: str) -> tuple[int | None, 
     except (OSError, subprocess.SubprocessError) as exc:
         return None, LandError(code, masked(f"{cmd[0]}: {exc}"))
     # Before the cut: half a key is one that no rule finds.
-    said = masked(_ANSI.sub("", f"{done.stdout}\n{done.stderr}")).strip()[-SAID_LEN:]
+    said = masked(f"{done.stdout}\n{done.stderr}").strip()[-SAID_LEN:]
     return done.returncode, LandError(code, said or f"{cmd[0]} exited {done.returncode}")
 
 

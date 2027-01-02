@@ -409,6 +409,27 @@ def test_a_failed_push_is_repeated_alone(world):
     assert world.tip("main") == world.on_origin("main") == new, "one release, not two"
 
 
+@pytest.mark.parametrize("code", ["check_broken", "push_failed", "git_failed"])
+def test_no_error_of_git_repeats_a_private_word(world, tmp_path, monkeypatch, code):
+    private_word(tmp_path, "zebra")
+    tip, real = world.tip("dev"), module._advance
+
+    def gone(*args):
+        if args:
+            real(*args)
+        world.git("remote", "set-url", "origin", str(tmp_path / "my_zebra.git"))
+
+    if code == "check_broken":
+        gone()
+    elif code == "git_failed":
+        monkeypatch.setattr(module, "_advance", gone)
+    else:
+        world.script(world.hook, HOOK.replace("exec", "echo in my_zebra.git; exit 1; exec"))
+    answer = call(world, approve=tip)
+    assert code in answer["error"] and "my_(withheld).git" in json.dumps(answer), answer
+    assert "zebra" not in json.dumps(answer).lower()
+
+
 class Killed(BaseException):
     pass
 

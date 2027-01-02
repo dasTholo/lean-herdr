@@ -50,6 +50,7 @@ note = "(Wartet auf: {blockers}, {settled} von {total} gelöst)"
 blocker = "{id} ({column})"
 more = " und {count} weitere"
 missing = "nicht gefunden"
+unclear = "ungeklärt, eine andere Todo ist nicht lesbar"
 
 # What a column still asks of a card.
 [missing]
