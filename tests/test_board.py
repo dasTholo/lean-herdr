@@ -9,6 +9,7 @@ import pytest
 from lean_herdr.board import board as module
 from lean_herdr.board import memory, vaultfs
 from lean_herdr.board.board import run_board
+from lean_herdr.board.choosing import SPECS_TIMEOUT_S
 from lean_herdr.board.columns import (
     ACCEPTANCE,
     DONE,
@@ -217,7 +218,9 @@ def test_two_failures_at_once_are_both_told(todo, say):
 
 
 def test_the_lock_waits_longer_than_its_holder_may():
-    assert vaultfs.LOCK_TIMEOUT_S > AGENTS_TIMEOUT_S + RUNS_TIMEOUT_S
+    # `board take` is the longest holder: herdr's list of agents, the runs, then the specs.
+    held = (AGENTS_TIMEOUT_S, RUNS_TIMEOUT_S, SPECS_TIMEOUT_S)
+    assert vaultfs.LOCK_TIMEOUT_S > sum(held)
 
 
 def test_a_card_goes_all_the_way_with_real_git(root, todo):

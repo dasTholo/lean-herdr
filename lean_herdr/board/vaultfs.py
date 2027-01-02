@@ -13,9 +13,10 @@ from pathlib import Path
 
 LOCK_FILE = "board.lock"
 #: More than the holder may wait while it has the lock: 2 s for herdr's list of agents
-#: (`overview.AGENTS_TIMEOUT_S`) and 4 s for git and lean-md over all runs together
-#: (`runs.RUNS_TIMEOUT_S`). The notice in Obsidian (`hooks.NOTICE_TIMEOUT_S`) comes after it.
-LOCK_TIMEOUT_S = 7.0
+#: (`overview.AGENTS_TIMEOUT_S`), 4 s for git and lean-md over all runs together
+#: (`runs.RUNS_TIMEOUT_S`) and 2 s for the search for specs and branches
+#: (`choosing.SPECS_TIMEOUT_S`). The notice in Obsidian (`hooks.NOTICE_TIMEOUT_S`) comes after it.
+LOCK_TIMEOUT_S = 9.0
 LOCK_INTERVAL_S = 0.05
 
 #: One folder or file name: no separator, no leading dot, nothing a wiki link reads.
