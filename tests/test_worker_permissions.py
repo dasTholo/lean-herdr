@@ -248,6 +248,7 @@ def test_no_worker_may_touch_the_board(gate_root):
     orchestrator."""
     for role in WORKERS:
         commands = ("sync", "show b-1", "move b-1 done --reason x", "add --title x", "archive")
+        commands += ("next", "take b-1")
         for command in commands:
             assert not may(role, f"lean-herdr board {command}", gate_root), f"{role}: {command}"
         named = [rule for rule in claude_rules(role, "allow", gate_root) if "board" in rule]
@@ -628,6 +629,8 @@ def test_the_orchestrator_steers_a_plan_and_fetches_no_brief(gate_root):
         "lean-herdr plan check *",
         "lean-herdr overview *",
         "lean-herdr board list *",
+        "lean-herdr board next *",
+        "lean-herdr board take *",
         "lean-herdr board show *",
         "lean-herdr board move *",
         "lean-herdr board add *",
@@ -722,6 +725,8 @@ CLAUDE_ORCHESTRATOR_ALLOW = [
     "Bash(lean-herdr release:*)",
     "Bash(lean-herdr overview:*)",
     "Bash(lean-herdr board list:*)",
+    "Bash(lean-herdr board next:*)",
+    "Bash(lean-herdr board take:*)",
     "Bash(lean-herdr board show:*)",
     "Bash(lean-herdr board move:*)",
     "Bash(lean-herdr board add:*)",

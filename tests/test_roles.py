@@ -256,8 +256,19 @@ def test_orchestrator_answers_about_tasks_from_board_list():
     for part in (
         "answer from this command and not from the todo: lean-herdr board list",
         "only when the human explicitly asks for finished tasks",
-        "Asked what comes next, answer from lean-herdr board list --ranked",
+        "Asked what comes next, answer from lean-herdr board next",
         "Choosing and starting a task stays with the human.",
+    ):
+        assert part in text, part
+
+
+def test_orchestrator_takes_a_task_on_the_humans_word_alone_and_releases_none():
+    text = _text("orchestrator")
+    for part in (
+        "When they say that you begin the next one, or name one: lean-herdr board take <id>",
+        "A task without a `spec` you do not take",
+        "take no other task in its place",
+        "`ready` is the human's release: you move no task there",
     ):
         assert part in text, part
 

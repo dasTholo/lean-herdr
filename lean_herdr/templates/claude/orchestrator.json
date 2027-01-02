@@ -24,6 +24,8 @@
       "Bash(lean-herdr release:*)",
       "Bash(lean-herdr overview:*)",
       "Bash(lean-herdr board list:*)",
+      "Bash(lean-herdr board next:*)",
+      "Bash(lean-herdr board take:*)",
       "Bash(lean-herdr board show:*)",
       "Bash(lean-herdr board move:*)",
       "Bash(lean-herdr board add:*)",

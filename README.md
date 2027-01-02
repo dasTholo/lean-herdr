@@ -956,7 +956,7 @@ its `ctx_execute`, which runs arbitrary code, and denies `herdr agent`,
 pane, and it pushes through `lean-herdr plan land` alone. It grants the commands of its job:
 `lean-herdr dispatch`, `lean-herdr plan next`, `show`, `check` and `land`, `lean-herdr release` (the
 look alone: `--approve` is yours), `lean-herdr overview`,
-`lean-herdr board list`, `show`, `move`, `add` and `archive`,
+`lean-herdr board list`, `next`, `take`, `show`, `move`, `add` and `archive`,
 `herdr worktree list`, `herdr workspace report-metadata`, `wt`, `git status`,
 `git log` and lean-ctx's other tools.
 

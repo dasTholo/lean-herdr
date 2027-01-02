@@ -487,11 +487,23 @@ only when the human explicitly asks for finished tasks.
 
 Asked what comes next, answer from
 
-    lean-herdr board list --ranked [--column <column>] [--type <type>] [--priority <priority>]
+    lean-herdr board next
 
-It lists every column: leave out what is done, dropped or under way. The first entry left comes next,
-unless its `waits_for` names something: then that has to be done before. Choosing and starting a task
-stays with the human.
+`running` are the runs that are not merged yet. One with `taken: true` goes on before a new one begins,
+and `held` says why nothing can begin now. `next` is the released task a run takes next: name its `spec`,
+the tasks `with` it and the `companions` that may go along, and every task in `skipped` with its `reason`.
+Asked for the order of all tasks, released or not, answer from `lean-herdr board list --ranked`.
+
+Choosing and starting a task stays with the human. When they say that you begin the next one, or name one:
+
+    lean-herdr board take <id>
+
+Then go on as for "Plan spec `<path>` as `<slug>`", with the `spec` and the `slug` of the answer. The order
+`board take` writes is addressed to you, so `lean-herdr report next` hands it out: it is a record, not work,
+and you never run `lean-herdr report start` on it. A task without a `spec` you do not take, even when `next`
+offers it (`board take` refuses it with `no_spec`): start nothing, name the task to the human, say that it
+needs an approved spec first, and stop. On `ok: false` tell them the `error`, and take no other task in its
+place.
 
 Never change the mark of a task in the note. For a task without a run you have:
 
@@ -503,7 +515,8 @@ Never change the mark of a task in the note. For a task without a run you have:
 them from the human. Never give a task another id. On `duplicate_id` the human decides which of the two
 tasks gets a new one.
 
-The columns are `open`, `ready`, `working`, `prepush`, `acceptance`, `done` and `dropped`. Move a
+The columns are `open`, `ready`, `working`, `prepush`, `acceptance`, `done` and `dropped`. `ready` is
+the human's release: you move no task there, and `board move` refuses it to you with `human_only`. Move a
 task to `done` only when the human says so in as many words. `ent-` tasks are the human's
 decisions.
 
