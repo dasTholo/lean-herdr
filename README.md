@@ -563,12 +563,16 @@ out, the branch tag too.
 | Column | Mark | Asks for | Moved by |
 |---|---|---|---|
 | `open` | `[ ]` | nothing | you |
-| `ready` | `[>]` | a done-when line below the task, no open `dependsOn` | you |
+| `ready` | `[>]` | a done-when line below the task | you alone: it releases the task |
 | `working` | `[/]` | nothing | lean-herdr, or you without a run |
 | `prepush` | `[p]` | `plan next` answers `merge` | lean-herdr |
 | `acceptance` | `[a]` | the run's target carries the plan, `origin/main` does not | lean-herdr |
 | `done` | `[x]` | `origin/main` carries the plan; without a run nothing | lean-herdr, or you without a run |
 | `dropped` | `[-]` | a line with the reason below the task | you |
+
+`ready` is your release. It does not ask for the dependencies, so you can release a whole chain at once;
+what a task still waits for stands behind its title. `board move <id> ready` is yours as well: an agent
+gets `human_only`.
 
 `lean_herdr/templates/notes/de.toml` holds the German words of all this: the titles of the columns,
 which `board move` takes as well (`[columns]`), and how the done-when line and the line with the
@@ -584,8 +588,7 @@ yourself.
 A pass runs after each write into the order log, with `plan next`, `dispatch close` and `workspace
 up`, and when a wait ends with `agent_gone`. A card you moved stays if its column asks for nothing
 more. Otherwise it comes back, and a line below it says what is missing. The line goes once nothing is
-missing any more; if that happened in the pass that sent the card back, it stays until the card's next
-move. Behind the title of a task that
+missing any more. Behind the title of a task that
 waits for others stands which ones, each with its column, and how many of all are done (`[waits]` in
 `de.toml`): the first five in the order of `dependsOn`, the rest as a number. The pass keeps it current and takes it away with
 the last open one; a task on `done` or `dropped` has none, and one with a doubled id keeps its line as it
@@ -633,10 +636,10 @@ of the todo. `--archive` adds `archived`, the id, title and date of the tasks in
 goes with no other option.
 Beside the warnings of a pass it tells of tasks that wait for each other (`dependency_cycle`, one shortest
 cycle per group) and of a dependency on an id no note of the vault has (`unknown_dependency`). Such a
-dependency is open: it stands in `waits_for`, and `ready` refuses the task. While an archive cannot be
+dependency is open: it stands in `waits_for`. While an archive cannot be
 read it counts as done, because it may stand there. While the todo of another project cannot be read,
 a dependency the own todo lacks counts as open, because it may stand open there, unless the project's own
-archive has its id: `ready` refuses the task and says so, and a task that is further along stays where it is.
+archive has its id.
 
 An id belongs to one task in the whole vault, because the Tasks plugin knows no projects: the todos and
 archives of all `[board.…]` tables count. `board add` takes the letters from the section's tasks and the

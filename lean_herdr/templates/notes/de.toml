@@ -43,7 +43,7 @@ failed = "Auftrag fehlgeschlagen: {text}"
 escalate = "Eskalation: {reason}"
 double = "ID doppelt, auch in {notes}"
 
-# What a card waits for: behind its title, and as `{ids}` in the refusal of a move below.
+# What a card waits for, behind its title.
 # A note is found again by this form: after a change the old ones stay on the cards.
 [waits]
 note = "(Wartet auf: {blockers}, {settled} von {total} gelöst)"
@@ -56,7 +56,6 @@ unclear = "ungeklärt, eine andere Todo ist nicht lesbar"
 [missing]
 mark = "unbekanntes Zeichen"
 done_when = "„Fertig, wenn“ fehlt"
-depends = "nicht erledigt: {ids}"
 dropped = "eine Unterzeile „Verworfen:“ mit dem Grund fehlt"
 run = "kein Lauf für diese Aufgabe"
 prepush = "Lauf `{run}` ist nicht bereit zum Merge ({phase})"

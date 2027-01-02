@@ -8,7 +8,7 @@ from lean_herdr.board.texts import texts
 from lean_herdr.board.todo import Todo
 from tests.doubles import write_vault
 from tests.test_board import OTHER, TABLE, root, say, todo  # noqa: F401 -- fixtures
-from tests.test_board_columns import Board, back, card, run
+from tests.test_board_columns import Board, card, run
 
 WORDS = texts()["waits"]
 GONE, DONE_WHEN = WORDS["missing"], texts()["todo"]["done_when"]
@@ -62,9 +62,7 @@ def test_a_second_pass_changes_nothing_whatever_moved_in_the_first():
     board.settle()
     board.drag(READY)
     board.settle({"a-1": run(WORKING)})
-    asked = texts()["missing"]["depends"]
-    lack = asked.format(ids=WORDS["blocker"].format(id="a-1", column=title(WORKING)))
-    assert waits(0, 1, "a-1 /") in line(board) and back(OPEN, lack) in board.text
+    assert waits(0, 1, "a-1 /") in line(board) and board.mark() == READY
     before = board.text
     assert board.settle({"a-1": run(WORKING)}) == [] and board.text == before
 
@@ -148,11 +146,8 @@ WAITING = f"""\
 
 def test_an_id_no_note_has_is_open_everywhere(todo, say):  # noqa: F811
     todo.write_text(WAITING, encoding="utf-8")
-    refused = say("move", "b-2", "ready", "--reason", "x")
+    say("sync")
     named = waits(1, 3, "b-1  ", "x-9")
-    asked = texts()["missing"]["depends"]
-    ids = f"b-1 ({title(OPEN)}), x-9 ({GONE})"
-    assert refused["error"] == f"not_yet: {asked.format(ids=ids)}"
     assert f"- [ ] After it{named} #lh  [id:: b-2]" in todo.read_text(encoding="utf-8")
     answer = say("list")
     assert answer["tasks"][0]["waits_for"] == answer["tasks"][0]["waits_for_all"] == ["b-1", "x-9"]
@@ -186,9 +181,7 @@ def noo(monkeypatch, tmp_path, root, todo):  # noqa: F811
 def test_an_open_task_in_another_todo_holds_a_card_back(noo, todo, say, mark):  # noqa: F811
     (noo / "Todo.md").write_text(f"- [{mark}] theirs  [id:: x-9]\n", encoding="utf-8")
     todo.write_text(WAITING, encoding="utf-8")
-    refused = say("move", "b-2", "ready", "--reason", "x")
-    ids = f"b-1 ({title(OPEN)}), x-9 ({title(mark)})"
-    assert refused["error"] == f"not_yet: {texts()['missing']['depends'].format(ids=ids)}"
+    say("sync")
     assert waits(1, 3, "b-1  ", f"x-9 {mark}") in todo.read_text(encoding="utf-8")
     answer = say("list")
     assert answer["tasks"][0]["waits_for"] == answer["tasks"][0]["waits_for_all"] == ["b-1", "x-9"]
@@ -237,10 +230,8 @@ def test_an_unread_todo_leaves_open_what_the_own_archive_lacks(unread, todo, say
     """b-7 stands in the own archive, x-9 nowhere else, b-1 in the own todo."""
     unread()
     todo.write_text(WAITING, encoding="utf-8")
-    refused = say("move", "b-2", "ready", "--reason", "x")
+    say("sync")
     unclear = WORDS["unclear"]
-    ids = f"b-1 ({title(OPEN)}), x-9 ({unclear})"
-    assert refused["error"] == f"not_yet: {texts()['missing']['depends'].format(ids=ids)}"
     noted = waits(1, 3, "b-1  ", "x-9").replace(GONE, unclear)
     assert f"- [ ] After it{noted} #lh  [id:: b-2]" in todo.read_text(encoding="utf-8")
     answer = say("list")
@@ -252,17 +243,17 @@ def test_an_unread_todo_leaves_open_what_the_own_archive_lacks(unread, todo, say
     assert f"- [ ] After it{named} #lh  [id:: b-2]" in todo.read_text(encoding="utf-8")
     unread()
     todo.write_text(WAITING.replace("b-1, b-7, x-9", "b-7"), encoding="utf-8")
-    assert say("move", "b-2", "ready", "--reason", "x")["ok"] is True, "what is archived is done"
+    say("sync")
+    assert "- [ ] After it #lh  [id:: b-2]" in todo.read_text(encoding="utf-8"), "archived is done"
 
 
 def test_beside_an_unread_own_archive_everything_missing_is_open(unread, todo, say):  # noqa: F811
     unread()
     todo.with_name("Archive.md").unlink()
     todo.write_text(WAITING, encoding="utf-8")
-    refused = say("move", "b-2", "ready", "--reason", "x")
-    unclear = WORDS["unclear"]
-    ids = f"b-1 ({title(OPEN)}), b-7 ({unclear}), x-9 ({unclear})"
-    assert refused["error"] == f"not_yet: {texts()['missing']['depends'].format(ids=ids)}"
+    say("sync")
+    noted = waits(0, 3, "b-1  ", "b-7", "x-9").replace(GONE, WORDS["unclear"])
+    assert f"- [ ] After it{noted} #lh  [id:: b-2]" in todo.read_text(encoding="utf-8")
     assert say("list")["tasks"][0]["waits_for"] == ["b-1", "b-7", "x-9"]
 
 
@@ -280,10 +271,9 @@ def test_an_unread_todo_pushes_no_card_back(unread, noo, todo, say):  # noqa: F8
     assert say("sync")["moved"] == []
     text = todo.read_text(encoding="utf-8")
     assert all(f"- [{mark}] Task (" in text for mark in (OPEN, READY, WORKING))
-    assert text.count(WORDS["unclear"]) == 3, "and each says why it would not get there now"
+    assert text.count(WORDS["unclear"]) == 3, "and each says what nobody can tell"
     todo.write_text(text.replace(f"- [{OPEN}]", f"- [{READY}]"), encoding="utf-8")
-    back = [(m["from"], m["to"]) for m in say("sync")["moved"]]
-    assert back == [(title(OPEN), title(READY)), (title(READY), title(OPEN))]
+    assert [(m["from"], m["to"]) for m in say("sync")["moved"]] == [(title(OPEN), title(READY))]
 
 
 def test_the_mark_in_the_own_todo_counts_before_one_elsewhere():

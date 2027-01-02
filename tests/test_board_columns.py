@@ -1,7 +1,5 @@
 """What a column asks, how a card follows its run, and what a move by hand meets."""
 
-import json
-
 import pytest
 
 from lean_herdr.board.columns import (
@@ -158,60 +156,46 @@ def test_without_origin_main_the_merge_is_enough_and_the_human_moves():
     assert board.settle(merged) == [("b-1", ACCEPTANCE, DONE, HAND)]
 
 
-def test_ready_asks_for_done_when_and_every_dependency():
-    fields = "  [dependsOn:: a-1, a-2, a-9]"
-    others = card(DONE, "a-1") + card(OPEN, "a-2")
-    board = Board(others + card(OPEN, "b-1", fields=fields))
+def waits_for(task, mark):
+    """What stands behind the title of a card about this dependency."""
+    return WORDS["waits"]["blocker"].format(id=task, column=title(mark))
+
+
+def test_ready_asks_for_done_when_and_for_no_dependency():
+    board = Board(card(OPEN, "a-2") + card(OPEN, "b-1", fields="  [dependsOn:: a-2, a-9]"))
     board.settle()
     board.drag(READY)
     board.settle()
-    asked = WORDS["missing"]
-    lack = f"{asked['done_when']}, {asked['depends'].format(ids=f'a-2 ({title(OPEN)})')}"
+    lack = WORDS["missing"]["done_when"]
     assert board.mark() == OPEN and back(OPEN, lack) in board.text
-    board.drag(DONE, "a-2")
-    board.settle()
-    assert back(OPEN, asked["done_when"]) in board.text, "only what is still missing"
     board.text += f"\t- {WORDS['todo']['done_when']} it runs\n"
     board.settle()
     assert back(OPEN, "").rstrip() not in board.text
     board.drag(READY)
     assert board.settle() == [("b-1", OPEN, READY, HAND)]
+    assert board.settle() == [] and board.mark() == READY
+    assert waits_for("a-2", OPEN) in board.text, "what it waits for still stands on it"
 
 
-def test_the_reason_stays_when_the_blocker_is_done_in_the_same_pass():
-    """Gone at once, it would leave a card that jumped back without a word."""
+@pytest.mark.parametrize("kept", [READY, [READY, "x"]])
+def test_a_card_an_older_version_sent_back_for_a_dependency_says_it_no_longer(kept):
     done_when = f"{WORDS['todo']['done_when']} it runs"
-    waits = card(OPEN, "b-1", done_when, fields="  [dependsOn:: a-1]")
-    board = Board(waits + card(PREPUSH, "a-1"))
-    board.settle({"a-1": run(PREPUSH)})
-    board.drag(READY)
-    board.settle({"a-1": run(DONE)})
-    lack = WORDS["missing"]["depends"].format(ids=f"a-1 ({title(PREPUSH)})")
-    assert (board.mark(), board.mark("a-1")) == (OPEN, DONE)
-    assert back(OPEN, lack) in board.text
-    board.memory = json.loads(json.dumps(board.memory))
-    board.settle({"a-1": run(DONE)})
-    assert back(OPEN, lack) in board.text, "until the card moves again"
-    board.drag(READY)
-    assert board.settle({"a-1": run(DONE)}) == [("b-1", OPEN, READY, HAND)]
-    assert back(OPEN, lack) not in board.text
+    told = WORDS["line"]["back"].format(column=title(OPEN), missing="x")
+    board = Board(card(OPEN, "a-1") + card(OPEN, "b-1", told, done_when))
+    board.memory = {"b-1": {"mark": OPEN, "run": None, "lines": [told], "back": kept}}
+    assert board.settle() == []
+    assert told not in board.text and board.memory["b-1"]["back"] is None
 
 
 def test_a_dependency_on_an_open_subtask_still_waits():
     """A subtask is no card, but its id is in the todo: not settled before its box is ticked."""
     parent = "- [ ] Parent #lh  [id:: a-1]\n\t- [ ] part  [id:: a-2]\n"
-    done_when = f"{WORDS['todo']['done_when']} it runs"
-    board = Board(parent + card(OPEN, "b-1", done_when, fields="  [dependsOn:: a-2]"))
+    board = Board(parent + card(OPEN, "b-1", fields="  [dependsOn:: a-2]"))
     board.settle()
-    board.drag(READY)
-    board.settle()
-    lack = WORDS["missing"]["depends"].format(ids=f"a-2 ({title(OPEN)})")
-    assert board.mark() == OPEN and back(OPEN, lack) in board.text
+    assert waits_for("a-2", OPEN) in board.text
     board.text = board.text.replace("[ ] part", "[x] part")
     board.settle()
-    assert back(OPEN, lack) not in board.text
-    board.drag(READY)
-    assert board.settle() == [("b-1", OPEN, READY, HAND)]
+    assert waits_for("a-2", OPEN) not in board.text
 
 
 @pytest.mark.parametrize(

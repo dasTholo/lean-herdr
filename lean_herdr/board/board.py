@@ -26,6 +26,7 @@ from lean_herdr.board.columns import (
     DECISION,
     DROPPED,
     OPEN,
+    READY,
     Change,
     Run,
     entry_of,
@@ -46,6 +47,7 @@ from lean_herdr.board.texts import clean, texts
 from lean_herdr.board.todo import Todo, TodoError, tag_names
 from lean_herdr.board.vaultfs import VaultError, vault_lock, write_note
 from lean_herdr.orders.orderlog import OrderLogError, state_dir
+from lean_herdr.plan.adopt import for_an_agent
 from lean_herdr.plan.landcfg import land_settings
 from lean_herdr.plan.target import tagged
 from lean_herdr.settings import SettingsError, project_settings
@@ -236,7 +238,6 @@ def update_todo(
                 state.todo,
                 state.memory,
                 state.runs.by_task,
-                state.changes,
                 unknown=unread,
                 doubled=state.doubled,
                 half_moved=half_moved,
@@ -312,6 +313,9 @@ def move_card(task_id: str, column: str, reason: str) -> Act:
             return {"ok": False, "error": no_column(column)}
         if task_id.startswith(DECISION):
             return {"ok": False, "error": f"decision: {task_id} is the human's to move"}
+        if mark == READY and for_an_agent():
+            why = f"only the human releases a card: {task_id} is theirs to drag there"
+            return {"ok": False, "error": f"human_only: {why}"}
         card = state.todo.cards.get(task_id)
         if card is None and (why := _refusal(state.todo, task_id)):
             return {"ok": False, "error": why}
@@ -321,7 +325,7 @@ def move_card(task_id: str, column: str, reason: str) -> Act:
         if task_id in state.doubled:
             return {"ok": False, "error": _double(state, task_id)}
         run = state.runs.by_task.get(task_id)
-        lack = None if mark == DROPPED else missing(card, mark, state.todo.cards, run)
+        lack = None if mark == DROPPED else missing(card, mark, run)
         if lack is not None:
             return {
                 "ok": False,

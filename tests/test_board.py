@@ -29,6 +29,7 @@ from tests.gitrepo import GitRepo
 from tests.test_plancmd import CLEAN, PLAN_FILE, Repo, order
 
 SPEC = "docs/specs/shop-design.md"
+AGENT_NAMES = ("LEAN_HERDR_AGENT", "LEAN_HERDR_ROLE")
 WORDS = texts()
 #: How a refusal names the open b-1.
 B_1 = f"b-1 ({title(OPEN)})"
@@ -57,6 +58,9 @@ solo = "Lean/Solo.md"
 def root(tmp_path, monkeypatch):
     """A repository with a board in a vault under tmp_path, and a herdr that is silent."""
     monkeypatch.setenv("LEAN_CTX_DATA_DIR", str(tmp_path / "data"))
+    # A worker's pane sets them, and only the human releases a card.
+    for name in AGENT_NAMES:
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr("shutil.which", which_stub(False))
     lean = write_vault(monkeypatch, tmp_path, TABLE).parents[2] / "Lean"
     lean.mkdir()
@@ -84,6 +88,11 @@ def say(root, capsys):
         return json.loads(out)
 
     return run
+
+
+def waits_for(blocker):
+    """The note behind the title of a card with this one dependency."""
+    return WORDS["waits"]["note"].format(blockers=blocker, settled=0, total=1)
 
 
 def git(tasks="[b-1, b-9]", **files):
@@ -283,7 +292,7 @@ def test_a_refused_move_names_what_is_missing_and_moves_nothing(todo, say):
     before = say("sync") and todo.read_text(encoding="utf-8")
     lack = WORDS["missing"]
     for argv, error in (
-        (("b-2", "ready"), f"not_yet: {lack['done_when']}, {lack['depends'].format(ids=B_1)}"),
+        (("b-2", "ready"), f"not_yet: {lack['done_when']}"),
         (("b-1", "acceptance"), f"not_yet: {lack['run']}"),
         (("ent-4", "done"), "decision: ent-4 is the human's to move"),
         (("b-9", "done"), "unknown_task: b-9"),
@@ -313,19 +322,34 @@ def test_a_command_takes_the_send_back_line_away(root, todo, say):
     assert line not in todo.read_text(encoding="utf-8")
 
 
-def test_a_blocker_a_command_finishes_leaves_the_reason_of_the_same_pass(todo, say):
-    done_when = f"\t- {WORDS['todo']['done_when']} it runs\n"
-    waits = f"- [ ] Next  [id:: b-2]  [dependsOn:: b-1]\n{done_when}"
-    todo.write_text(f"- [ ] First  [id:: b-1]\n{waits}", encoding="utf-8")
+def test_a_whole_chain_is_released_at_once_and_says_what_it_waits_for(todo, say):
+    done_when = f"\t- {DONE_WHEN} it runs\n"
+    last = f"- [>] Last  [id:: b-3]  [dependsOn:: b-2]\n{done_when}"
+    todo.write_text(
+        f"- [>] First  [id:: b-1]\n{done_when}"
+        f"- [ ] Next  [id:: b-2]  [dependsOn:: b-1]\n{done_when}{last}",
+        encoding="utf-8",
+    )
     say("sync")
-    text = todo.read_text(encoding="utf-8")
-    todo.write_text(text.replace("- [ ] Next", "- [>] Next"), encoding="utf-8")
-    assert say("move", "b-1", "done", "--reason", "x")["ok"] is True
-    lack = WORDS["missing"]["depends"].format(ids=f"b-1 ({title(OPEN)})")
-    line = WORDS["line"]["back"].format(column=title(OPEN), missing=lack)
-    assert cards(todo)["b-2"].mark == OPEN and line in todo.read_text(encoding="utf-8")
     assert say("move", "b-2", "ready", "--reason", "x")["ok"] is True
-    assert line not in todo.read_text(encoding="utf-8")
+    assert say("sync")["moved"] == [] and {c.mark for c in cards(todo).values()} == {READY}
+    text = todo.read_text(encoding="utf-8")
+    for name, other in (("Next", "b-1"), ("Last", "b-2")):
+        assert f"- [>] {name} {waits_for(f'{other} ({title(READY)})')} #lh" in text
+
+
+@pytest.mark.parametrize("name", AGENT_NAMES)
+def test_only_the_human_releases_a_card(monkeypatch, todo, say, name):
+    say("sync")
+    monkeypatch.setenv(name, "orchestrator")
+    before = todo.read_text(encoding="utf-8")
+    for column in ("ready", title(READY)):
+        refused = say("move", "b-1", column, "--reason", "x")
+        assert (refused["ok"], refused["error"].partition(":")[0]) == (False, "human_only")
+    assert todo.read_text(encoding="utf-8") == before
+    assert say("move", "b-1", "working", "--reason", "x")["ok"] is True, "the rest stays allowed"
+    monkeypatch.delenv(name)
+    assert say("move", "b-1", "ready", "--reason", "x")["ok"] is True
 
 
 def test_a_card_that_went_to_the_archive_meanwhile_holds_nobody_back(
@@ -348,6 +372,7 @@ def test_a_card_that_went_to_the_archive_meanwhile_holds_nobody_back(
     assert answer is not None and answer["moved"] == [
         {"id": "b-2", "from": title(OPEN), "to": title(READY)}
     ]
+    assert WORDS["waits"]["missing"] not in todo.read_text(encoding="utf-8")
 
 
 def test_show_names_the_run_and_writes_nothing(monkeypatch, root, todo, say):
@@ -407,8 +432,7 @@ def test_an_id_with_text_behind_it_is_told_and_left_alone(root, todo, say, tail)
     for argv in (("show", "b-1"), ("move", "b-1", "done", "--reason", "x")):
         refused = say(*argv)
         assert (refused["ok"], refused["error"]) == (False, reason)
-    lack = say("move", "b-2", "ready", "--reason", "x")["error"]
-    assert WORDS["missing"]["depends"].format(ids=B_1) in lack
+    assert f"- [ ] After it {waits_for(B_1)} #lh  [id:: b-2]" in todo.read_text(encoding="utf-8")
     assert line in todo.read_text(encoding="utf-8")
 
 

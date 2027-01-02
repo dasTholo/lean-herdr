@@ -5,11 +5,11 @@ Pure: a todo, the memory of the last pass and the runs in, the changes out. No f
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from lean_herdr.board.blockers import blocker_list, note
+from lean_herdr.board.blockers import note
 from lean_herdr.board.texts import texts
 from lean_herdr.board.todo import TAG, Card, Cards, Todo
 
@@ -95,19 +95,17 @@ def _blockers(card: Card, cards: Cards) -> list[tuple[str, str]]:
     return [(d, column(d)) for d in waiting(card, cards)]
 
 
-def missing(card: Card, mark: str, cards: Cards, run: Run | None) -> str | None:
+def missing(card: Card, mark: str, run: Run | None) -> str | None:
     """What the column behind `mark` still asks of this card -- None when it may stand there.
 
-    A task without a run may go to `working` and `done` by hand.
+    `ready` does not ask for the dependencies: the human releases a whole chain at once. A task
+    without a run may go to `working` and `done` by hand.
     """
     words = texts()["missing"]
     if mark not in COLUMNS.values():
         return words["mark"]
     if mark == READY:
-        open_ones = _blockers(card, cards)
-        lacks = [] if card.done_when else [words["done_when"]]
-        lacks += [words["depends"].format(ids=blocker_list(open_ones))] if open_ones else []
-        return ", ".join(lacks) or None
+        return None if card.done_when else words["done_when"]
     if mark == DROPPED:
         return None if card.dropped else words["dropped"]
     if run is None:
@@ -157,9 +155,6 @@ def move(todo: Todo, task_id: str, mark: str, *, today: str) -> None:
 def entry_of(mark: str | None) -> dict[str, Any]:
     """What the memory keeps of a card: its column, its run's last state, the lines we wrote
     below it, and the column it was sent back from. No column: nobody has judged it yet.
-
-    `back` is a list of that column and the reason once the reason was settled in the very pass that
-    sent the card back: the line then stays until the card moves again.
     """
     return {"mark": mark, "run": None, "lines": [], "back": None}
 
@@ -169,7 +164,7 @@ def _by_hand(
 ) -> list[Change]:
     """Rule 1: somebody moved the card. It stays, or it comes back with the reason."""
     trigger, before = texts()["trigger"], entry["mark"]
-    lack = missing(card, card.mark, todo.cards, run)
+    lack = missing(card, card.mark, run)
     moved = Change(card.id, before, card.mark, trigger["hand"], "")
     if lack is None:
         entry.update(mark=card.mark, back=None)
@@ -209,18 +204,8 @@ def _retell(
         memory.setdefault(task_id, entry_of(None))["lines"] = lines
 
 
-def _lines(
-    todo: Todo,
-    card: Card,
-    entry: dict[str, Any],
-    run: Run | None,
-    others: Sequence[str],
-    sent_for: str | None,
-) -> list[str]:
-    """What we have to say below the card, at most these four lines (spec 5.3).
-
-    `sent_for`: why this very pass sent the card back, None when it did not.
-    """
+def _lines(card: Card, entry: dict[str, Any], run: Run | None, others: Sequence[str]) -> list[str]:
+    """What we have to say below the card, at most these four lines (spec 5.3)."""
     words, lines = texts()["line"], []
     # One line of trouble for both kinds of it.
     troubles = [] if run is None or run.trouble is None else [run.trouble]
@@ -232,19 +217,13 @@ def _lines(
             lines.append(words["question"].format(text=run.question))
     if troubles:
         lines.append(words["trouble"].format(text="; ".join(troubles)))
-    if entry["back"] is None:
-        return lines
-    if isinstance(entry["back"], str):
-        lack = missing(card, entry["back"], todo.cards, run)
-        if lack is None and sent_for:
-            entry["back"] = [entry["back"], sent_for]
-        elif lack is None:
-            entry["back"] = None
+    # A list is from a version that sent cards back for a dependency. No column asks for one now.
+    back = entry["back"] if isinstance(entry["back"], str) else None
+    lack = None if back is None else missing(card, back, run)
+    if lack is None:
+        entry["back"] = None
     else:
-        lack = None
-    if entry["back"] is not None:
-        why = lack or entry["back"][1]
-        lines.append(words["back"].format(column=title(entry["mark"]), missing=why))
+        lines.append(words["back"].format(column=title(entry["mark"]), missing=lack))
     return lines
 
 
@@ -304,7 +283,7 @@ def settle(
             continue
         entry = memory.setdefault(task_id, entry_of(None))
         changes += _moves(todo, todo.cards[task_id], entry, runs.get(task_id), today=today)
-    tell(todo, memory, runs, changes, unknown=unknown, doubled=doubled, half_moved=half_moved)
+    tell(todo, memory, runs, unknown=unknown, doubled=doubled, half_moved=half_moved)
     return changes
 
 
@@ -312,7 +291,6 @@ def tell(
     todo: Todo,
     memory: dict[str, dict[str, Any]],
     runs: Mapping[str, Run],
-    changes: Iterable[Change],
     *,
     unknown: Collection[str] = (),
     doubled: Mapping[str, Sequence[str]] | None = None,
@@ -320,11 +298,9 @@ def tell(
 ) -> None:
     """Bring what lean-herdr says on and below every card up to date. Moves nothing.
 
-    The arguments are those of `settle`, which ends with this, and the `changes` of this pass. A
-    command that moves a card afterwards calls it again.
+    The arguments are those of `settle`, which ends with this. A command that moves a card
+    afterwards calls it again.
     """
-    # Of a card still marked as sent back, the last change is the one that sent it.
-    sent = {change.task: change.reason for change in changes}
     for task_id in list(todo.cards):
         if task_id in half_moved:
             continue
@@ -336,7 +312,7 @@ def tell(
             run = None if decision else runs.get(task_id)
             entry = memory.setdefault(task_id, entry_of(None))
             card = todo.cards[task_id]
-            lines = _lines(todo, card, entry, run, others, sent.get(task_id))
+            lines = _lines(card, entry, run, others)
             todo.put_lines(task_id, entry["lines"], lines)
             entry["lines"] = lines
             if decision and not lines:
