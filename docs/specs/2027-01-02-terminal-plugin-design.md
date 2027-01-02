@@ -15,12 +15,12 @@ Der Mensch hat am 2027-01-02 ein eigenes Plugin samt Installation im Vault freig
 
 Im Terminal des Plugins „Herdr Mission Control“ (`herdr-obs`, geprüft mit 0.3.2) fügt Strg+Umschalt+V den Text genau einmal ein, und ein Klick auf einen Dateipfad zeigt die Datei in Obsidian, auch wenn sie außerhalb des Vaults liegt. `herdr-obs` selbst bleibt unverändert, damit ein Update nichts überschreibt.
 
-**Nicht enthalten:** Bilder einfügen (geht schon), das Markieren und Kopieren in Herdr selbst, Dateien außerhalb des Vaults bearbeiten, Pfade relativ zu einem Repo (`lean_herdr/…`), ganze Repos im Dateibaum (`b-15`), der Store von Obsidian, Obsidian auf dem Handy.
+**Nicht enthalten:** Bilder einfügen (geht schon), das Markieren und Kopieren in Herdr selbst, Pfade relativ zu einem Repo (`lean_herdr/…`), ganze Repos im Dateibaum (`b-15`), der Store von Obsidian, Obsidian auf dem Handy.
 
 ## 2. Aufbau
 
 1. Das Plugin hat die Kennung und den Namen `lean-herdr` und liegt im Paket unter `lean_herdr/obsidian/`, mit `manifest.json` und `main.js`. Reines JavaScript ohne Build-Schritt und ohne Pakete. Terminal und Ansicht sind getrennte Teile, damit später weitere dazukommen können.
-2. Es ist nur für den Desktop (`isDesktopOnly`), speichert keine Einstellungen, geht nicht ins Netz und ändert keine Datei. Den Inhalt einer Datei liest es nur für die Ansicht aus Abschnitt 5.
+2. Es ist nur für den Desktop (`isDesktopOnly`), speichert keine Einstellungen, geht nicht ins Netz und ändert selbst keine Datei. Den Inhalt einer Datei liest es nur für die Ansicht aus Abschnitt 5.
 3. Es findet das Terminal über die Ansicht vom Typ `herdr-terminal-view`, deren Feld `terminal` und die Klasse `herdr-terminal-host`. Ansichten, die später aufgehen oder ihr Terminal neu anlegen, zählen mit.
 4. Fehlt davon etwas, zum Beispiel nach einem Update von `herdr-obs`, lässt es das Terminal in Ruhe und meldet das einmal je Start. Ist `herdr-obs` nicht installiert, meldet es nichts.
 5. Beim Ausschalten nimmt es alles zurück, was es angemeldet hat.
@@ -46,9 +46,9 @@ Im Terminal des Plugins „Herdr Mission Control“ (`herdr-obs`, geprüft mit 0
 
 ## 5. Dateien außerhalb des Vaults
 
-1. Der Mensch will auch sie in Obsidian sehen (2027-01-02), zum Beispiel bei `Write(~/Scripts/lean-herdr/docs/specs/….md)`. Obsidian selbst öffnet nur Dateien des Vaults. Das Plugin bringt deshalb eine eigene Ansicht mit, die eine solche Datei in einem Tab zeigt, nur zum Lesen. Dasselbe gilt für Dateien im Vault, die Obsidian nicht kennt, etwa unter `.lean-ctx/`.
-2. Markdown erscheint formatiert, anderer Text als Code mit Zeilennummern. Steht eine Zeilennummer im Link, springt die Ansicht dorthin. Ein neuer Klick auf denselben Pfad lädt die Datei neu in denselben Tab.
-3. Die Ansicht führt nichts aus und lädt nichts nach. Codeblöcke wie `dataviewjs` erscheinen als Text, eingebettetes HTML und Bilder aus dem Netz werden nicht geladen. Den Inhalt kann jedes Programm geschrieben haben.
+1. Der Mensch will auch sie in Obsidian sehen (2027-01-02), zum Beispiel bei `Write(~/Scripts/lean-herdr/docs/specs/….md)`. Nach dem ersten Ausprobieren am selben Tag: Markdown soll wie eine normale Notiz aussehen. Obsidian kann das seit 1.14.4 selbst, das Plugin fragt dafür nach `file:` und dem echten Pfad. So öffnet es Notizen, Canvas, Bilder und PDF. Eine Notiz geht in der Leseansicht auf und lässt sich auf Bearbeiten umschalten. Dasselbe gilt für Dateien im Vault unter Ordnern mit Punkt, etwa `.lean-ctx/`.
+2. Arten, die ein anderes Plugin anzeigt, öffnen dort, im Herdr-Vault in Omni Viewer (Hinweis des Menschen vom 2027-01-02), etwa JSON, TOML, YAML oder HTML. Jeder andere Text erscheint in einer eigenen Ansicht nur zum Lesen, als Code mit Zeilennummern, etwa Python. Steht eine Zeilennummer im Link, zeigt die eigene Ansicht auch JSON und TOML und springt dorthin, denn Ansichten anderer Plugins kennen keine Zeilen. Ein neuer Klick auf denselben Pfad lädt die Datei neu in denselben Tab. Ein älteres Obsidian zeigt alles in der eigenen Ansicht.
+3. Die eigene Ansicht führt nichts aus und lädt nichts nach. Für Notizen und für Dateien in Ansichten anderer Plugins gilt das nicht: Obsidian behandelt sie wie eigene, Bilder aus dem Netz werden geladen, und andere Plugins sehen die Codeblöcke. Skripte in HTML führt Omni Viewer 0.13.1 nicht aus (im Code gelesen).
 4. Der Tab nennt den ganzen Pfad und hat einen Knopf, der die Datei im Dateimanager zeigt. Ist sie kein Text oder größer als 2 MB, steht dort nur dieser Hinweis mit dem Knopf.
 5. Gelesen wird eine Datei erst nach dem Klick. Davor prüft das Plugin nur, ob es sie gibt.
 
@@ -64,7 +64,7 @@ Im Terminal des Plugins „Herdr Mission Control“ (`herdr-obs`, geprüft mit 0
 
 ## 7. Abnahme
 
-**Tests:** Gates sind `uv run pytest`, `uv run ruff check`, `uv run ruff format --check` und `uv run ty check`. Die Logik für Taste, Pfade und das Entschärfen in 5.3 steht in Funktionen, die ohne Obsidian laufen. Geprüft werden sie mit `node` aus pytest heraus, so wie das Repo sein JavaScript schon heute prüft. Fehlt `node`, werden diese Tests übersprungen. Jeder Punkt aus 2.4, 2.5, 3, 4, 5 und 6 hat einen Test. Die Tests zu 6 nutzen nur einen Vault in einem temporären Ordner.
+**Tests:** Gates sind `uv run pytest`, `uv run ruff check`, `uv run ruff format --check` und `uv run ty check`. Die Logik für Taste und Pfade steht in Funktionen, die ohne Obsidian laufen. Geprüft werden sie mit `node` aus pytest heraus, so wie das Repo sein JavaScript schon heute prüft. Fehlt `node`, werden diese Tests übersprungen. Jeder Punkt aus 2.4, 2.5, 3, 4, 5 und 6 hat einen Test. Die Tests zu 6 nutzen nur einen Vault in einem temporären Ordner.
 
 **Nach dem Merge, durch die Planungssitzung:** Sie installiert das Plugin mit `lean-herdr obsidian install` im Herdr-Vault und schaltet es dort ein. Das hat der Mensch für diesen Vault freigegeben.
 
@@ -78,7 +78,7 @@ Im Terminal des Plugins „Herdr Mission Control“ (`herdr-obs`, geprüft mit 0
 ## 8. Selbst entschieden
 
 - **Das Einfügen des Browsers bleibt**, statt den Text selbst einzufügen. So braucht das Plugin keinen Zugriff auf die Zwischenablage.
-- **Dateien außerhalb des Vaults** sind in Obsidian nur zum Lesen offen. Bearbeiten bräuchte einen Schutz davor, die Änderung eines Agents zu überschreiben, der dieselbe Datei gerade schreibt.
+- **Notizen außerhalb des Vaults** öffnen in der Leseansicht, nicht gleich zum Bearbeiten. Ein Agent kann dieselbe Datei gerade schreiben, und ein Tastendruck aus Versehen würde sie ändern.
 - **Keine Verknüpfung der Repos in den Vault:** Obsidian würde sonst jede Datei darin in Suche und Graph aufnehmen. Ob ganze Repos im Dateibaum stehen sollen, klärt `b-15`.
 - **Kein eigenes Repo:** Das Plugin bräuchte dafür eigene Releases und die Prüfung von Obsidian. Es liegt in einem Ordner für sich und hängt nicht an lean-herdr, lässt sich also später herauslösen.
 - **Der Name `lean-herdr`** statt eines Namens nur fürs Terminal ist vom Menschen bestätigt (2027-01-02), denn als Zweites kommt ein Dateibaum für Repos dazu (`b-15`). Die Kennung eines Plugins später zu ändern hieße, es überall neu zu installieren.

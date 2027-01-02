@@ -100,9 +100,9 @@ def test_a_click_opens_a_new_tab_at_the_line(tmp_path):
         assert.equal(await click("a/README.md:7:3: error"), "a/README.md:7:3");
         assert.deepEqual(opened(), { path: "a/README.md", state: { eState: { line: 6 } } });
         assert.equal(await click("Todo.md: 12"), "Todo.md");
-        assert.deepEqual(opened(), { path: "Todo.md", state: undefined });
+        assert.deepEqual(opened(), { path: "Todo.md", state: {} });
         assert.equal(await click("plan.png:3"), "plan.png:3");
-        assert.deepEqual(opened(), { path: "img/plan.png", state: undefined });
+        assert.deepEqual(opened(), { path: "img/plan.png", state: {} });
         const tabs = o.leaves.length;
         await click("Todo.md", 2);
         assert.equal(o.leaves.length, tabs, "the left button alone");

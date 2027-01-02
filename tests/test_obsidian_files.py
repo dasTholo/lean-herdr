@@ -90,8 +90,9 @@ def test_the_longest_file_counts_over_rows_and_in_both_spellings(tmp_path):
           for (const y of [1, 2]) {
             const [link] = await term.links(y);
             await link.activate({});
-            const { path, line } = o.leaves.at(-1).view.getState();
-            assert.deepEqual([path, line], [`${HOME}/repo/my notes/Plan Öl (1).md`, 3], `${cut}`);
+            const [{ path, state }] = o.leaves.at(-1).opened;
+            const wanted = [`file:${HOME}/repo/my notes/Plan Öl (1).md`, 2];
+            assert.deepEqual([path, state.eState.line], wanted, `${cut}`);
           }
         }
         """,
@@ -108,7 +109,7 @@ def test_before_the_click_nothing_is_read(tmp_path):
         fs.promises.stat = (path) => { asked.push(path); return stat(path); };
         fs.promises.open = (...rest) => { asked.push("open"); return open(...rest); };
         for (const name of ["readFile", "readdir"]) fs.promises[name] = () => assert.fail(name);
-        const row = "see ~/repo/docs/spec.md and //host/share/x.md or /~//host/x";
+        const row = "see ~/repo/Makefile and //host/share/x.md or /~//host/x";
         assert.equal((await links(row)).length, 1);
         assert.ok(asked.length > 0 && !asked.includes("open"));
         assert.deepEqual(asked.filter((path) => path.startsWith("//")), []);
@@ -133,12 +134,49 @@ def test_what_obsidian_knows_opens_there_and_the_rest_in_the_own_tab(tmp_path):
           ["tool.py", "vault/tool.py"],
           ["~/vault/.lean-ctx/config.toml", "vault/.lean-ctx/config.toml"],
           // Not made shorter: behind a symbolic link `..` leads somewhere else.
-          ["~/repo/../repo/docs/spec.md", "repo/../repo/docs/spec.md"],
+          ["~/repo/../repo/Makefile", "repo/../repo/Makefile"],
         ]) {
           const leaf = await click(row);
           assert.deepEqual(leaf.opened, []);
           assert.equal(leaf.view.getDisplayText(), `${HOME}/${path}`, "the tab names the whole path");
         }
+        """,
+    )
+
+
+def test_obsidian_opens_a_note_outside_the_vault_itself_and_to_read_first(tmp_path):
+    node(
+        tmp_path,
+        SETUP
+        + """
+        put("repo/plan.canvas", "{}");
+        fs.symlinkSync(`${HOME}/repo/docs`, `${HOME}/linked`);
+        fs.symlinkSync(`${HOME}/repo/docs/spec.md`, `${HOME}/spec.md`);
+        const spec = `file:${HOME}/repo/docs/spec.md`;
+        const preview = { mode: "preview" };
+        for (const [row, path, state] of [
+          ["~/repo/docs/spec.md", spec, { state: preview }],
+          ["~/repo/docs/spec.md:7", spec, { eState: { line: 6 }, state: preview }],
+          ["~/linked/spec.md", spec, { state: preview }],
+          ["~/spec.md", spec, { state: preview }],
+          ["~/repo/plan.canvas:2", `file:${HOME}/repo/plan.canvas`, {}],
+          ["Todo.md:3", "Todo.md", { eState: { line: 2 } }],
+        ]) assert.deepEqual((await click(row)).opened, [{ path, state }], row);
+
+        // What another plugin shows goes there, but for a line: its view cannot jump to one.
+        const { getTypeByExtension } = o.app.viewRegistry;
+        o.app.viewRegistry.getTypeByExtension = (ext) => ext === "toml" || getTypeByExtension(ext);
+        put("repo/a.toml", "[a]");
+        const toml = { path: `file:${HOME}/repo/a.toml`, state: {} };
+        assert.deepEqual((await click("~/repo/a.toml")).opened, [toml]);
+        const { view: text } = await click("~/repo/a.toml:1");
+        assert.match(text.contentEl.children[1].textContent, /\\[a\\]/);
+
+        // An Obsidian before 1.14.4 knows no such file.
+        o.vault.external = false;
+        const { opened, view: tab } = await click("~/repo/docs/spec.md");
+        assert.deepEqual(opened, []);
+        assert.match(tab.contentEl.children[1].textContent, /# Spec/);
         """,
     )
 
@@ -185,11 +223,6 @@ def test_a_second_click_reads_the_file_anew_in_the_same_tab_and_jumps(tmp_path):
         assert.deepEqual([mark.style.top, mark.style.height], ["50%", "25%"]);
         await click("~/repo/a.py:99");
         assert.equal(leaf.view.contentEl.children[1].scrollTop, 60, "the last line there is");
-
-        put("repo/b.md", "# a\\n\\ntext\\n\\n- x\\n- y\\n");
-        const { view: note } = await click("~/repo/b.md:6");
-        const places = note.places.map(({ element, first }) => [element.tag, first]);
-        assert.deepEqual(places.filter(([, first]) => first === 6), [["li", 6], ["p", 6]]);
         """,
     )
 
@@ -218,9 +251,6 @@ def test_what_is_no_text_or_too_large_is_only_named(tmp_path):
           const { view: tab } = await click(`~/repo/${name}`);
           assert.equal(tab.contentEl.children[1].children[0].children[1].textContent.length, length);
         }
-        put("repo/huge.md", "- a\\n".repeat(size / 4));
-        const { view: huge } = await click("~/repo/huge.md");
-        assert.equal(huge.contentEl.children[1].children[0].children.length, 2, "numbered text");
         put("repo/gone.txt");
         const [link] = await links("~/repo/gone.txt");
         fs.rmSync(`${HOME}/repo/gone.txt`);
@@ -241,100 +271,6 @@ def test_a_restored_tab_takes_no_path_it_would_not_link(tmp_path):
           await leaf.setViewState({ type: "lean-herdr-file", state });
           assert.equal(leaf.view.getState().path, "");
         }
-        """,
-    )
-
-
-def test_markdown_becomes_formatted(tmp_path):
-    node(
-        tmp_path,
-        r"""
-        const { markdown } = obsidian().logic;
-        const short = (node) =>
-          typeof node === "string" ? node : `<${node.tag}>${node.children.map(short).join("")}</>`;
-        const shown = (source) => markdown(source).map(short).join("");
-        for (const [source, wanted] of [
-          ["# A *b* #", "<h1>A <em>b</></>"],
-          ["A\n===\nB\n---", "<h1>A</><h2>B</>"],
-          ["a\nb\n\nc", "<p>a\nb</><p>c</>"],
-          ["**a** __b__ ~~c~~ ==d== _e_ `*f*`",
-            "<p><strong>a</> <strong>b</> <del>c</> <mark>d</> <em>e</> <code>*f*</></>"],
-          ["a_b_c 2 * 3 * 4 \\*x\\* **open", "<p>a_b_c 2 * 3 * 4 *x* **open</>"],
-          ["``a`b`` `open", "<p><code>a`b</> `open</>"],
-          ["- a\n- b\n\t- c\n\n  d\n1. e",
-            "<ul><li><p>a</></><li><p>b</><ul><li><p>c</></></><p>d</></></>" +
-            "<ol><li><p>e</></></>"],
-          ["- [ ] a\n- [x] b", "<ul><li><p>☐ a</></><li><p>☑ b</></></>"],
-          ["> a\n> > b", "<blockquote><p>a</><blockquote><p>b</></></>"],
-          ["| a | b |\n|---|:-:|\n| `c` | d\\|e |",
-            "<table><tr><th>a</><th>b</></><tr><td><code>c</></><td>d|e</></></>"],
-          ["---\na: 1\n---\nb", "<pre>a: 1</><p>b</>"],
-          ["a\n\n---\n\n* * *", "<p>a</><hr></><hr></>"],
-          ["    code\n\n      more\n\nx", "<pre>code\n\n  more</><p>x</>"],
-          ["~~~py\n```\n~~~\na", "<pre>```</><p>a</>"],
-          ["```\nnever closed\n# a", "<pre>never closed\n# a</>"],
-          ["[a *b*](c.md) [[d|e]] [[f]]", "<p><span>a <em>b</></> <span>e</> <span>f</></>"],
-          ["", ""],
-        ]) assert.equal(shown(source), wanted);
-        const [link] = markdown("[a](https://x.y/z)")[0].children;
-        assert.equal(link.title, "https://x.y/z");
-        const lines = markdown("---\na: 1\n---\n# b\n\n- c\n- d\n\n```\ne\n```").map((n) => n.line);
-        assert.deepEqual(lines, [2, 4, 6, 10]);
-        """,
-    )
-
-
-def test_markdown_runs_nothing_and_loads_nothing(tmp_path):
-    node(
-        tmp_path,
-        SETUP
-        + r"""
-        const evil = [
-          "```dataviewjs", "app.vault.delete()", "```", "~~~mermaid", "graph", "~~~",
-          "`$= dv.current()` ![a](https://x.y/a.png) ![[Todo.md]] $x$ %%c%%",
-          "<img src=https://x.y/b.png onerror=alert(1)> <script>alert(1)</script>",
-          "<iframe src='https://x.y'></iframe>", "", "> [!note] ![c](file:///etc/passwd)",
-          "- <video src=x>", "", "|<b>a</b>|![d](d.png)|", "|-|-|", "", "[e](javascript:alert(1))",
-        ];
-        put("repo/evil.md", evil.join("\n"));
-        const { view: tab } = await click("~/repo/evil.md");
-        const { TAGS } = o.logic;
-        const elements = tab.contentEl.children[1].all().filter(({ tag }) => tag !== "#text");
-        for (const element of elements) {
-          assert.ok(element.tag === "div" || TAGS.has(element.tag), element.tag);
-          assert.deepEqual([element.attributes, element.handlers], [{}, {}]);
-        }
-        for (const tag of ["a", "img", "script", "iframe", "video", "input", "style", "svg"]) {
-          assert.ok(!TAGS.has(tag), tag);
-        }
-        const text = tab.contentEl.textContent;
-        for (const kept of ["app.vault.delete()", "graph", "![a](https://x.y/a.png)", "<script>",
-          "![[Todo.md]]", "$= dv.current()", "<iframe", "![c](file:///etc/passwd)", "<video"]) {
-          assert.ok(text.includes(kept), kept);
-        }
-        """,
-    )
-
-
-#: Signs a reader of Markdown can choke on. A test each: node() gives one run 60 s.
-HOSTILE = ["*", "**a ", "`", "[", "[a](", "> ", "- ", "#", "|", "-|", " ", "\t", "\\", "_a "]
-HOSTILE += ["a\n", "- a\n", ">\n", "|a|\n|-|\n", "![[", "`` ` "]
-
-
-@pytest.mark.parametrize("piece", HOSTILE)
-def test_a_hostile_file_does_not_hold_obsidian_up(tmp_path, piece):
-    node(
-        tmp_path,
-        f"""
-        const {{ markdown }} = obsidian().logic;
-        const size = 2 * 1024 * 1024;
-        const piece = {json.dumps(piece)};
-        const full = piece.repeat(size / piece.length);
-        const begun = Date.now();
-        markdown(full);
-        markdown(`${{full.slice(0, 3999)}}\\n\\n`.repeat(100));
-        const ms = Date.now() - begun;
-        assert.ok(ms < 20000, `${{JSON.stringify(piece)}}: ${{ms}} ms`);
         """,
     )
 

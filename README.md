@@ -884,13 +884,20 @@ it has requests -- and so are password and session files untouched that long.
   package, so code and manifest come out of one snapshot. Linking it is an
   install step: [INSTALL.md](INSTALL.md#the-herdr-plugins).
 - `lean_herdr/obsidian/` — the Obsidian plugin `lean-herdr`. It needs the plugin
-  Herdr Mission Control (`herdr-obs`, checked with 0.3.2) and works in the terminal of that one. Ctrl+Shift+V pastes a text once,
-  protected against running as input and without control characters. The path of a file becomes a
-  link, over the end of a row and with spaces, too, and opens in Obsidian: a note of the vault in a
-  new tab, at its line where one is given, every other text file in a tab to read only that runs and
-  loads nothing. `lean-herdr obsidian install` copies it into your vault, and the same call updates
-  it. The command is yours: no agent may run it. [INSTALL.md](INSTALL.md#the-obsidian-plugin) says
-  how to switch it on and how to remove it.
+  Herdr Mission Control (`herdr-obs`, checked with 0.3.2) and works in the terminal
+  of that one. Ctrl+Shift+V pastes a text once, without control characters, and
+  bracketed where the program in the terminal asks for it. The path of a file
+  becomes a link, over the end of a row and with spaces, too, and opens in a tab of
+  Obsidian. A note opens as a note, at its line where one is given. One outside the
+  vault opens in reading view, and you can switch it to editing; this needs Obsidian
+  1.14.4. Obsidian treats it like a note of your own: its pictures load, and other
+  plugins see its code blocks. A kind of file another plugin shows, such as Omni Viewer,
+  goes to that one, unless the path names a line. Every other text file is shown as
+  text, to read only.
+  `lean-herdr obsidian install` copies the plugin into your vault, and the same call
+  updates it. The command is yours: no agent may run it.
+  [INSTALL.md](INSTALL.md#the-obsidian-plugin) says how to switch it on and how to
+  remove it.
 - `.opencode/plugins/lean-ctx-policy/index.js` — the policy adapter that runs the
   Claude-Code hooks inside opencode, so both agent runtimes obey the same
   tool discipline. It searches the project's own `.claude/hooks` first,

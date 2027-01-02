@@ -1,7 +1,7 @@
 {
   "id": "lean-herdr",
   "name": "lean-herdr",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "minAppVersion": "1.7.2",
   "description": "Pastes once into the terminal of Herdr Mission Control and opens the file paths it shows.",
   "author": "dasTholo",

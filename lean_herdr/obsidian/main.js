@@ -363,203 +363,6 @@ async function readText(path) {
   }
 }
 
-// -- Markdown, made harmless ---------------------------------------------------------------
-
-// The file can come from any program, so Obsidian's own renderer never sees it: that one runs
-// the code blocks of other plugins and loads pictures and frames. What is read here becomes a
-// tree of { tag, line, title, children } with the tags of TAGS and plain text, nothing else. A
-// picture, HTML and every kind of code block stay the text they are, a link shows its target.
-const TAGS = new Set(["blockquote", "code", "del", "em", "h1", "h2", "h3", "h4", "h5", "h6", "hr"]);
-for (const tag of "li mark ol p pre span strong table td th tr ul".split(" ")) TAGS.add(tag);
-const DEPTH_MAX = 12;
-// A file with more parts than this is shown as the text it is: drawing them would take too long.
-const NODES_MAX = 50000;
-// A longer paragraph stays plain: looking for pairs of signs in it would take too long.
-const INLINE_MAX = 4000;
-
-const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const RULE = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
-const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/;
-const QUOTE = /^ {0,3}> ?/;
-const ITEM = /^( *)([-*+]|\d{1,9}[.)])(?:( +)(.*))?$/;
-const TABLE = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
-const LINK = /\[((?:[^[\]\\]|\\.)*)\]\(([^()\s]*)(?:\s+"[^"]*")?\)/y;
-const WIKILINK = /\[\[([^[\]|]+)(?:\|([^[\]]+))?\]\]/y;
-const LONG_SIGNS = { "**": "strong", __: "strong", "~~": "del", "==": "mark" };
-const PAIRS = Object.entries({ ...LONG_SIGNS, "*": "em", _: "em" });
-
-// How far a line is indented; a tab reaches to the next fourth column.
-function indentOf(line) {
-  let width = 0;
-  for (const char of line) {
-    if (char === " ") width += 1;
-    else if (char === "\t") width += 4 - (width % 4);
-    else break;
-  }
-  return width;
-}
-
-function dedent(line, width) {
-  const indent = indentOf(line);
-  return " ".repeat(Math.max(0, indent - width)) + line.replace(/^[ \t]+/, "");
-}
-
-function codeBlock(lines, line) {
-  return { tag: "pre", line, count: Math.max(lines.length, 1), children: [lines.join("\n")] };
-}
-
-// The sign that closes a pair opened at `i`, or -1. `open` keeps the signs nothing closes any
-// more, so that a row of them is not searched to its end for each one.
-function closing(text, i, sign, open) {
-  const inWord = (at) => sign[0] === "_" && WORD.test(text[at] ?? "");
-  if (open.has(sign) || isGap(text[i + sign.length]) || inWord(i - 1)) return -1;
-  for (let j = i + sign.length + 1; (j = text.indexOf(sign, j)) !== -1; j += 1) {
-    const double = sign.length === 1 && (text[j + 1] === sign || text[j - 1] === sign);
-    if (!double && !isGap(text[j - 1]) && !inWord(j + sign.length)) return j;
-  }
-  open.add(sign);
-  return -1;
-}
-
-function inline(text, depth = 0) {
-  if (depth > DEPTH_MAX || text.length > INLINE_MAX) return [text];
-  const nodes = [];
-  const open = new Set();
-  let plain = "";
-  const push = (node) => {
-    if (plain) nodes.push(plain);
-    plain = "";
-    nodes.push(node);
-  };
-  const match = (pattern, at) => {
-    pattern.lastIndex = at;
-    return pattern.exec(text);
-  };
-  for (let i = 0; i < text.length; ) {
-    const picture = text[i] === "!" && text[i + 1] === "[";
-    const at = picture ? i + 1 : i;
-    const link = text[at] === "[" ? (match(WIKILINK, at) ?? match(LINK, at)) : null;
-    if (text[i] === "\\" && /[!-/:-@[-`{-~]/.test(text[i + 1] ?? "")) {
-      plain += text[i + 1];
-      i += 2;
-    } else if (text[i] === "`") {
-      const ticks = /^`+/.exec(text.slice(i))[0];
-      const rest = text.slice(i + ticks.length);
-      const end = new RegExp(`(?<!\`)${ticks}(?!\`)`).exec(rest)?.index ?? -1;
-      if (end === -1) plain += ticks;
-      else push({ tag: "code", children: [rest.slice(0, end)] });
-      i += ticks.length + (end === -1 ? 0 : end + ticks.length);
-    } else if (picture && link) {
-      plain += `!${link[0]}`;
-      i += 1 + link[0].length;
-    } else if (link) {
-      const wiki = text[i + 1] === "[";
-      const children = wiki ? [link[2] ?? link[1]] : inline(link[1], depth + 1);
-      push({ tag: "span", title: wiki ? link[1] : link[2], children });
-      i += link[0].length;
-    } else {
-      const [sign, tag] = PAIRS.find(([one]) => text.startsWith(one, i)) ?? [];
-      const end = sign ? closing(text, i, sign, open) : -1;
-      if (end === -1) {
-        plain += sign ?? text[i];
-        i += sign?.length ?? 1;
-      } else {
-        push({ tag, children: inline(text.slice(i + sign.length, end), depth + 1) });
-        i = end + sign.length;
-      }
-    }
-  }
-  if (plain) nodes.push(plain);
-  return nodes;
-}
-
-function tableRow(line, tag) {
-  const cells = line.trim().replace(/^\|/, "").split(/(?<!\\)\|/);
-  if (cells.length > 1 && !cells.at(-1).trim()) cells.pop();
-  const text = (cell) => inline(cell.trim().replaceAll("\\|", "|"));
-  return { tag: "tr", children: cells.map((cell) => ({ tag, children: text(cell) })) };
-}
-
-// The blocks of some lines. `first` is the number of the first one in the file.
-function blocks(lines, first, depth = 0) {
-  if (depth > DEPTH_MAX) return [codeBlock(lines, first)];
-  const nodes = [];
-  const begins = (line) => [FENCE, RULE, HEADING, QUOTE, ITEM].some((sign) => sign.test(line));
-  for (let i = 0; i < lines.length; ) {
-    const [begun, line] = [i, lines[i]];
-    const at = first + i;
-    const fence = FENCE.exec(line);
-    const heading = HEADING.exec(line);
-    const item = ITEM.exec(line);
-    i += 1;
-    if (!line.trim()) continue;
-    if (fence && !(fence[1][0] === "`" && fence[2].includes("`"))) {
-      const ends = (one) => {
-        const close = FENCE.exec(one);
-        return close && !close[2].trim() && close[1].startsWith(fence[1]);
-      };
-      while (i < lines.length && !ends(lines[i])) i += 1;
-      nodes.push(codeBlock(lines.slice(begun + 1, i), at + 1));
-      i += 1;
-    } else if (indentOf(line) >= 4) {
-      while (i < lines.length && (indentOf(lines[i]) >= 4 || !lines[i].trim())) i += 1;
-      const code = lines.slice(begun, i).map((one) => dedent(one, 4));
-      while (!code.at(-1).trim()) code.pop();
-      nodes.push(codeBlock(code, at));
-    } else if (heading) {
-      const text = (heading[2] ?? "").trim().replace(/(?<![^ \t])#+$/, "");
-      nodes.push({ tag: `h${heading[1].length}`, line: at, children: inline(text.trim()) });
-    } else if (RULE.test(line)) {
-      nodes.push({ tag: "hr", line: at, children: [] });
-    } else if (QUOTE.test(line)) {
-      while (i < lines.length && QUOTE.test(lines[i])) i += 1;
-      const inner = lines.slice(begun, i).map((one) => one.replace(QUOTE, ""));
-      nodes.push({ tag: "blockquote", line: at, children: blocks(inner, at, depth + 1) });
-    } else if (item) {
-      const indent = item[1].length + item[2].length + Math.min(item[3]?.length ?? 1, 4);
-      const belongs = (one, n) =>
-        indentOf(one) >= indent ||
-        (one.trim() ? Boolean(lines[n - 1].trim()) && !begins(one) : n + 1 < lines.length);
-      while (i < lines.length && belongs(lines[i], i)) i += 1;
-      const rest = lines.slice(begun + 1, i).map((one) => dedent(one, indent));
-      const text = (item[4] ?? "").replace(/^\[ \] /, "☐ ").replace(/^\[[xX]\] /, "☑ ");
-      const children = blocks([text, ...rest], at, depth + 1);
-      const tag = /\d/.test(item[2]) ? "ol" : "ul";
-      const node = { tag: "li", line: at, children };
-      if (tag === "ol") node.mark = item[2];
-      const list = nodes.at(-1);
-      if (list?.tag === tag && list.next === begun) list.children.push(node);
-      else nodes.push({ tag, line: at, children: [node] });
-      nodes.at(-1).next = i;
-    } else if (line.includes("|") && TABLE.test(lines[i] ?? "") && lines[i].includes("-")) {
-      const rows = [tableRow(line, "th")];
-      for (i += 1; lines[i]?.includes("|"); i += 1) rows.push(tableRow(lines[i], "td"));
-      nodes.push({ tag: "table", line: at, children: rows });
-    } else {
-      const under = (one) => /^ {0,3}(=+|-+)[ \t]*$/.exec(one ?? "")?.[1][0];
-      while (i < lines.length && lines[i].trim() && !under(lines[i]) && !begins(lines[i])) i += 1;
-      const text = lines.slice(begun, i).map((one) => one.trim()).join("\n");
-      const tag = { "=": "h1", "-": "h2" }[under(lines[i])] ?? "p";
-      if (tag !== "p") i += 1;
-      nodes.push({ tag, line: at, children: inline(text) });
-    }
-  }
-  return nodes;
-}
-
-function countNodes(nodes) {
-  let count = nodes.length;
-  for (const { children } of nodes) if (children) count += countNodes(children);
-  return count;
-}
-
-function markdown(source) {
-  const lines = source.split(/\r\n|\n|\r/);
-  const end = lines[0] === "---" ? lines.indexOf("---", 1) : -1;
-  if (end === -1) return blocks(lines, 1);
-  return [codeBlock(lines.slice(1, end), 2), ...blocks(lines.slice(end + 1), end + 2)];
-}
-
 // -- the view for a file Obsidian does not open itself ---------------------------------------
 
 const FILE_VIEW = "lean-herdr-file";
@@ -571,7 +374,6 @@ class FileTab extends ItemView {
     super(leaf);
     this.path = "";
     this.line = 0;
-    this.places = [];
     this.reading = null;
   }
 
@@ -603,15 +405,13 @@ class FileTab extends ItemView {
     this.reading = reading;
     const { text, why } = await readText(this.path);
     if (this.reading !== reading) return;
-    this.places = [];
     const body = this.element("div", { flex: "1", overflow: "auto", userSelect: "text" });
-    const nodes = /\.(?:md|markdown)$/i.test(this.path) && text ? markdown(text) : null;
-    if (text === undefined) body.append(this.element("p", {}, why));
-    else if (nodes && countNodes(nodes) <= NODES_MAX) this.draw(body, nodes);
-    else body.append(this.code(text.split(/\r\n|\n|\r/), 1, true));
+    const lines = text?.split(/\r\n|\n|\r/);
+    const shown = lines ? this.code(lines) : this.element("p", {}, why);
+    body.append(shown);
     Object.assign(this.contentEl.style, { display: "flex", flexDirection: "column" });
     this.contentEl.replaceChildren(this.bar(), body);
-    if (this.line) this.jump(body, this.line);
+    if (lines && this.line) this.jump(body, shown, lines.length);
   }
 
   element(tag, style = {}, text = "") {
@@ -631,51 +431,23 @@ class FileTab extends ItemView {
   }
 
   // Two texts side by side and not an element per line: a file of 2 MB has many lines.
-  code(lines, first, numbered = false) {
+  code(lines) {
     const box = this.element("div", { display: "flex", overflowX: "auto", position: "relative" });
-    if (numbered) {
-      const numbers = lines.map((_, i) => first + i).join("\n");
-      const style = { ...MONOSPACE, color: "var(--text-faint)", paddingRight: "1em" };
-      Object.assign(style, { textAlign: "right", userSelect: "none" });
-      box.append(this.element("pre", style, numbers));
-    }
+    const style = { ...MONOSPACE, color: "var(--text-faint)", paddingRight: "1em" };
+    Object.assign(style, { textAlign: "right", userSelect: "none" });
+    box.append(this.element("pre", style, lines.map((_, i) => i + 1).join("\n")));
     box.append(this.element("pre", MONOSPACE, lines.join("\n")));
-    this.places.push({ element: box, first, count: lines.length });
     return box;
   }
 
-  draw(parent, nodes) {
-    for (const node of nodes) {
-      if (typeof node === "string") {
-        parent.append(node);
-      } else if (node.tag === "pre") {
-        parent.append(this.code(node.children[0].split("\n"), node.line));
-      } else if (TAGS.has(node.tag)) {
-        const element = this.element(node.tag, node.tag === "p" ? { whiteSpace: "pre-wrap" } : {});
-        if (node.title) {
-          element.title = node.title;
-          element.style.color = "var(--link-color)";
-        }
-        if (node.mark) element.style.listStyleType = `"${node.mark} "`;
-        if (node.line) this.places.push({ element, first: node.line, count: 1 });
-        this.draw(element, node.children);
-        parent.append(element);
-      }
-    }
-  }
-
-  // The last place that begins at the line or above it. In a code block the line is marked.
-  jump(body, line) {
-    const place = this.places.findLast(({ first }) => first <= line);
-    if (!place) return;
-    const { element, first, count } = place;
-    const above = Math.min(line - first, count - 1) / count;
-    const box = element.getBoundingClientRect();
+  // To the line, or to the last one there is, and marks it.
+  jump(body, code, count) {
+    const above = Math.min(this.line - 1, count - 1) / count;
+    const box = code.getBoundingClientRect();
     body.scrollTop += box.top + above * box.height - body.getBoundingClientRect().top;
-    if (count === 1) return;
     const style = { position: "absolute", left: "0", right: "0", pointerEvents: "none" };
     Object.assign(style, { top: `${100 * above}%`, height: `${100 / count}%` });
-    element.append(this.element("div", { ...style, background: "var(--text-highlight-bg)" }));
+    code.append(this.element("div", { ...style, background: "var(--text-highlight-bg)" }));
   }
 }
 
@@ -754,9 +526,10 @@ class PathLinks {
 
 // -- the part that knows the files ---------------------------------------------------------
 
-// What Obsidian shows itself, for a version that does not tell.
-const SHOWN =
-  "md canvas base pdf avif bmp gif jpeg jpg png svg webp flac m4a mp3 ogg wav 3gp mkv mov mp4 webm";
+// What Obsidian shows without another plugin.
+const OWN = (
+  "md canvas base pdf avif bmp gif jpeg jpg png svg webp flac m4a mp3 ogg wav 3gp mkv mov mp4 webm"
+).split(" ");
 
 class PathPart {
   constructor(plugin, files) {
@@ -776,7 +549,7 @@ class PathPart {
 
   isShown({ extension }) {
     const view = this.app.viewRegistry?.getTypeByExtension?.(extension);
-    return Boolean(view) || SHOWN.split(" ").includes(extension);
+    return Boolean(view) || OWN.includes(extension);
   }
 
   // The paths that touch row `y`. What the vault knows comes first: between two matches of the
@@ -803,15 +576,29 @@ class PathPart {
     return longest(matches);
   }
 
-  async open({ path, outside }, line) {
+  // The file for Obsidian to open, or null. Since 1.14.4 it has one for a file outside the vault,
+  // too, asked for by `file:` and the real path: it takes no symbolic link.
+  async known({ path, outside }) {
     const { vault } = this.app;
-    const file = outside ? null : vault.getFileByPath(path);
-    // Obsidian would hand a file it cannot show to another program.
-    if (!file || !this.isShown(file)) {
-      await this.files.open(outside ? path : `${vault.adapter.getBasePath()}/${path}`, line);
+    if (!outside) return vault.getFileByPath(path);
+    const real = await fs.promises.realpath(path).catch(() => null);
+    return real && vault.getFileByPath(`file:${real}`);
+  }
+
+  async open(found, line) {
+    const { path, outside } = found;
+    const file = await this.known(found);
+    // Obsidian would hand a file it cannot show to another program, and a view of another plugin
+    // knows nothing of lines.
+    if (!file || !this.isShown(file) || (line && !OWN.includes(file.extension))) {
+      const base = this.app.vault.adapter.getBasePath();
+      await this.files.open(outside ? path : `${base}/${path}`, line);
       return;
     }
-    const state = line && file.extension === "md" ? { eState: { line: line - 1 } } : undefined;
+    const state = {};
+    if (line && file.extension === "md") state.eState = { line: line - 1 };
+    // To read first: an agent may be writing this file, and a stray key would change it.
+    if (outside && file.extension === "md") state.state = { mode: "preview" };
     await this.app.workspace.getLeaf("tab").openFile(file, state);
   }
 }
@@ -983,4 +770,4 @@ class LeanHerdrPlugin extends Plugin {
 
 module.exports = LeanHerdrPlugin;
 // For the tests: what runs without Obsidian.
-module.exports.logic = { TAGS, cleanPaste, markdown };
+module.exports.logic = { cleanPaste };

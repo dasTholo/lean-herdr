@@ -206,7 +206,13 @@ function obsidian({ files = [], root = "/vault", installed = true } = {}) {
       vault.asked += 1;
       return vault.files.map(file);
     },
-    getFileByPath: (name) => (vault.files.includes(name) ? file(name) : null),
+    // Since 1.14.4 a file outside the vault, too. Obsidian looks at the disk without following a link.
+    external: true,
+    getFileByPath: (name) => {
+      if (vault.files.includes(name)) return file(name);
+      const real = vault.external && name.startsWith("file:") ? name.slice(5) : null;
+      return real && fs.lstatSync(real, { throwIfNoEntry: false })?.isFile() ? file(name) : null;
+    },
   });
   Object.assign(workspace, {
     revealed: [],
