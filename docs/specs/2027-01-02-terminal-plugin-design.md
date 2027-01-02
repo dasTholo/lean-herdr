@@ -29,7 +29,8 @@ Im Terminal des Plugins „Herdr Mission Control“ (`herdr-obs`, geprüft mit 0
 
 1. Ursache: `herdr-obs` schreibt den Text bei Strg+Umschalt+V roh ins Terminal, verhindert aber das Einfügen des Browsers nicht. Der Text kommt zweimal an, beim ersten Mal ohne Schutz, und eine Shell kann mehrere Zeilen sofort ausführen.
 2. Das Plugin fängt die Taste ab, bevor `herdr-obs` sie sieht, aber nur im Terminal. Das Einfügen des Browsers lässt es zu: Das geht durch xterm und ist geschützt („bracketed paste“), wenn das Programm im Terminal es unterstützt.
-3. Alle anderen Tasten bleiben, wie sie sind, auch Strg+V und Strg+Umschalt+C.
+3. Enthält der Text Steuerzeichen (außer Tabulator und Zeilenumbruch) oder Zeichen, die die Schreibrichtung umkehren, nimmt das Plugin sie vor dem Einfügen heraus und nennt die Zahl. Sonst könnte ein Text den Schutz selbst beenden (`ESC[201~`), und sein Rest liefe als Eingabe. Umlaute und Emojis bleiben heil.
+4. Alle anderen Tasten bleiben, wie sie sind, auch Strg+V und Strg+Umschalt+C.
 
 ## 4. Pfade
 
@@ -40,6 +41,8 @@ Im Terminal des Plugins „Herdr Mission Control“ (`herdr-obs`, geprüft mit 0
 5. Notizen und andere Dateien, die Obsidian anzeigen kann, gehen in einem neuen Tab auf.
 6. Außerhalb des Vaults wird jeder absolute Pfad und jeder mit `~/` erkannt, wenn es die Datei gibt, egal welches Programm ihn ausgibt und was davor oder dahinter steht: im Satz, in `Write(…)`, in einer Fehlermeldung oder in der Ausgabe einer Shell. Auch hier dürfen Leerzeichen und Umlaute vorkommen. Wo der Pfad endet, entscheidet, welche Datei es gibt, der längste Treffer gilt. Satzzeichen und Klammern dahinter gehören nicht dazu. Die Datei geht in der Ansicht aus Abschnitt 5 auf. Keine wird je ausgeführt oder an ein anderes Programm zum Öffnen gegeben.
 7. Wo `herdr-obs` schon einen Link setzt, entsteht kein zweiter. Auch bei tausenden Dateien im Vault bleibt das Bewegen der Maus flüssig.
+8. Ein Link liegt genau auf seinem Text, auch wenn davor Zeichen stehen, die zwei Spalten breit sind, etwa Emojis.
+9. Pfade, die mit `//` beginnen, werden nie geprüft. Sie können auf ein anderes Gerät im Netz zeigen.
 
 ## 5. Dateien außerhalb des Vaults
 
