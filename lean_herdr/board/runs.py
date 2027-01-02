@@ -50,7 +50,7 @@ class Runs:
         return task_id in self.unknown or (self.unsure and task_id not in self.by_task)
 
 
-class _Budget:
+class Budget:
     """A runner that gives every call what is left of the `limit` they share.
 
     `expired` stays set from the first call that got no answer in time. Some callers take such a
@@ -169,7 +169,7 @@ def read_runs(
         if view.events and PLAN_SLUG_RE.fullmatch(slug) and counted([view.order]):
             grouped.setdefault(slug, []).insert(0, view)
     found = Runs()
-    budget = _Budget(runner, RUNS_TIMEOUT_S, now)
+    budget = Budget(runner, RUNS_TIMEOUT_S, now)
     late = f"git and lean-md took longer than {RUNS_TIMEOUT_S:g} s"
     cfg = land_settings(root.name)
     remote = f"refs/remotes/origin/{cfg.main}"

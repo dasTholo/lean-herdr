@@ -83,16 +83,16 @@ def waiting(card: Card, cards: Cards) -> list[str]:
     return [d for d in dict.fromkeys(card.depends) if d in open_ones]
 
 
+def column_of(task_id: str, cards: Cards) -> str:
+    """Where a dependency that is not settled stands, in words."""
+    if task_id in cards.open_marks:
+        return title(cards.open_marks[task_id])
+    return texts()["waits"]["unclear" if task_id in cards.unclear else "missing"]
+
+
 def _blockers(card: Card, cards: Cards) -> list[tuple[str, str]]:
     """What the card waits for, each with its column."""
-    words = texts()["waits"]
-
-    def column(task_id: str) -> str:
-        if task_id in cards.open_marks:
-            return title(cards.open_marks[task_id])
-        return words["unclear" if task_id in cards.unclear else "missing"]
-
-    return [(d, column(d)) for d in waiting(card, cards)]
+    return [(d, column_of(d, cards)) for d in waiting(card, cards)]
 
 
 def missing(card: Card, mark: str, run: Run | None) -> str | None:

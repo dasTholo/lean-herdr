@@ -25,7 +25,7 @@ from lean_herdr.orders.orderlog import state_dir
 Steps = Mapping[str, Sequence[str]]
 
 
-def _note(name: str, path: Path, paths: BoardPaths, ids: VaultIds | None = None) -> Todo:
+def read_note(name: str, path: Path, paths: BoardPaths, ids: VaultIds | None = None) -> Todo:
     """A note of the board. The error names no text of it: a decoding error would quote some."""
     others = ()
     if ids is not None:
@@ -36,7 +36,7 @@ def _note(name: str, path: Path, paths: BoardPaths, ids: VaultIds | None = None)
         raise VaultError(f"{name}_unreadable: {type(exc).__name__}") from exc
 
 
-def _waits(todo: Todo) -> dict[str, list[str]]:
+def waits_of(todo: Todo) -> dict[str, list[str]]:
     """What each card still waits for, in the note's order, an id that is not in it at the end.
 
     A card on done waits for nothing, whatever another task with its id does.
@@ -50,7 +50,7 @@ def _waits(todo: Todo) -> dict[str, list[str]]:
     }
 
 
-def _blocks(waits: Steps) -> dict[str, list[str]]:
+def blocks_of(waits: Steps) -> dict[str, list[str]]:
     """The other way round: the cards that wait for a task, in the note's order."""
     found: dict[str, list[str]] = {}
     for task_id, others in waits.items():
@@ -59,7 +59,7 @@ def _blocks(waits: Steps) -> dict[str, list[str]]:
     return found
 
 
-def _chain(start: str, steps: Steps) -> list[str]:
+def chain(start: str, steps: Steps) -> list[str]:
     """Everything `start` leads to, each id once and `start` itself never.
 
     Every task is followed by its own chain before the next one comes.
@@ -74,7 +74,7 @@ def _chain(start: str, steps: Steps) -> list[str]:
     return list(found)
 
 
-def _round(start: str, waits: Steps) -> list[str] | None:
+def way_round(start: str, waits: Steps) -> list[str] | None:
     """A shortest way from `start` back to it, both ends named. None: there is none."""
     came: dict[str, str] = {}
     queue = deque([start])
@@ -93,6 +93,13 @@ def _round(start: str, waits: Steps) -> list[str] | None:
     return None
 
 
+def blocks_all_of(todo: Todo, blocks: Steps) -> dict[str, list[str]]:
+    """Every card that waits for a card, over every step. Nothing waits for one that is done."""
+    return {
+        card.id: chain(card.id, blocks) if card.mark != DONE else [] for card in todo.cards.values()
+    }
+
+
 def _cycles(waits: Steps, blocks: Steps) -> list[list[str]]:
     """One shortest cycle of each group of tasks that all depend on each other.
 
@@ -103,9 +110,9 @@ def _cycles(waits: Steps, blocks: Steps) -> list[list[str]]:
     for start in waits:
         if start in seen:
             continue
-        group = {start, *_chain(start, waits)} & {start, *_chain(start, blocks)}
+        group = {start, *chain(start, waits)} & {start, *chain(start, blocks)}
         seen |= group
-        rounds = [way for i in waits if i in group and (way := _round(i, waits))]
+        rounds = [way for i in waits if i in group and (way := way_round(i, waits))]
         if rounds:
             found.append(min(rounds, key=len))
     return found
@@ -145,20 +152,17 @@ def list_tasks(
     if refused is not None:
         return {"ok": False, "error": refused}
     state = look(paths, all_views(orders_dir=state_dir(root)), root=root, runner=runner)
-    todo = _note("todo", paths.todo, paths, state.ids)
+    todo = read_note("todo", paths.todo, paths, state.ids)
     try:
         cards = list(todo.cards.values()) if section is None else todo.inside(section)
     except TodoError as exc:
         return {"ok": False, "error": str(exc)}
-    archived = _note("archive", paths.archive, paths).cards.values() if archive else ()
+    archived = read_note("archive", paths.archive, paths).cards.values() if archive else ()
 
     state.todo, state.doubled = todo, state.ids.doubled(todo)
-    waits = _waits(todo)
-    blocks = _blocks(waits)
-    blocks_all = {
-        card.id: _chain(card.id, blocks) if card.mark != DONE else []
-        for card in todo.cards.values()
-    }
+    waits = waits_of(todo)
+    blocks = blocks_of(waits)
+    blocks_all = blocks_all_of(todo, blocks)
     traits, unclear = read_traits(todo, paths)
     ranks = read_ranks(todo, traits, blocks_all)
     if ranked:
@@ -177,7 +181,7 @@ def list_tasks(
             "priority_effective": ranks[card.id].priority,
             "areas": list(traits[card.id].areas),
             "waits_for": [i for i in waits[card.id] if i != card.id],
-            "waits_for_all": _chain(card.id, waits),
+            "waits_for_all": chain(card.id, waits),
             "blocks_all": blocks_all[card.id],
             **(
                 {"run_unknown": True}

@@ -1,4 +1,4 @@
-"""`lean-herdr board sync | list | show | move | add | archive`: the vault's todo as a kanban board.
+"""`lean-herdr board sync | list | next | show | move | add | archive`: the vault's todo as a board.
 
 One JSON line with `ok`, exit ALWAYS 0. `sync`, `move` and `add` are one pass over the whole todo, with
 the command's own change on top: read and written under one lock. `archive` is a module of its own.
@@ -49,6 +49,7 @@ from lean_herdr.board.vaultfs import VaultError, vault_lock, write_note
 from lean_herdr.orders.orderlog import OrderLogError, state_dir
 from lean_herdr.plan.adopt import for_an_agent
 from lean_herdr.plan.landcfg import land_settings
+from lean_herdr.plan.plan import PlanError
 from lean_herdr.plan.target import tagged
 from lean_herdr.settings import SettingsError, project_settings
 from lean_herdr.workers.dispatch import UsageError, _Parser
@@ -111,11 +112,11 @@ def all_warnings(state: Pass, only: str | None) -> list[str]:
             for t in runs.tasks.get(only, ())
             if t not in state.todo.cards
             and not state.ids.in_archive(t)
-            and _refusal(state.todo, t) is None
+            and no_card(state.todo, t) is None
         ]
     found += _redirected(state, only)
     # First of all what no run is to blame for: nothing else tells the human.
-    twice = [_double(state, task_id) for task_id in state.doubled]
+    twice = [doubled_id(state, task_id) for task_id in state.doubled]
     lines = [text for _, text in _refused_lines(state.todo)]
     damaged = [f"order_damaged: {task_id}" for task_id in state.damaged]
     return [*twice, *lines, *state.ids.problems, *damaged, *found]
@@ -153,11 +154,11 @@ def _refused_lines(todo: Todo) -> list[tuple[tuple[str, ...], str]]:
     return several + early
 
 
-def _refusal(todo: Todo, task_id: str) -> str | None:
+def no_card(todo: Todo, task_id: str) -> str | None:
     return next((text for ids, text in _refused_lines(todo) if task_id in ids), None)
 
 
-def _double(state: Pass, task_id: str) -> str:
+def doubled_id(state: Pass, task_id: str) -> str:
     """The warning, and the refusal of a move: the id and every note it stands in."""
     notes = dict.fromkeys([state.ids.own, *state.doubled[task_id]])
     return f"duplicate_id: {task_id}: {', '.join(notes)}"
@@ -317,13 +318,13 @@ def move_card(task_id: str, column: str, reason: str) -> Act:
             why = f"only the human releases a card: {task_id} is theirs to drag there"
             return {"ok": False, "error": f"human_only: {why}"}
         card = state.todo.cards.get(task_id)
-        if card is None and (why := _refusal(state.todo, task_id)):
+        if card is None and (why := no_card(state.todo, task_id)):
             return {"ok": False, "error": why}
         if card is None or state.runs.is_unknown(task_id):
             code = "unknown_task" if card is None else "run_unknown"
             return {"ok": False, "error": f"{code}: {task_id}"}
         if task_id in state.doubled:
-            return {"ok": False, "error": _double(state, task_id)}
+            return {"ok": False, "error": doubled_id(state, task_id)}
         run = state.runs.by_task.get(task_id)
         lack = None if mark == DROPPED else missing(card, mark, run)
         if lack is not None:
@@ -401,7 +402,7 @@ def show_card(task_id: str, *, root: Path, runner: Any = subprocess.run) -> dict
     except OSError as exc:
         return {"ok": False, "error": f"todo_unreadable: {exc}"}
     card = todo.cards.get(task_id)
-    if card is None and (why := _refusal(todo, task_id)):
+    if card is None and (why := no_card(todo, task_id)):
         return {"ok": False, "error": why}
     if card is None or task_id in todo.duplicates:
         code = "unknown_task" if card is None else "duplicate_id"
@@ -434,6 +435,7 @@ def build_parser() -> argparse.ArgumentParser:
     every.add_argument("--type", help="only the tasks of this type")
     every.add_argument("--priority", help="only the tasks with this priority of their own")
     every.add_argument("--ranked", action="store_true", help="what comes next stands first")
+    commands.add_parser("next", help="the released task a run takes next, and why not another")
     show = commands.add_parser("show", help="column, run and history of one task")
     show.add_argument("id")
     to = commands.add_parser("move", help="move a task, under the conditions of its column")
@@ -481,6 +483,10 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             priority=args.priority,
             ranked=args.ranked,
         )
+    if args.command == "next":
+        from lean_herdr.board.choosing import next_card
+
+        return next_card(root=root)
     if args.command == "archive":
         return archive_done(root=root, dry_run=args.dry_run)
     act: Act | None = None
@@ -511,7 +517,7 @@ def main(argv: list[str] | None = None) -> int:
         result = {"ok": False, "error": f"usage_error: {exc}"}
     except SettingsError as exc:
         result = {"ok": False, "error": f"config_error: {exc}"}
-    except (BusError, OrderLogError, VaultError) as exc:
+    except (BusError, OrderLogError, PlanError, VaultError) as exc:
         result = {"ok": False, "error": str(exc)}
     except Exception as exc:  # noqa: BLE001 -- never abort the caller
         result = {"ok": False, "error": f"board_crashed: {exc}"}

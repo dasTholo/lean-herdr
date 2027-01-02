@@ -8,6 +8,10 @@ dropped = "Verworfen:"
 # A task with this line stays in acceptance after the push, until the human moves it.
 by_hand = "Abnahme: von Hand"
 
+# The `status` of a spec the human has approved. Any other one is a draft.
+[spec]
+approved = "freigegeben"
+
 # The board's columns. `board move` takes these names.
 [columns]
 open = "Offen"

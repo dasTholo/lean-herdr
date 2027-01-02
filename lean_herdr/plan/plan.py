@@ -169,23 +169,33 @@ def read_at(root: Path, ref: str, path: str, *, runner: Any = subprocess.run) ->
     return None
 
 
-def spec_tasks(text: str) -> tuple[str, ...]:
-    """`tasks` out of a spec's frontmatter: `[a-1, b-2]`, or one `- a-1` per line."""
+def _frontmatter(text: str, key: str) -> tuple[str, list[str]]:
+    """What stands behind `key:` in a spec's frontmatter, and the lines below it."""
     lines = text.removeprefix("\ufeff").splitlines()
     if not lines or lines[0].rstrip() != "---":
-        return ()
+        return "", []
     head = []
     for line in lines[1:]:
         if line.rstrip() == "---":
             break
         head.append(line)
-    at = next((n for n, line in enumerate(head) if line.startswith("tasks:")), None)
+    at = next((n for n, line in enumerate(head) if line.startswith(f"{key}:")), None)
     if at is None:
-        return ()
-    value = head[at].removeprefix("tasks:").partition(" #")[0].strip()
+        return "", []
+    return head[at].removeprefix(f"{key}:").partition(" #")[0].strip(), head[at + 1 :]
+
+
+def spec_status(text: str) -> str:
+    """`status` out of a spec's frontmatter, empty without one."""
+    return _frontmatter(text, "status")[0].strip("\"'")
+
+
+def spec_tasks(text: str) -> tuple[str, ...]:
+    """`tasks` out of a spec's frontmatter: `[a-1, b-2]`, or one `- a-1` per line."""
+    value, below = _frontmatter(text, "tasks")
     found = value.strip("[]").split(",") if value else []
     if not value:
-        for line in head[at + 1 :]:
+        for line in below:
             item = _ITEM.fullmatch(line)
             if item is None:
                 break

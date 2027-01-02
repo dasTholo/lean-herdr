@@ -604,6 +604,7 @@ pass never writes the archive note, `board archive` alone does.
     lean-herdr board list [--column <column>] [--section "<heading>"] [--type <type>]
                           [--priority <priority>] [--ranked]
     lean-herdr board list --archive                     # the finished tasks as well
+    lean-herdr board next                               # the released task a run takes next
     lean-herdr board show <id>                          # column, run and history
     lean-herdr board move <id> <column> --reason "…"    # refused when something is missing
     lean-herdr board add --section "<heading>" --title "…" --done-when "…" [--prefix <letters>]
@@ -640,6 +641,33 @@ dependency is open: it stands in `waits_for`. While an archive cannot be
 read it counts as done, because it may stand there. While the todo of another project cannot be read,
 a dependency the own todo lacks counts as open, because it may stand open there, unless the project's own
 archive has its id.
+
+`board next` changes nothing either. It goes through the tasks on `ready` in the order of `--ranked`, and
+`next` is the first one that can start: with its `text` as it stands below it, its `target`, and its
+`spec` if there is one. That is the one note under `docs/specs/` that names the task in its `tasks` and has
+the `status` of `[spec].approved` in `de.toml`, on the `work` branch or on one a released task names. All tasks of a spec run
+together, however many: those `with` the first one. Without a spec `companions` are the tasks that may go
+along, two at most: on `ready`, with the same target, no spec of their own, and next to the first one in the
+chain or in one of its areas (`why`). `needs` names the other one a companion waits for.
+
+To start, a dependency is solved once it is merged into the task's own target, so on `acceptance`. One with the
+line `[todo].by_hand` counts on `done` alone. The words behind the title and `waits_for` in `board list` stay
+until `done` all the same. `skipped` are the tasks on `ready` that cannot start, each with its `reason`:
+
+| Reason | Meaning |
+|---|---|
+| `waits_for` | what it waits for is released or under way |
+| `not_released` | something in the chain before it is open, dropped or nowhere to be found |
+| `dependency_cycle` | the tasks wait for each other |
+| `not_ready`, `unknown_task` | another task of its spec is not on `ready`, or in no note |
+| `spec_unclear` | several approved specs name it |
+| `branch_conflict`, `no_target_branch` | two targets in one run, or one that does not exist |
+| `no_done_when`, `decision`, `duplicate_id` | the card itself cannot run |
+| `run_open`, `run_unknown` | it has a run that is not merged, or one that cannot be read |
+
+`running` are the runs that are not merged yet; `taken` says whether `board take` began them. Such a run goes
+on first: until it is merged `next` is null, and `held` says why. It holds nothing up while it has a question or
+a trouble, nor once you have moved all its cards back to `open` or to `dropped`.
 
 An id belongs to one task in the whole vault, because the Tasks plugin knows no projects: the todos and
 archives of all `[board.…]` tables count. `board add` takes the letters from the section's tasks and the
