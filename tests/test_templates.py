@@ -69,7 +69,7 @@ def test_every_lock_entry_is_the_checked_in_copy(template, copy):
 
 def test_the_hook_that_installs_lean_herdr_is_this_repositorys_own_change():
     lock = read_lock(ROOT)
-    # The workers test with tests/quick.py, which trusts karva. The gate stays pytest itself.
+    # The workers test with tests/run_tests.py, which trusts karva. The gate stays pytest itself.
     values = {**resolve_values(lock["values"]), "test": "uv run pytest"}
     rendered = render("wt.toml", values)
     own = (ROOT / WT_TOML).read_bytes()

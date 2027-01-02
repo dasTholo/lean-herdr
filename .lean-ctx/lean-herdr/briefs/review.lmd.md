@@ -11,7 +11,7 @@ commits it holds and the untracked files. Run that command yourself and do not t
 — verify every claim against the diff. You write nothing: no file, no commit, not through
 `ctx_shell` either.
 
-Run the done-bar yourself: `uv run tests/quick.py`, `uv run ruff check`, `uv run ruff format --check`,
+Run the done-bar yourself: `uv run tests/run_tests.py`, `uv run ruff check`, `uv run ruff format --check`,
 `uv run ty check`. Never `--fix`, never `ruff format` without `--check`. The shell has no `ls`, `cat`
 or `grep`: use `ctx_tree`, `ctx_read` and `ctx_search`.
 

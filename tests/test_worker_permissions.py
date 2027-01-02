@@ -113,7 +113,7 @@ def writing_forms(values: dict[str, str]) -> tuple[str, str]:
 #: test run and again on its first commit. Exactly this list, nothing
 #: wider: `wt step commit *`, not `wt *`, and not `wt step *`.
 BUILDER_TOOLING = (
-    "uv run tests/quick.py*",
+    "uv run tests/run_tests.py*",
     "uv run ruff check*",
     "git add*",
     "git commit*",
@@ -423,7 +423,7 @@ def test_the_claude_builder_may_commit_through_worktrunk():
 #: narrower gate stands.
 CLAUDE_BUILDER_TOOLING = (
     "Bash(git add:*)",
-    "Bash(uv run tests/quick.py:*)",
+    "Bash(uv run tests/run_tests.py:*)",
     "Bash(wt step commit:*)",
 )
 

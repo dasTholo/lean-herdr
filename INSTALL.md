@@ -299,7 +299,7 @@ path; `check` then prints the new `herdr plugin link` line.
 ruff, ruff format and ty on every commit that touches Python or
 `pyproject.toml`, and pytest on every push.
 
-`uv run tests/quick.py` runs the suite with [karva](https://github.com/MatthewMckee4/karva) in half
+`uv run tests/run_tests.py` runs the suite with [karva](https://github.com/MatthewMckee4/karva) in half
 the time, and repeats it with pytest when karva is not green. It needs cargo, because it builds karva
 from source once; without cargo it runs pytest. Merges and pushes are checked with pytest alone.
 

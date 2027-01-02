@@ -120,7 +120,7 @@
         {"action": "shell", "resource": "wt step diff *", "effect": "allow"},
         // The pre-merge gate's own two commands, rendered by `workspace init`:
         // the builder may run exactly what the merge is measured against.
-        {"action": "shell", "resource": "uv run tests/quick.py*", "effect": "allow"},
+        {"action": "shell", "resource": "uv run tests/run_tests.py*", "effect": "allow"},
         {"action": "shell", "resource": "uv run ruff check*", "effect": "allow"},
         {"action": "shell", "resource": "uv run ruff format*", "effect": "allow"},
         {"action": "shell", "resource": "uv run ty check*", "effect": "allow"},
@@ -163,7 +163,7 @@
         {"action": "shell", "resource": "wt step diff *", "effect": "allow"},
         // The done-bar in its reading forms only: no `--fix`, no bare `ruff format`.
         // The lint command without `*`: a wildcard would let `--fix` through.
-        {"action": "shell", "resource": "uv run tests/quick.py*", "effect": "allow"},
+        {"action": "shell", "resource": "uv run tests/run_tests.py*", "effect": "allow"},
         {"action": "shell", "resource": "uv run ty check*", "effect": "allow"},
         {"action": "shell", "resource": "uv run ruff check", "effect": "allow"},
         {"action": "shell", "resource": "uv run ruff format --check*", "effect": "allow"},

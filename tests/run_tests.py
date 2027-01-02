@@ -1,4 +1,4 @@
-"""`uv run tests/quick.py`: the whole suite with karva, and with pytest when karva is not green.
+"""`uv run tests/run_tests.py`: the whole suite with karva, and with pytest when karva is not green.
 
 karva (https://github.com/MatthewMckee4/karva) is twice as fast and still alpha, so its word counts
 for green alone. On anything else -- a failing test, a crash, no karva -- pytest runs the whole suite
@@ -51,18 +51,18 @@ def main(argv: list[str], *, root: Path = ROOT) -> int:
         return subprocess.run([*pytest, *argv], cwd=root, check=False).returncode
     # karva is built from source, which takes cargo.
     if shutil.which("cargo") is None or shutil.which("uv") is None:
-        print("quick: karva needs uv and cargo; pytest runs instead", flush=True)
+        print("run_tests: karva needs uv and cargo; pytest runs instead", flush=True)
     else:
         warm_up(root)
         # A worker's own karva variables would reach this one.
         env = {key: value for key, value in os.environ.items() if not key.startswith("KARVA")}
         code = subprocess.run(karva_command(), cwd=root, env=env, check=False).returncode
         if code == 0:
-            print("quick: karva is green", flush=True)
+            print("run_tests: karva is green", flush=True)
             return 0
-        print(f"quick: karva ended with {code}; pytest decides", flush=True)
+        print(f"run_tests: karva ended with {code}; pytest decides", flush=True)
     code = subprocess.run(pytest, cwd=root, check=False).returncode
-    print(f"quick: pytest {'is green' if code == 0 else f'ended with {code}'}", flush=True)
+    print(f"run_tests: pytest {'is green' if code == 0 else f'ended with {code}'}", flush=True)
     return code
 
 
