@@ -105,7 +105,12 @@ def test_install_names_every_runtime_dependency():
         # Plan runs: lean-md reads the plan's structure, pylsp serves Python workers.
         "`lean-md` >= 0.2.4",
         "pylsp",
-        "thirteen verbs",
+        "fourteen verbs",
+        # The plugin in the vault: install, switch on, take away, and what it needs.
+        "lean-herdr obsidian install",
+        "Community plugins",
+        ".obsidian/plugins/lean-herdr/",
+        "Herdr Mission Control",
         "`opencode` >= 2.1.3",
         "herdr integration install opencode",
     ):
@@ -115,6 +120,8 @@ def test_install_names_every_runtime_dependency():
 def test_readme_names_the_rights_under_opencode_and_the_upgrade():
     text = (ROOT / "README.md").read_text(encoding="utf-8")
     for requirement in (
+        "lean-herdr obsidian install",
+        "Herdr Mission Control",
         "opencode 2.1.3",
         "external_directory",
         ".opencode/plugins/lean-ctx-policy/index.js",

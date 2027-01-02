@@ -883,6 +883,14 @@ it has requests -- and so are password and session files untouched that long.
   and offers the one-keystroke orchestrator bootstrap. It ships inside the
   package, so code and manifest come out of one snapshot. Linking it is an
   install step: [INSTALL.md](INSTALL.md#the-herdr-plugins).
+- `lean_herdr/obsidian/` — the Obsidian plugin `lean-herdr`. It needs the plugin
+  Herdr Mission Control (`herdr-obs`, checked with 0.3.2) and works in the terminal of that one. Ctrl+Shift+V pastes a text once,
+  protected against running as input and without control characters. The path of a file becomes a
+  link, over the end of a row and with spaces, too, and opens in Obsidian: a note of the vault in a
+  new tab, at its line where one is given, every other text file in a tab to read only that runs and
+  loads nothing. `lean-herdr obsidian install` copies it into your vault, and the same call updates
+  it. The command is yours: no agent may run it. [INSTALL.md](INSTALL.md#the-obsidian-plugin) says
+  how to switch it on and how to remove it.
 - `.opencode/plugins/lean-ctx-policy/index.js` — the policy adapter that runs the
   Claude-Code hooks inside opencode, so both agent runtimes obey the same
   tool discipline. It searches the project's own `.claude/hooks` first,
@@ -1032,6 +1040,8 @@ ignore: every test run leaves bytecode in the worktree, and an untracked file st
 line to add. It also names every worker role without a `model`, for which `dispatch` builds
 nothing, and -- as soon as a role runs on claude -- a root Claude Code does not trust
 (`claude does not trust <root>`), with the `--trust-claude` line that grants it.
+
+It names the Obsidian plugin in the vault when that is older than the one this lean-herdr ships.
 
 `init` also spends one aborted opencode bootstrap in the project, up to eight
 seconds. opencode's first bootstrap in a project that carries a project

@@ -63,6 +63,7 @@ from lean_herdr.workspace.envcheck import (
     sandbox_warning,
     vault_warnings,
 )
+from lean_herdr.workspace.obsidian import plugin_warnings
 from lean_herdr.workspace.templating import (
     LAYOUT,
     LOCK_PATH,
@@ -1052,6 +1053,7 @@ def workspace_check(*, root: Path | None = None, runner: Any = subprocess.run) -
         "warnings": warnings
         + ([] if sandbox is None else [sandbox])
         + vault_warnings(base)
+        + plugin_warnings()
         + guard_warnings(base, kinds)
         + llm_warnings(data)
         + _role_warnings(base, data)

@@ -11,7 +11,7 @@ Herdr installs no toolchains — these things must be present:
 
 | What | What for | Installation |
 |---|---|---|
-| `lean-herdr` (this project) | two entry points: `lean-herdr`, one binary with thirteen verbs (board, dispatch, guard, llm, models, overview, plan, plugin, providers, release, report, scan, workspace), and `pylsp`, lean-ctx's Python language server, which starts `ty server`; `ty` comes as a dependency, no `uv tool install ty` of its own | `uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@dev"` — a snapshot of `dev`, the work branch of this repository, see [Updating](#updating). In a fresh clone run `git switch dev` first, and name the clone's own path. A python-lsp-server installed as a uv tool owns `pylsp` and makes this install refuse: `uv tool uninstall python-lsp-server` first |
+| `lean-herdr` (this project) | two entry points: `lean-herdr`, one binary with fourteen verbs (board, dispatch, guard, llm, models, obsidian, overview, plan, plugin, providers, release, report, scan, workspace), and `pylsp`, lean-ctx's Python language server, which starts `ty server`; `ty` comes as a dependency, no `uv tool install ty` of its own | `uv tool install --reinstall "lean-herdr @ git+file:///home/tholo/Scripts/lean-herdr@dev"` — a snapshot of `dev`, the work branch of this repository, see [Updating](#updating). In a fresh clone run `git switch dev` first, and name the clone's own path. A python-lsp-server installed as a uv tool owns `pylsp` and makes this install refuse: `uv tool uninstall python-lsp-server` first |
 | `herdr` >= 0.9.1 (measured on 0.9.1 in this tree) | panes, agents, workspaces; 0.9.1 takes the key `ctrl+c` | see the Herdr project |
 | `lean-ctx` >= 3.10.1 | agent bus, project memory, tool profiles | `cargo install lean-ctx` |
 | `lean-md` >= 0.2.4 | a plan's structure (`lean-herdr plan`), the briefs, the skills behind the lean-ctx gateway | by hand: the release asset under `~/.local/share/lean-ctx/addons/bin/lean-md/<version>/`, then `command` and `binary_sha256` of the `lean-md` gateway entry in `~/.config/lean-ctx/config.toml`, and a lean-ctx restart; `lean-md outline - --json` must answer |
@@ -224,6 +224,31 @@ The lean-herdr plugin ships inside the package. Link the installed copy --
 Then check — Herdr does not reject unknown plugin events, it only warns:
 
     herdr plugin list        # expectation: no line with `warning:`
+
+## The Obsidian plugin
+
+Optional. It repairs pasting in the terminal of the Obsidian plugin Herdr Mission Control
+(`herdr-obs`, checked with 0.3.2) and turns the paths of files there into links. Install and enable
+Herdr Mission Control first: without it this plugin does nothing. It runs on the desktop only.
+
+The vault is the one `~/.config/lean-herdr/config.toml` names, and Obsidian has to have opened it once:
+
+    vault = "/home/you/Vault"
+
+Then, by hand -- the command refuses every agent of lean-herdr:
+
+    lean-herdr obsidian install
+
+It writes `main.js`, `manifest.json` and `installed.json`, the digests of those two, to
+`.obsidian/plugins/lean-herdr/` in the vault and nothing else. Switch the plugin on in Obsidian:
+Settings > Community plugins, turn on community plugins, then `lean-herdr`.
+
+The same call updates it after an update of lean-herdr; `lean-herdr workspace check` says when the
+one in the vault is older. Turn `lean-herdr` off and on again afterwards. If you edited one of the
+files, nothing is written and the answer names it; `--force` overwrites it.
+
+To remove it, uninstall `lean-herdr` under Settings > Community plugins, or turn it off there and
+delete the folder `.obsidian/plugins/lean-herdr/`.
 
 ## Files outside the repository
 

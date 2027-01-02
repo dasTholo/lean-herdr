@@ -213,6 +213,7 @@ def test_the_wheel_ships_the_templates(tmp_path):
     wanted = {f"lean_herdr/templates/{name}" for name in LAYOUT}
     wanted.add("lean_herdr/plugin/herdr-plugin.toml")
     wanted.add("lean_herdr/templates/notes/de.toml")
+    wanted |= {"lean_herdr/obsidian/main.js", "lean_herdr/obsidian/manifest.json"}
     assert wanted <= shipped, sorted(wanted - shipped)
     plugin_code = sorted(
         name for name in shipped if name.startswith("lean_herdr/plugin/") and name.endswith(".py")
