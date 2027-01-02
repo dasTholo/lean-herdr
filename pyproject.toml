@@ -16,6 +16,7 @@ pylsp = "lean_herdr.adapters.pylsp:main"
 [dependency-groups]
 dev = [
     "pytest==9.2.0",
+    "pytest-xdist==3.9.0",
     "ruff==0.17.8",
 ]
 
@@ -48,7 +49,10 @@ testpaths = ["tests"]
 # this line a bare `pytest -q` runs them along as soon as the binaries are
 # installed -- and `herdr plugin link` then really registers a plugin in the
 # user's system. That happened exactly once.
-addopts = "-m 'not integration'"
+#
+# `-n 8`: on one core the suite takes four times as long, and more than eight gain
+# nothing. `-n 0` runs it in one process, for `--pdb` or `-s`.
+addopts = "-m 'not integration' -n 8"
 markers = [
     "integration: needs real lean-ctx/herdr/wt binaries or a real wheel build, not in CI",
 ]
