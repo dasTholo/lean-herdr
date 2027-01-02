@@ -69,6 +69,8 @@ PUSH_AND_MERGE = ("Bash(git push:*)", "Bash(wt merge:*)", "Bash(wt step push:*)"
 
 #: Approving a plan is the human's, or their planning session's.
 ADOPT = "Bash(lean-herdr plan adopt:*)"
+#: What lies below `.obsidian/` in the vault is the human's (spec terminal-plugin 6.6).
+OBSIDIAN = "Bash(lean-herdr obsidian:*)"
 #: What the orchestrator may run of herdr: find the worktree, set `esc=`.
 ORCHESTRATOR_HERDR = (
     "herdr worktree list *",
@@ -546,8 +548,16 @@ def test_the_claude_orchestrator_writes_nothing(gate_root):
         assert rule in denied, f"claude/orchestrator.json does not deny {rule}"
 
 
-def test_the_claude_builder_blocks_push_merge_and_approval_and_nothing_else(gate_root):
-    assert claude_rules("builder", "deny", gate_root) == [*PUSH_AND_MERGE, ADOPT]
+def test_the_claude_builder_blocks_push_merge_and_what_is_the_humans_alone(gate_root):
+    assert claude_rules("builder", "deny", gate_root) == [*PUSH_AND_MERGE, OBSIDIAN, ADOPT]
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_no_role_may_install_the_obsidian_plugin(role, gate_root):
+    assert OBSIDIAN in claude_rules(role, "deny", gate_root), f"claude/{role}.json"
+    assert not [rule for rule in claude_allow(gate_root) if "obsidian" in rule]
+    for call in ("install", "install --force"):
+        assert not may(role, f"lean-herdr obsidian {call}", gate_root), role
 
 
 @pytest.mark.parametrize("role", CLAUDE_ROLES)
@@ -556,10 +566,11 @@ def test_no_claude_role_may_approve_a_plan(role, gate_root):
     assert ADOPT not in claude_allow(gate_root)
 
 
-def test_the_lite_role_may_not_approve_a_plan_either():
+def test_the_lite_role_may_not_do_what_is_the_humans_either():
     """This repository's own cheap role; `init` does not ship it."""
     path = ROOT / ".lean-ctx" / "lean-herdr" / "claude" / "lite.json"
-    assert ADOPT in json.loads(path.read_text(encoding="utf-8"))["permissions"]["deny"]
+    denied = json.loads(path.read_text(encoding="utf-8"))["permissions"]["deny"]
+    assert {ADOPT, OBSIDIAN} <= set(denied)
 
 
 @pytest.mark.parametrize("role", ROLES)

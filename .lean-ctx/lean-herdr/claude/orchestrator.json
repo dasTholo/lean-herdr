@@ -49,6 +49,7 @@
       "Bash(herdr pane:*)",
       "Bash(git push:*)",
       "Bash(wt step push:*)",
+      "Bash(lean-herdr obsidian:*)",
       "Bash(lean-herdr plan adopt:*)"
     ]
   }

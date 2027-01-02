@@ -53,7 +53,10 @@ UNREADABLE = (
     "command per call, and a long text in a file or in a quoted here-document."
 )
 
-_WORDS = r"push|adopt|merge|--approve|--no-verify|--no-hooks|core\.hookspath|uninstall"
+_WORDS = (
+    r"push|adopt|merge|--approve|--no-verify|--no-hooks|core\.hookspath|uninstall"
+    r"|obsidian\b[^\n]*\binstall"
+)
 _COMMIT_N = r"|commit\b[^\n]*\s-[a-z]*n"
 
 
@@ -149,7 +152,7 @@ def _plan_command(args: list[str]) -> str:
 def _lean_herdr(args: list[str], role: str) -> str | None:
     verb = args[0] if args else ""  # the router takes no option before it
     command = _plan_command(args[1:]) if verb == "plan" else ""
-    if command == "adopt":
+    if command == "adopt" or verb == "obsidian":
         return HUMAN
     if verb != "release" and command != "land":
         return None

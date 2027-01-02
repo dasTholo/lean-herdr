@@ -970,10 +970,10 @@ look alone: `--approve` is yours), `lean-herdr overview`,
 
 A deny rule covers Claude Code's own Bash tool. Every role file therefore also runs `lean-herdr guard`
 before Bash, Monitor and the lean-ctx tools that start a shell, `ctx_call` included. It refuses, for
-every role, `git push`, `wt step push`, `lean-herdr plan adopt`, `lean-herdr plan land --approve`,
-`lean-herdr release --approve`, `--no-verify`, `git commit -n`, `--no-hooks`, setting `core.hooksPath`
-and `pre-commit uninstall`; for every role but the orchestrator also `wt merge`, `lean-herdr plan land`
-and `lean-herdr release`. The orchestrator's `wt merge` has to name its target as a plain branch name,
+every role, `git push`, `wt step push`, `lean-herdr plan adopt`, `lean-herdr obsidian`,
+`lean-herdr plan land --approve`, `lean-herdr release --approve`, `--no-verify`,
+`git commit -n`, `--no-hooks`, setting `core.hooksPath` and `pre-commit uninstall`; for every role but the orchestrator
+also `wt merge`, `lean-herdr plan land` and `lean-herdr release`. The orchestrator's `wt merge` has to name its target as a plain branch name,
 and it is refused where that target is the main branch beside a `work` branch of its own, or where the
 guard cannot read which branches these are.
 
