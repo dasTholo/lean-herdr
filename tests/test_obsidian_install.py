@@ -100,6 +100,24 @@ def test_an_edited_file_stays_and_is_named_until_force(vault, run, data):
     assert (folder / "main.js").read_bytes() == SHIPPED["main.js"]
 
 
+@pytest.mark.parametrize("beside", [{}, SHIPPED, {"main.js": b"// old\n"}])
+def test_a_record_that_is_no_text_stops_the_call_before_it_writes(vault, run, beside):
+    folder = vault / obsidian.FOLDER
+    folder.mkdir(parents=True)
+    for name, data in {**beside, obsidian.RECORD: b"\xff\xfe"}.items():
+        (folder / name).write_bytes(data)
+    before = files(vault)
+    answer = run("install")
+    assert answer["ok"] is False
+    assert answer["error"].startswith("edited: ")
+    assert obsidian.RECORD in answer["edited"]
+    assert files(vault) == before, "nothing half-installed"
+    assert run("install", "--force")["ok"] is True
+    for name, data in SHIPPED.items():
+        assert (folder / name).read_bytes() == data
+    assert run("install")["written"] == []
+
+
 def test_a_file_nobody_knows_counts_as_edited(vault, run):
     folder = vault / obsidian.FOLDER
     folder.mkdir(parents=True)

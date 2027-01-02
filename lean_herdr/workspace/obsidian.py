@@ -64,6 +64,14 @@ def _object(data: bytes | None) -> dict[str, Any]:
     return found if isinstance(found, dict) else {}
 
 
+def _is_text(data: bytes | None) -> bool:
+    try:
+        (data or b"").decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
 def _version(data: bytes | None) -> str | None:
     version = _object(data).get("version")
     return version if isinstance(version, str) else None
@@ -98,6 +106,9 @@ def install(*, force: bool = False) -> dict[str, Any]:
         for name in FILES
         if (old := there[name]) not in (None, shipped[name]) and _digest(old) != record.get(name)
     ]
+    # The record is read as text when it is written over: other bytes would stop the call halfway.
+    if not _is_text(there[RECORD]):
+        edited.append(RECORD)
     if edited and not force:
         where = f"{', '.join(edited)} in {vault / FOLDER}"
         why = f"{where} changed since the last install -- --force overwrites"
