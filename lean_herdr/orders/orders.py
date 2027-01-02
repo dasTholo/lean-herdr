@@ -58,6 +58,9 @@ PLAN_STEPS = ("plan", "plan-review", "implement", "review")
 LAND = "land"
 #: And the one `release` writes. It belongs to no plan.
 RELEASE = "release"
+#: And the one `board take` writes: the cards of a run, before anybody works on it. It stays open
+#: until the run has begun, so `dispatch cancel` gives the cards back.
+TAKE = "take"
 
 #: A plan slug. `plan/<slug>` is the branch, and the longest agent name built on it,
 #: `plan-reviewer-plan-<slug>`, has to stay within herdr's 32 characters -- hence the
@@ -74,6 +77,16 @@ PLAN_TASK_RE = re.compile(r"[1-9][0-9]*")
 
 def is_terminal(state: str) -> bool:
     return state in TERMINAL_STATES
+
+
+@dataclass(frozen=True)
+class TakenCard:
+    """A card as it stood when a run took it. What the human writes later is not in here."""
+
+    id: str
+    title: str
+    #: The lines below the card, without lean-herdr's own.
+    text: str
 
 
 @dataclass(frozen=True)
@@ -116,6 +129,8 @@ class Order:
     approved: bool = False
     #: The branch this work is merged into. None: written before the log recorded it.
     target: str | None = None
+    #: The cards of a `take` order, the one that leads the run first.
+    cards: tuple[TakenCard, ...] = ()
 
     #: `head` of the first `working` event -- the one that moves the order out of
     #: `created` -- None when that event carried none (or no commit id). `head` and
@@ -172,6 +187,16 @@ def _commit(value: Any) -> str | None:
     return value if isinstance(value, str) and COMMIT_RE.fullmatch(value) else None
 
 
+def _cards(value: Any) -> tuple[TakenCard, ...]:
+    """The cards in a payload, and none for anything `board take` does not write."""
+    rows = value if isinstance(value, list) else []
+    return tuple(
+        TakenCard(str(row["id"]), str(row.get("title", "")), str(row.get("text", "")))
+        for row in rows
+        if isinstance(row, dict) and row.get("id")
+    )
+
+
 def _apply(order: Order, event: Event) -> Order:
     if event.kind == ADDENDUM_KIND:
         added = (event.at, event.actor, event.message.strip())
@@ -197,6 +222,7 @@ def _apply(order: Order, event: Event) -> Order:
             spec=_text(event.payload.get("spec")),
             approved=event.payload.get("approved") is True,
             target=_text(event.payload.get("target")),
+            cards=_cards(event.payload.get("cards")),
             state=_STATE_OF["created"],
             messages=messages,
         )

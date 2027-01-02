@@ -25,7 +25,7 @@ a differently named pane.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -38,7 +38,15 @@ from lean_herdr.orders.orderlog import (
     read_events,
     state_dir,
 )
-from lean_herdr.orders.orders import PLAN_SLUG_RE, PLAN_STEPS, PLAN_TASK_RE, fold, is_terminal
+from lean_herdr.orders.orders import (
+    PLAN_SLUG_RE,
+    PLAN_STEPS,
+    PLAN_TASK_RE,
+    TAKE,
+    Order,
+    fold,
+    is_terminal,
+)
 from lean_herdr.settings import ORCHESTRATOR_AGENT, SettingsError
 
 
@@ -146,6 +154,28 @@ def plan_flag_problem(
     return None
 
 
+def _end_take(earlier: Sequence[Order], *, orders_dir: str | Path) -> None:
+    """End the open `take` order of a run that has begun: its cards cannot be given back any more.
+
+    `earlier`: the orders the run has. An order nobody began yet may still be canceled, and the
+    cards with it. Whatever fails here leaves the take open, and the run's next order ends it.
+    """
+    began = next((order.id for order in earlier if order.begun and order.step != TAKE), None)
+    if began is None:
+        return
+    for order in earlier:
+        if order.step != TAKE or not order.is_open:
+            continue
+        said = {"message": f"the run began with {began}"}
+        try:
+            events = read_events(order.id, orders=orders_dir)
+            if fold(events).is_open:
+                actor = ORCHESTRATOR_AGENT
+                append(order.id, "completed", actor, said, orders=orders_dir, behind=len(events))
+        except OrderLogError:
+            continue
+
+
 def create_order(
     req: OrderRequest,
     *,
@@ -200,6 +230,7 @@ def create_order(
             if value is not None:
                 payload[key] = value
         append(new_id, "created", req.actor, payload, orders=directory)
+        _end_take(earlier, orders_dir=directory)
     except (OrderLogError, PlanError) as exc:
         return {"ok": False, "error": str(exc)}
     except SettingsError as exc:

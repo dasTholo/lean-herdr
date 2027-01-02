@@ -183,6 +183,7 @@ def order_text(order: Order, *, orders_dir: str | Path, cwd: Path | None = None)
     lines = [
         f"{order.id}  [{order.state}]  <- {order.from_agent}",
         order.description,
+        *(f"{card.id}: {card.title}\n{card.text}".rstrip() for card in order.cards),
         *addenda_lines(order),
     ]
     where = place(order, cwd or Path.cwd())

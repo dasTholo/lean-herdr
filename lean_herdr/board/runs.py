@@ -1,7 +1,8 @@
 """The plan runs behind the cards: which tasks a run works on, and which column fits it.
 
-A run names its tasks in the frontmatter of its spec, read from its target or from `work`. Its
-state is what `plan next` answers, plus whether `origin/<main>` carries the plan. No network.
+A run names its tasks in the frontmatter of its spec, read from its target or from `work`, and in
+the order that took its cards. Its state is what `plan next` answers, plus whether `origin/<main>`
+carries the plan. No network.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from typing import Any
 from lean_herdr.board.columns import ACCEPTANCE, DONE, PREPUSH, WORKING, Run
 from lean_herdr.board.overview import OrderView
 from lean_herdr.board.texts import clean, texts
-from lean_herdr.orders.orders import LAND, PLAN_SLUG_RE, counted
+from lean_herdr.orders.orders import LAND, PLAN_SLUG_RE, TAKE, counted
 from lean_herdr.plan.landcfg import land_settings
 from lean_herdr.plan.plan import plan_path, run_git, show, spec_tasks
 from lean_herdr.plan.plancmd import next_answer
@@ -37,7 +38,7 @@ class Runs:
     unsure: bool = False
     #: slug -> why its state could not be read.
     unread: dict[str, str] = field(default_factory=dict)
-    #: slug -> the tasks its spec names, and the warning about a run whose spec names none.
+    #: slug -> the tasks it took or its spec names, and the warning about a run without any.
     #: Both are news only to whoever asks about that run (spec 4).
     tasks: dict[str, tuple[str, ...]] = field(default_factory=dict)
     no_tasks: dict[str, str] = field(default_factory=dict)
@@ -126,8 +127,9 @@ def read_run(
         pushed = remote and show(root, remote, plan_path(slug), runner=runner) is not None
         target, phase = (DONE, words["pushed"]) if pushed else (ACCEPTANCE, words["merged"])
         return Run(slug, target, phase, remote=remote is not None, into=answer["target"])
-    # A landing has no agent that could be gone; `plan land` says itself what went wrong.
-    views = [view for view in views if view.order.step != LAND]
+    # Neither a landing nor a take has an agent that could be gone; `plan land` says itself what
+    # went wrong.
+    views = [view for view in views if view.order.step not in (LAND, TAKE)]
     question = next((q for q in map(question_of, reversed(views)) if q is not None), None)
     trouble = next((t for v in reversed(views) if v.order.is_open and (t := trouble_of(v))), None)
     if trouble is None and answer.get("escalate"):
@@ -181,7 +183,9 @@ def read_runs(
             found.unsure = True
             found.unread[slug] = f"run_unknown: {slug}: {late}"
             continue
-        tasks = spec_tasks(text) if text is not None else ()
+        taken = [card.id for view in mine for card in view.order.cards]
+        named = spec_tasks(text) if text is not None else ()
+        tasks = tuple(dict.fromkeys([*taken, *named]))
         found.tasks[slug] = tasks
         if not tasks:
             found.no_tasks[slug] = f"no_tasks: {slug}: {_no_tasks(spec, text, target.spec_in)}"
