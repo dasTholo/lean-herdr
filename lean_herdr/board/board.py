@@ -1,4 +1,4 @@
-"""`lean-herdr board sync | list | next | show | move | add | archive`: the vault's todo as a board.
+"""`lean-herdr board sync | list | next | take | show | move | add | archive`: the todo as a board.
 
 One JSON line with `ok`, exit ALWAYS 0. `sync`, `move` and `add` are one pass over the whole todo, with
 the command's own change on top: read and written under one lock. `archive` is a module of its own.
@@ -436,6 +436,12 @@ def build_parser() -> argparse.ArgumentParser:
     every.add_argument("--priority", help="only the tasks with this priority of their own")
     every.add_argument("--ranked", action="store_true", help="what comes next stands first")
     commands.add_parser("next", help="the released task a run takes next, and why not another")
+    take = commands.add_parser("take", help="begin a run: record its cards in the order log")
+    take.add_argument("id", help="the released task that leads the run")
+    take.add_argument(
+        "--with", dest="others", nargs="+", action="extend", default=[], metavar="ID",
+        help="released tasks that go along",
+    )  # fmt: skip
     show = commands.add_parser("show", help="column, run and history of one task")
     show.add_argument("id")
     to = commands.add_parser("move", help="move a task, under the conditions of its column")
@@ -487,6 +493,10 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
         from lean_herdr.board.choosing import next_card
 
         return next_card(root=root)
+    if args.command == "take":
+        from lean_herdr.board.taking import take_cards
+
+        return take_cards(args.id, args.others, root=root)
     if args.command == "archive":
         return archive_done(root=root, dry_run=args.dry_run)
     act: Act | None = None

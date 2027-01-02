@@ -605,6 +605,7 @@ pass never writes the archive note, `board archive` alone does.
                           [--priority <priority>] [--ranked]
     lean-herdr board list --archive                     # the finished tasks as well
     lean-herdr board next                               # the released task a run takes next
+    lean-herdr board take <id> [--with <id>…]           # begin a run with it
     lean-herdr board show <id>                          # column, run and history
     lean-herdr board move <id> <column> --reason "…"    # refused when something is missing
     lean-herdr board add --section "<heading>" --title "…" --done-when "…" [--prefix <letters>]
@@ -668,6 +669,19 @@ until `done` all the same. `skipped` are the tasks on `ready` that cannot start,
 `running` are the runs that are not merged yet; `taken` says whether `board take` began them. Such a run goes
 on first: until it is merged `next` is null, and `held` says why. It holds nothing up while it has a question or
 a trouble, nor once you have moved all its cards back to `open` or to `dropped`.
+
+`board take` begins a run with a released task and the companions you name; the tasks of its spec come
+along by themselves. It judges by the rules of `board next` once more, under the lock of the vault, and
+refuses with the same reasons, or with `too_many`, `not_a_companion`, `has_spec` and `not_in_spec` for a companion.
+An agent gets `no_spec: <id>` for a task no approved spec names, and nothing is written; you may take it.
+It takes any task that can start, not only the first one. What it writes is one order in the log, step `take`,
+with the cards, their text as it stands, the `target` and the `slug` of the run: the id of the first task,
+with `-2` behind it when a run had that name before. What you change in the todo afterwards does not reach
+this run, and no second call gets one of its tasks. No worker starts: the run begins with its first order,
+`dispatch order --plan <slug>`, and once a worker has begun that one, the next order ends the `take` order.
+After `plan adopt` the approval counts as begun, so the first `implement` order ends it.
+Until then `dispatch cancel` with the `task_id` of the answer gives the tasks back. They stand on `working` by
+then, so move them yourself.
 
 An id belongs to one task in the whole vault, because the Tasks plugin knows no projects: the todos and
 archives of all `[board.…]` tables count. `board add` takes the letters from the section's tasks and the

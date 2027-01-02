@@ -68,7 +68,8 @@ TAKE = "take"
 #: end: `agent_name()` squashes runs of `-` and strips them at the ends, so `a--b`
 #: and `a-b` (or `shop-` and `shop`) would name the very same agent, and a dispatch
 #: for one plan would `/clear` and reuse the other plan's running agent.
-PLAN_SLUG_RE = re.compile(r"(?=.{1,12}\Z)[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+PLAN_SLUG_MAX = 12
+PLAN_SLUG_RE = re.compile(rf"(?=.{{1,{PLAN_SLUG_MAX}}}\Z)[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 
 #: A task number on an order: decimal, no leading zero. `str.isdigit` lets "²" through,
 #: and `int("²")` raises.

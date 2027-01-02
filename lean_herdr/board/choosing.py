@@ -80,7 +80,8 @@ class Desk:
         self.state.doubled = self.state.ids.doubled(self.todo)
         self.cards = self.todo.cards
         self._memory = memory.load(home)
-        self._git = Budget(runner, SPECS_TIMEOUT_S, time.monotonic)
+        #: git for this one look: all its calls share their time.
+        self.git = Budget(runner, SPECS_TIMEOUT_S, time.monotonic)
         #: The runs whose cards `board take` recorded.
         self._taken = {v.order.plan for v in views if v.order.step == TAKE and counted([v.order])}
 
@@ -97,7 +98,7 @@ class Desk:
         self._branches = [
             branch
             for branch in dict.fromkeys([self.state.work, *sorted(named)])
-            if object_at(root, f"refs/heads/{branch}", runner=self._git)
+            if object_at(root, f"refs/heads/{branch}", runner=self.git)
         ]
         self._specs = self._read_specs()
         #: What keeps each card from starting. One that is merged or dropped waits for nothing.
@@ -119,7 +120,7 @@ class Desk:
         for ref in self._branches if ids else ():
             tree = f"refs/heads/{ref}"
             asked = ("grep", "-l", "-z", "-F", "-w", *ids, tree, "--", SPECS_DIR)
-            proc = run_git(self.root, *asked, runner=self._git)
+            proc = run_git(self.root, *asked, runner=self.git)
             if proc is None or proc.returncode not in (0, 1):
                 raise git_failed(f"cannot search {SPECS_DIR} on {ref}", proc)
             for name in filter(None, proc.stdout.split("\0")):
@@ -127,7 +128,7 @@ class Desk:
                 if path in seen:
                     continue
                 seen.add(path)
-                text = read_at(self.root, tree, path, runner=self._git) or ""
+                text = read_at(self.root, tree, path, runner=self.git) or ""
                 if spec_status(text).casefold() != texts()["spec"]["approved"].casefold():
                     continue
                 spec = Spec(path, spec_tasks(text))
