@@ -50,9 +50,9 @@ testpaths = ["tests"]
 # installed -- and `herdr plugin link` then really registers a plugin in the
 # user's system. That happened exactly once.
 #
-# `-n 8`: on one core the suite takes four times as long, and more than eight gain
-# nothing. `-n 0` runs it in one process, for `--pdb` or `-s`.
-addopts = "-m 'not integration' -n 8"
+# `-n 16`: 84 s in one process, 20 s with 8, 15 s with 16, no gain beyond that
+# (24 cores). `-n 0` runs the suite in one process, for `--pdb` or `-s`.
+addopts = "-m 'not integration' -n 16"
 markers = [
     "integration: needs real lean-ctx/herdr/wt binaries or a real wheel build, not in CI",
 ]
