@@ -949,6 +949,12 @@ needs the ignore line for its temp file:
 
     .lean-ctx/lean-herdr/.tmp-*
 
+The `.config/wt.toml` it writes has the gate before a merge and no hook behind one. The repository of
+lean-herdr itself has such a hook: it installs `dev` as the `lean-herdr` on the PATH after every merge into
+it. That is an edit of its own there, so `--update` leaves it alone; `--force` would take it out. Older
+templates carried the hook into every project. Where nobody edited `.config/wt.toml` since, the next
+`--update` takes it out; from an edited file (`diverged`) delete the table `[post-merge]` by hand.
+
 `init` also sets lean-md up in the project: `lean-md skill install --local` for
 `lmd-writing-plans` and `lmd-brainstorm` writes the skill stubs under `.claude/skills/` and
 lean-md's seeds under `.lean-ctx/lean-md/`. The result reports it as `lean_md`; without

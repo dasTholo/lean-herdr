@@ -3,6 +3,7 @@
 import json
 import subprocess
 import tomllib
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -725,6 +726,45 @@ def test_update_leaves_a_hand_edit_and_says_why(monkeypatch, repo):
     assert "git add -p" in settings.read_text(encoding="utf-8")
     assert _lock(repo)["files"][".claude/settings.json"] == entry
     assert any(w.startswith(".claude/settings.json is diverged") for w in answer["warnings"])
+
+
+WT_TOML = ".config/wt.toml"
+#: This repository's own file: character for character what the template was while it had the hook.
+WITH_HOOK = (Path(__file__).resolve().parents[1] / WT_TOML).read_bytes()
+
+
+def test_a_new_project_gets_no_hook_that_installs_lean_herdr(monkeypatch, repo):
+    quiet(monkeypatch)
+    workspace_init(root=repo)
+    text = (repo / WT_TOML).read_text(encoding="utf-8")
+    assert set(tomllib.loads(text)) == {"pre-merge", "commit"}
+    assert "post-merge" not in text and "reinstall" not in text
+
+
+@pytest.mark.parametrize(("edited", "state"), [(False, "current"), (True, "diverged")])
+def test_update_takes_the_old_hook_out_of_a_file_nobody_edited(monkeypatch, repo, edited, state):
+    quiet(monkeypatch)
+    workspace_init(root=repo)
+    lock = _lock(repo)
+    lock["files"][WT_TOML] = digest(WITH_HOOK)
+    (repo / LOCK_PATH).write_text(json.dumps(lock), encoding="utf-8")
+    text = WITH_HOOK + (b"# mine\n" if edited else b"")
+    (repo / WT_TOML).write_bytes(text)
+    answer = workspace_init(root=repo, update=True)
+    assert answer["templates"][WT_TOML] == state
+    assert (WT_TOML in answer["written"]) is not edited
+    assert (b"[post-merge]" in (repo / WT_TOML).read_bytes()) is edited
+
+
+def test_update_leaves_the_hook_of_a_repository_that_added_it_itself(monkeypatch, repo):
+    """As in the repository of lean-herdr: the lock knows the template without it."""
+    quiet(monkeypatch)
+    workspace_init(root=repo)
+    (repo / WT_TOML).write_bytes(WITH_HOOK)
+    for update in (False, True):
+        answer = workspace_init(root=repo, update=update)
+        assert answer["templates"][WT_TOML] == "edited" and WT_TOML in answer["skipped"]
+        assert (repo / WT_TOML).read_bytes() == WITH_HOOK
 
 
 def test_an_edit_on_its_own_is_intent_and_no_warning(monkeypatch, repo):

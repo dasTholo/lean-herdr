@@ -11,12 +11,6 @@
 test = "{{lean-herdr:test}}"
 lint = "{{lean-herdr:lint}}"
 
-# post-merge reinstalls the snapshot once a merge lands on dev, so the
-# `lean-herdr` on the PATH follows dev, the work branch of this repository. A merge into any other branch leaves
-# the installed tool alone -- INSTALL.md, Updating, says why it is not automatic.
-[post-merge]
-snapshot = 'if [ "$(git rev-parse --abbrev-ref HEAD)" = dev ]; then uv tool install --reinstall "lean-herdr @ git+file://$PWD@dev"; fi'
-
 # Appended to worktrunk's own commit prompt -- we write no template of our
 # own (spec 9). Needs `wt config approvals add` once, through the same
 # approval store as the pre-merge hook above -- but a stricter gate:

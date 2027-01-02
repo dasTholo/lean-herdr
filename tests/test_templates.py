@@ -16,6 +16,7 @@ lock -- and a stale entry turns a later hand edit into `diverged` instead of
 """
 
 import json
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -37,9 +38,12 @@ ROOT = Path(__file__).resolve().parents[1]
 # Copies the operator edits by hand; the render checks skip them until those edits
 # reach the template.
 OPERATOR_EDITED = {".lean-ctx/lean-herdr/config.toml"}
+# This repository's own change: it installs itself behind a merge. The lock holds the template's
+# digest, so `init --update` takes the copy for edited.
+WT_TOML = ".config/wt.toml"
 # Read by the program itself and never laid into a project.
 NOT_LAID = {"notes/de.toml"}
-CHECKED = sorted((t, c) for t, c in LAYOUT.items() if c not in OPERATOR_EDITED)
+CHECKED = sorted((t, c) for t, c in LAYOUT.items() if c not in {*OPERATOR_EDITED, WT_TOML})
 
 
 def test_this_repository_carries_its_lock():
@@ -61,6 +65,16 @@ def test_every_lock_entry_is_the_checked_in_copy(template, copy):
     )
     rendered = render(template, resolve_values(lock["values"]))
     assert file_state(ROOT, copy, rendered=rendered, locked=lock["files"][copy]) == "current"
+
+
+def test_the_hook_that_installs_lean_herdr_is_this_repositorys_own_change():
+    lock = read_lock(ROOT)
+    rendered = render("wt.toml", resolve_values(lock["values"]))
+    own = (ROOT / WT_TOML).read_bytes()
+    table = tomllib.loads(own.decode("utf-8"))
+    assert set(table.pop("post-merge")) == {"snapshot"}
+    assert table == tomllib.loads(rendered.decode("utf-8")), "nothing else differs"
+    assert file_state(ROOT, WT_TOML, rendered=rendered, locked=lock["files"][WT_TOML]) == "edited"
 
 
 def test_no_template_without_a_pair_and_no_pair_without_a_template():
