@@ -1,7 +1,8 @@
 # Python language pack (lean-herdr)
 
-- Tests: `{{lean-herdr:test}} -q <test files> -k <name>` — always name the files; a bare name is
-  read as a path.
+- The whole suite, at the end of a task: `{{lean-herdr:test}}`, without arguments.
+- Single tests while you work: `{{lean-herdr:test}} -q <test files> -k <name>` — always name the
+  files; a bare name is read as a path.
 - Lint `{{lean-herdr:lint}}`, format `uv run ruff format <paths>`, types `uv run ty check`.
 
 ## Plan-content rule: how a task edits code

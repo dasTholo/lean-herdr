@@ -20,7 +20,7 @@
     ".lean-ctx/lean-herdr/worktree-files.toml": "74b6d1b3e2cb34c71ccd78f2b342d37bf21d46e09a3afbf4efcd0d64d2b5a3c4",
     ".lean-ctx/lean-md/herdr-plan-template.lmd.md": "17c3d42f8a079edb40e6eeeb2c8ae603c4e967827b6d2177bac2e03680603b49",
     ".lean-ctx/lean-md/herdr-recipes.lmd.md": "5c5042d4ef3fffa6d148d82d3993f42f5117a82d49176f141d58ed08c2fe9a77",
-    ".lean-ctx/lean-md/lang/python.lmd.md": "834e70e02fa6a957dfeeb5f78616f78cc1a52971c62184d50ed7e3ad4b224eb4",
+    ".lean-ctx/lean-md/lang/python.lmd.md": "f9eab5bef17d1ff350ab25311ff62f954f6a82645ffffcdb3a523b979911ff3d",
     ".opencode/plugins/lean-ctx-policy/index.js": "0cf7f68a31acc2012b7d6b5f23cf510f6d130a65031a6773c5e5b3c8b65606e9",
     "opencode.jsonc": "d984593d1af9e72d44f8e5602a0e217cdc6f449be55a33f1a868a88b55e51231"
   },

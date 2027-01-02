@@ -1,7 +1,8 @@
 # Python language pack (lean-herdr)
 
-- Tests: `uv run tests/run_tests.py -q <test files> -k <name>` — always name the files; a bare name is
-  read as a path.
+- The whole suite, at the end of a task: `uv run tests/run_tests.py`, without arguments.
+- Single tests while you work: `uv run tests/run_tests.py -q <test files> -k <name>` — always name the
+  files; a bare name is read as a path.
 - Lint `uv run ruff check`, format `uv run ruff format <paths>`, types `uv run ty check`.
 
 ## Plan-content rule: how a task edits code
