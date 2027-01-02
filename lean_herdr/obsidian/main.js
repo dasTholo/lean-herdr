@@ -6,9 +6,10 @@
 // them with node. The parts below them, one class each, connect them to Obsidian. The plugin
 // class at the end only starts the parts, so a further one is a class and a line there.
 
+const fs = require("fs");
 const os = require("os");
 
-const { Notice, Plugin } = require("obsidian");
+const { ItemView, Notice, Plugin } = require("obsidian");
 
 // -- the terminal of herdr-obs, checked with 0.3.2 ---------------------------------------
 
@@ -240,9 +241,461 @@ class VaultNames {
       }
       if (known !== name && nameStartsAt(text, at)) return at;
     }
-    if (this.count.get(name) !== 1) return -1;
+    // Without an extension a name is a word like any other: `Makefile`, `notes`.
+    if (this.count.get(name) !== 1 || !/.\.[^.]+$/.test(name)) return -1;
     const start = startOf(text, end, name);
     return start !== -1 && nameStartsAt(text, start) ? start : -1;
+  }
+}
+
+// -- the files outside the vault -----------------------------------------------------------
+
+// The longest name a file can have, and how often a name may run on in another row.
+const NAME_MAX = 255;
+const JOINS_MAX = 4;
+// So long a look at the disk counts.
+const KNOWN_MS = 5000;
+
+// What a part of a path may be called on the disk: each JOIN is nothing or a space, and an
+// umlaut is one character or two.
+function spellings(part) {
+  let names = [""];
+  part.split(JOIN).forEach((piece, i) => {
+    names = i ? names.flatMap((name) => [name + piece, `${name} ${piece}`]) : [piece];
+  });
+  return [...new Set(names.flatMap((name) => [name, name.normalize("NFD")]))];
+}
+
+// Every place where an absolute path or one with `~/` may begin. Never in front of `//`: that
+// can name another machine in the network.
+function pathStarts(text) {
+  const starts = [];
+  for (let i = 0; i < text.length; i += 1) {
+    const slash = text[i] === "~" ? i + 1 : i;
+    if (text[slash] !== "/" || text[slash + 1] === "/" || isGap(text[slash + 1])) continue;
+    if (pathStartsAt(text, i)) starts.push(i);
+  }
+  return starts;
+}
+
+// The longest path from `start` on that names a file. `kindOf` tells "file", "dir" or null.
+// A folder is named in full between two slashes, so only the last name has an open end.
+async function fileFrom(text, start, home, kindOf, asked) {
+  const existing = async (folders, part, kind) => {
+    const hits = [];
+    if (part.split(JOIN).length > JOINS_MAX + 1) return hits;
+    for (const folder of folders) {
+      for (const name of spellings(part)) {
+        if (!asked()) return [];
+        if ((await kindOf(`${folder}/${name}`)) === kind) hits.push(`${folder}/${name}`);
+      }
+    }
+    return hits;
+  };
+  const levels = [];
+  let folders = [text[start] === "~" ? home : ""];
+  let at = start + (text[start] === "~" ? 1 : 0);
+  while (folders.length && text[at] === "/") {
+    const slash = text.indexOf("/", at + 1);
+    const to = slash === -1 ? text.length : slash;
+    levels.push({ folders, from: at + 1, to });
+    if (to === at + 1 || to - at > NAME_MAX + JOINS_MAX) break;
+    folders = await existing(folders, text.slice(at + 1, to), "dir");
+    at = to;
+  }
+  for (const level of levels.reverse()) {
+    const last = Math.min(level.to, level.from + NAME_MAX + JOINS_MAX);
+    for (let end = last; end > level.from; end -= 1) {
+      if (!endsAt(text, end)) continue;
+      const [path] = await existing(level.folders, text.slice(level.from, end), "file");
+      if (path) return { start, end, path, outside: true };
+    }
+  }
+  return null;
+}
+
+// Asks the disk what there is under a path, and nothing more. The answer counts for a moment.
+class Disk {
+  constructor() {
+    this.known = new Map();
+  }
+
+  kindOf(path) {
+    const now = Date.now();
+    const known = this.known.get(path);
+    if (known && now - known.at < KNOWN_MS) return known.kind;
+    if (this.known.size > 5000) this.known.clear();
+    const kind = fs.promises.stat(path).then(
+      (stat) => (stat.isFile() ? "file" : stat.isDirectory() ? "dir" : null),
+      () => null,
+    );
+    this.known.set(path, { at: now, kind });
+    return kind;
+  }
+}
+
+// -- reading a file for the view -----------------------------------------------------------
+
+const SIZE_MAX = 2 * 1024 * 1024;
+
+// The text of a file, or why there is none to show.
+async function readText(path) {
+  try {
+    // First: to open a pipe would wait for whoever writes into it.
+    if (!(await fs.promises.stat(path)).isFile()) return { why: "This is not a file." };
+    const handle = await fs.promises.open(path, "r");
+    try {
+      const buffer = Buffer.alloc(SIZE_MAX + 1);
+      let size = 0;
+      for (let read = -1; read !== 0 && size < buffer.length; size += read) {
+        ({ bytesRead: read } = await handle.read(buffer, size, buffer.length - size, null));
+      }
+      if (size > SIZE_MAX) return { why: "This file is larger than 2 MB." };
+      const bytes = buffer.subarray(0, size);
+      if (bytes.includes(0)) return { why: "This file is not text." };
+      return { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) };
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    if (error instanceof TypeError) return { why: "This file is not text." };
+    return { why: `This file cannot be read: ${error.code ?? error.message}` };
+  }
+}
+
+// -- Markdown, made harmless ---------------------------------------------------------------
+
+// The file can come from any program, so Obsidian's own renderer never sees it: that one runs
+// the code blocks of other plugins and loads pictures and frames. What is read here becomes a
+// tree of { tag, line, title, children } with the tags of TAGS and plain text, nothing else. A
+// picture, HTML and every kind of code block stay the text they are, a link shows its target.
+const TAGS = new Set(["blockquote", "code", "del", "em", "h1", "h2", "h3", "h4", "h5", "h6", "hr"]);
+for (const tag of "li mark ol p pre span strong table td th tr ul".split(" ")) TAGS.add(tag);
+const DEPTH_MAX = 12;
+// A file with more parts than this is shown as the text it is: drawing them would take too long.
+const NODES_MAX = 50000;
+// A longer paragraph stays plain: looking for pairs of signs in it would take too long.
+const INLINE_MAX = 4000;
+
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const RULE = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/;
+const QUOTE = /^ {0,3}> ?/;
+const ITEM = /^( *)([-*+]|\d{1,9}[.)])(?:( +)(.*))?$/;
+const TABLE = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+const LINK = /\[((?:[^[\]\\]|\\.)*)\]\(([^()\s]*)(?:\s+"[^"]*")?\)/y;
+const WIKILINK = /\[\[([^[\]|]+)(?:\|([^[\]]+))?\]\]/y;
+const LONG_SIGNS = { "**": "strong", __: "strong", "~~": "del", "==": "mark" };
+const PAIRS = Object.entries({ ...LONG_SIGNS, "*": "em", _: "em" });
+
+// How far a line is indented; a tab reaches to the next fourth column.
+function indentOf(line) {
+  let width = 0;
+  for (const char of line) {
+    if (char === " ") width += 1;
+    else if (char === "\t") width += 4 - (width % 4);
+    else break;
+  }
+  return width;
+}
+
+function dedent(line, width) {
+  const indent = indentOf(line);
+  return " ".repeat(Math.max(0, indent - width)) + line.replace(/^[ \t]+/, "");
+}
+
+function codeBlock(lines, line) {
+  return { tag: "pre", line, count: Math.max(lines.length, 1), children: [lines.join("\n")] };
+}
+
+// The sign that closes a pair opened at `i`, or -1. `open` keeps the signs nothing closes any
+// more, so that a row of them is not searched to its end for each one.
+function closing(text, i, sign, open) {
+  const inWord = (at) => sign[0] === "_" && WORD.test(text[at] ?? "");
+  if (open.has(sign) || isGap(text[i + sign.length]) || inWord(i - 1)) return -1;
+  for (let j = i + sign.length + 1; (j = text.indexOf(sign, j)) !== -1; j += 1) {
+    const double = sign.length === 1 && (text[j + 1] === sign || text[j - 1] === sign);
+    if (!double && !isGap(text[j - 1]) && !inWord(j + sign.length)) return j;
+  }
+  open.add(sign);
+  return -1;
+}
+
+function inline(text, depth = 0) {
+  if (depth > DEPTH_MAX || text.length > INLINE_MAX) return [text];
+  const nodes = [];
+  const open = new Set();
+  let plain = "";
+  const push = (node) => {
+    if (plain) nodes.push(plain);
+    plain = "";
+    nodes.push(node);
+  };
+  const match = (pattern, at) => {
+    pattern.lastIndex = at;
+    return pattern.exec(text);
+  };
+  for (let i = 0; i < text.length; ) {
+    const picture = text[i] === "!" && text[i + 1] === "[";
+    const at = picture ? i + 1 : i;
+    const link = text[at] === "[" ? (match(WIKILINK, at) ?? match(LINK, at)) : null;
+    if (text[i] === "\\" && /[!-/:-@[-`{-~]/.test(text[i + 1] ?? "")) {
+      plain += text[i + 1];
+      i += 2;
+    } else if (text[i] === "`") {
+      const ticks = /^`+/.exec(text.slice(i))[0];
+      const rest = text.slice(i + ticks.length);
+      const end = new RegExp(`(?<!\`)${ticks}(?!\`)`).exec(rest)?.index ?? -1;
+      if (end === -1) plain += ticks;
+      else push({ tag: "code", children: [rest.slice(0, end)] });
+      i += ticks.length + (end === -1 ? 0 : end + ticks.length);
+    } else if (picture && link) {
+      plain += `!${link[0]}`;
+      i += 1 + link[0].length;
+    } else if (link) {
+      const wiki = text[i + 1] === "[";
+      const children = wiki ? [link[2] ?? link[1]] : inline(link[1], depth + 1);
+      push({ tag: "span", title: wiki ? link[1] : link[2], children });
+      i += link[0].length;
+    } else {
+      const [sign, tag] = PAIRS.find(([one]) => text.startsWith(one, i)) ?? [];
+      const end = sign ? closing(text, i, sign, open) : -1;
+      if (end === -1) {
+        plain += sign ?? text[i];
+        i += sign?.length ?? 1;
+      } else {
+        push({ tag, children: inline(text.slice(i + sign.length, end), depth + 1) });
+        i = end + sign.length;
+      }
+    }
+  }
+  if (plain) nodes.push(plain);
+  return nodes;
+}
+
+function tableRow(line, tag) {
+  const cells = line.trim().replace(/^\|/, "").split(/(?<!\\)\|/);
+  if (cells.length > 1 && !cells.at(-1).trim()) cells.pop();
+  const text = (cell) => inline(cell.trim().replaceAll("\\|", "|"));
+  return { tag: "tr", children: cells.map((cell) => ({ tag, children: text(cell) })) };
+}
+
+// The blocks of some lines. `first` is the number of the first one in the file.
+function blocks(lines, first, depth = 0) {
+  if (depth > DEPTH_MAX) return [codeBlock(lines, first)];
+  const nodes = [];
+  const begins = (line) => [FENCE, RULE, HEADING, QUOTE, ITEM].some((sign) => sign.test(line));
+  for (let i = 0; i < lines.length; ) {
+    const [begun, line] = [i, lines[i]];
+    const at = first + i;
+    const fence = FENCE.exec(line);
+    const heading = HEADING.exec(line);
+    const item = ITEM.exec(line);
+    i += 1;
+    if (!line.trim()) continue;
+    if (fence && !(fence[1][0] === "`" && fence[2].includes("`"))) {
+      const ends = (one) => {
+        const close = FENCE.exec(one);
+        return close && !close[2].trim() && close[1].startsWith(fence[1]);
+      };
+      while (i < lines.length && !ends(lines[i])) i += 1;
+      nodes.push(codeBlock(lines.slice(begun + 1, i), at + 1));
+      i += 1;
+    } else if (indentOf(line) >= 4) {
+      while (i < lines.length && (indentOf(lines[i]) >= 4 || !lines[i].trim())) i += 1;
+      const code = lines.slice(begun, i).map((one) => dedent(one, 4));
+      while (!code.at(-1).trim()) code.pop();
+      nodes.push(codeBlock(code, at));
+    } else if (heading) {
+      const text = (heading[2] ?? "").trim().replace(/(?<![^ \t])#+$/, "");
+      nodes.push({ tag: `h${heading[1].length}`, line: at, children: inline(text.trim()) });
+    } else if (RULE.test(line)) {
+      nodes.push({ tag: "hr", line: at, children: [] });
+    } else if (QUOTE.test(line)) {
+      while (i < lines.length && QUOTE.test(lines[i])) i += 1;
+      const inner = lines.slice(begun, i).map((one) => one.replace(QUOTE, ""));
+      nodes.push({ tag: "blockquote", line: at, children: blocks(inner, at, depth + 1) });
+    } else if (item) {
+      const indent = item[1].length + item[2].length + Math.min(item[3]?.length ?? 1, 4);
+      const belongs = (one, n) =>
+        indentOf(one) >= indent ||
+        (one.trim() ? Boolean(lines[n - 1].trim()) && !begins(one) : n + 1 < lines.length);
+      while (i < lines.length && belongs(lines[i], i)) i += 1;
+      const rest = lines.slice(begun + 1, i).map((one) => dedent(one, indent));
+      const text = (item[4] ?? "").replace(/^\[ \] /, "☐ ").replace(/^\[[xX]\] /, "☑ ");
+      const children = blocks([text, ...rest], at, depth + 1);
+      const tag = /\d/.test(item[2]) ? "ol" : "ul";
+      const node = { tag: "li", line: at, children };
+      if (tag === "ol") node.mark = item[2];
+      const list = nodes.at(-1);
+      if (list?.tag === tag && list.next === begun) list.children.push(node);
+      else nodes.push({ tag, line: at, children: [node] });
+      nodes.at(-1).next = i;
+    } else if (line.includes("|") && TABLE.test(lines[i] ?? "") && lines[i].includes("-")) {
+      const rows = [tableRow(line, "th")];
+      for (i += 1; lines[i]?.includes("|"); i += 1) rows.push(tableRow(lines[i], "td"));
+      nodes.push({ tag: "table", line: at, children: rows });
+    } else {
+      const under = (one) => /^ {0,3}(=+|-+)[ \t]*$/.exec(one ?? "")?.[1][0];
+      while (i < lines.length && lines[i].trim() && !under(lines[i]) && !begins(lines[i])) i += 1;
+      const text = lines.slice(begun, i).map((one) => one.trim()).join("\n");
+      const tag = { "=": "h1", "-": "h2" }[under(lines[i])] ?? "p";
+      if (tag !== "p") i += 1;
+      nodes.push({ tag, line: at, children: inline(text) });
+    }
+  }
+  return nodes;
+}
+
+function countNodes(nodes) {
+  let count = nodes.length;
+  for (const { children } of nodes) if (children) count += countNodes(children);
+  return count;
+}
+
+function markdown(source) {
+  const lines = source.split(/\r\n|\n|\r/);
+  const end = lines[0] === "---" ? lines.indexOf("---", 1) : -1;
+  if (end === -1) return blocks(lines, 1);
+  return [codeBlock(lines.slice(1, end), 2), ...blocks(lines.slice(end + 1), end + 2)];
+}
+
+// -- the view for a file Obsidian does not open itself ---------------------------------------
+
+const FILE_VIEW = "lean-herdr-file";
+const MONOSPACE = { fontFamily: "var(--font-monospace)", margin: "0", whiteSpace: "pre" };
+
+// One tab, one file, to read only. It knows its file by `path` and never writes to it.
+class FileTab extends ItemView {
+  constructor(leaf) {
+    super(leaf);
+    this.path = "";
+    this.line = 0;
+    this.places = [];
+    this.reading = null;
+  }
+
+  getViewType() {
+    return FILE_VIEW;
+  }
+
+  getDisplayText() {
+    return this.path || "File";
+  }
+
+  getState() {
+    return { path: this.path, line: this.line };
+  }
+
+  async setState(state, result) {
+    await super.setState(state, result);
+    // Obsidian keeps the state of a tab in a file, so it is checked like a text of the terminal.
+    if (typeof state?.path !== "string" || !/^\/[^/]/.test(state.path)) return;
+    this.path = state.path;
+    this.line = Number.isInteger(state.line) ? state.line : 0;
+    this.leaf.updateHeader?.();
+    await this.show();
+  }
+
+  // Reads the file anew. Of two clicks in a row the later one counts.
+  async show() {
+    const reading = {};
+    this.reading = reading;
+    const { text, why } = await readText(this.path);
+    if (this.reading !== reading) return;
+    this.places = [];
+    const body = this.element("div", { flex: "1", overflow: "auto", userSelect: "text" });
+    const nodes = /\.(?:md|markdown)$/i.test(this.path) && text ? markdown(text) : null;
+    if (text === undefined) body.append(this.element("p", {}, why));
+    else if (nodes && countNodes(nodes) <= NODES_MAX) this.draw(body, nodes);
+    else body.append(this.code(text.split(/\r\n|\n|\r/), 1, true));
+    Object.assign(this.contentEl.style, { display: "flex", flexDirection: "column" });
+    this.contentEl.replaceChildren(this.bar(), body);
+    if (this.line) this.jump(body, this.line);
+  }
+
+  element(tag, style = {}, text = "") {
+    const element = this.contentEl.ownerDocument.createElement(tag);
+    Object.assign(element.style, style);
+    if (text) element.textContent = text;
+    return element;
+  }
+
+  bar() {
+    const bar = this.element("div", { display: "flex", gap: "1em", paddingBottom: "0.5em" });
+    const button = this.element("button", {}, "Show in file manager");
+    const path = this.path;
+    button.addEventListener("click", () => require("electron").shell.showItemInFolder(path));
+    bar.append(this.element("div", { flex: "1", overflowWrap: "anywhere" }, path), button);
+    return bar;
+  }
+
+  // Two texts side by side and not an element per line: a file of 2 MB has many lines.
+  code(lines, first, numbered = false) {
+    const box = this.element("div", { display: "flex", overflowX: "auto", position: "relative" });
+    if (numbered) {
+      const numbers = lines.map((_, i) => first + i).join("\n");
+      const style = { ...MONOSPACE, color: "var(--text-faint)", paddingRight: "1em" };
+      Object.assign(style, { textAlign: "right", userSelect: "none" });
+      box.append(this.element("pre", style, numbers));
+    }
+    box.append(this.element("pre", MONOSPACE, lines.join("\n")));
+    this.places.push({ element: box, first, count: lines.length });
+    return box;
+  }
+
+  draw(parent, nodes) {
+    for (const node of nodes) {
+      if (typeof node === "string") {
+        parent.append(node);
+      } else if (node.tag === "pre") {
+        parent.append(this.code(node.children[0].split("\n"), node.line));
+      } else if (TAGS.has(node.tag)) {
+        const element = this.element(node.tag, node.tag === "p" ? { whiteSpace: "pre-wrap" } : {});
+        if (node.title) {
+          element.title = node.title;
+          element.style.color = "var(--link-color)";
+        }
+        if (node.mark) element.style.listStyleType = `"${node.mark} "`;
+        if (node.line) this.places.push({ element, first: node.line, count: 1 });
+        this.draw(element, node.children);
+        parent.append(element);
+      }
+    }
+  }
+
+  // The last place that begins at the line or above it. In a code block the line is marked.
+  jump(body, line) {
+    const place = this.places.findLast(({ first }) => first <= line);
+    if (!place) return;
+    const { element, first, count } = place;
+    const above = Math.min(line - first, count - 1) / count;
+    const box = element.getBoundingClientRect();
+    body.scrollTop += box.top + above * box.height - body.getBoundingClientRect().top;
+    if (count === 1) return;
+    const style = { position: "absolute", left: "0", right: "0", pointerEvents: "none" };
+    Object.assign(style, { top: `${100 * above}%`, height: `${100 / count}%` });
+    element.append(this.element("div", { ...style, background: "var(--text-highlight-bg)" }));
+  }
+}
+
+class FilePart {
+  constructor(plugin) {
+    this.plugin = plugin;
+    this.app = plugin.app;
+  }
+
+  load() {
+    this.plugin.registerView(FILE_VIEW, (leaf) => new FileTab(leaf));
+  }
+
+  // In the tab that shows this file already, or in a new one.
+  async open(path, line) {
+    const { workspace } = this.app;
+    const shows = (leaf) => leaf.getViewState().state?.path === path;
+    const leaf = workspace.getLeavesOfType(FILE_VIEW).find(shows) ?? workspace.getLeaf("tab");
+    await leaf.setViewState({ type: FILE_VIEW, active: true, state: { path, line } });
+    await workspace.revealLeaf(leaf);
   }
 }
 
@@ -306,9 +759,11 @@ const SHOWN =
   "md canvas base pdf avif bmp gif jpeg jpg png svg webp flac m4a mp3 ogg wav 3gp mkv mov mp4 webm";
 
 class PathPart {
-  constructor(plugin) {
+  constructor(plugin, files) {
     this.plugin = plugin;
     this.app = plugin.app;
+    this.files = files;
+    this.disk = new Disk();
     this.names = null;
   }
 
@@ -324,19 +779,36 @@ class PathPart {
     return Boolean(view) || SHOWN.split(" ").includes(extension);
   }
 
-  async find(passage) {
+  // The paths that touch row `y`. What the vault knows comes first: between two matches of the
+  // same length it counts, and Obsidian opens the file itself.
+  async find({ text, at }, y, asked) {
+    const { vault } = this.app;
     this.names ??= new VaultNames(
-      this.app.vault.getFiles().filter((file) => this.isShown(file)).map((file) => file.path),
-      this.app.vault.adapter.getBasePath(),
+      vault.getFiles().map((file) => file.path),
+      vault.adapter.getBasePath(),
       os.homedir(),
     );
-    return this.names.find(passage.text);
+    const matches = this.names.find(text);
+    const last = at.findLastIndex((cell) => cell?.y === y);
+    let done = 0;
+    for (const start of pathStarts(text)) {
+      if (start > last || !asked()) break;
+      if (start < done) continue;
+      const kindOf = (path) => this.disk.kindOf(path);
+      const match = await fileFrom(text, start, os.homedir(), kindOf, asked);
+      if (!match) continue;
+      matches.push(match);
+      done = match.end;
+    }
+    return longest(matches);
   }
 
-  async open({ path }, line) {
-    const file = this.app.vault.getFileByPath(path);
-    if (!file) {
-      new Notice(`lean-herdr: ${path} is not there any more.`);
+  async open({ path, outside }, line) {
+    const { vault } = this.app;
+    const file = outside ? null : vault.getFileByPath(path);
+    // Obsidian would hand a file it cannot show to another program.
+    if (!file || !this.isShown(file)) {
+      await this.files.open(outside ? path : `${vault.adapter.getBasePath()}/${path}`, line);
       return;
     }
     const state = line && file.extension === "md" ? { eState: { line: line - 1 } } : undefined;
@@ -503,11 +975,12 @@ class TerminalPart {
 
 class LeanHerdrPlugin extends Plugin {
   onload() {
-    const paths = new PathPart(this);
-    for (const part of [paths, new TerminalPart(this, paths)]) part.load();
+    const files = new FilePart(this);
+    const paths = new PathPart(this, files);
+    for (const part of [files, paths, new TerminalPart(this, paths)]) part.load();
   }
 }
 
 module.exports = LeanHerdrPlugin;
 // For the tests: what runs without Obsidian.
-module.exports.logic = { cleanPaste };
+module.exports.logic = { TAGS, cleanPaste, markdown };
